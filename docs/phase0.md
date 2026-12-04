@@ -16,8 +16,8 @@
 | 7 | goja 跑通率：真实 drpy2 规则在 goja 上跑五条链路；QuickJS C 经 native module 最小构建摸底 | **本机已验（fixture 级）** | 2026-12-04：用桌面 testdata 的 rule.js + engine.js、stub 宿主函数（req/pdfh/pdfa/pd/joinUrl/local）离线跑通 init/home/category/detail/search/play 五条链路；ES 探针 17 项全过（含 async/await、??、?.、命名捕获组、lookahead）。两个已知缺口：① goja 无 ES module，engine.js 的 `import ... from "assets://"` 原样加载报 SyntaxError，宿主需做模块装载/转译层；② 真实第三方库（cheerio.min.js、crypto-js.js 等）不在桌面仓库内（只有占位 stand-in），未测。真实主流规则的跑通率待拿真规则复测。QuickJS C 摸底未做 |
 | 8 | jar 桥接摸底（安卓真机）：最小 Kotlin 桥加载真实 jar 跑五条链路、setReadOnly、md5 缓存、宿主契约对齐 | 待设备 | 需要安卓真机 |
 | 9 | Guard 加固壳 jar 现象记录（只测不承诺） | 待设备 | 需要安卓真机；作为 D10 输入 |
-| 10 | 统一源接口冻结（设计交付物） | **已产出待审** | 2026-12-04：[docs/source-interface.md](source-interface.md) 已写（以现有 `source.Session` + `catalog` 类型为基线，八种源逐项映射，错误分类/超时取消/能力标记齐）。**冻结以 YiYi 确认为准**，文档末尾有 4 个开放点待审 |
-| 11 | 数据模型 schema v1 冻结（设计交付物） | **已产出待审** | 2026-12-04：D11 已定多配置可切换（YiYi 拍板）；[docs/schema-v1.md](schema-v1.md) 已写（configs/sites/history/favorites/settings 等表、迁移规则、备份格式 v1、凭证只进 Secrets）。**冻结以 YiYi 确认为准**，文档末尾有 5 个开放点待审 |
+| 10 | 统一源接口冻结（设计交付物） | **已定版待审** | 2026-12-04：[docs/source-interface.md](source-interface.md) 已写（以现有 `source.Session` + `catalog` 类型为基线，八种源逐项映射，错误分类/超时取消/能力标记齐）。4 个开放点已按倾向定版（YiYi 2026-12-04），**冻结以 YiYi 审后确认为准** |
+| 11 | 数据模型 schema v1 冻结（设计交付物） | **已定版待审** | 2026-12-04：D11 已定多配置可切换（YiYi 拍板）；[docs/schema-v1.md](schema-v1.md) 已写（configs/sites/history/favorites/settings 等表、迁移规则、备份格式 v1、凭证只进 Secrets）。5 个开放点已按倾向定版（YiYi 2026-12-04），**冻结以 YiYi 审后确认为准** |
 | 12 | 日志门面与脱敏规则定版 | 待定 | 按 AGENTS.md 第 6 项写 |
 | 13 | CI 构建摸通：GitHub Actions 出 iOS 包与安卓包 + SHA256 | 待定 | CI 占位已写（.github/workflows/ci.yml）；真出包等第 1、2 项设备链路通了再开 |
 | 14 | MyGo 版本确认：v0.11.1 是否含移动端、框架最低系统版本下限（供 D2） | **本机已验** | 2026-12-04：v0.11.1 module cache 含移动端代码（backend_mobile.go、internal/mobile/{android,ios}、cmd/mygo 的 ios.go/android.go/doctor_mobile.go、docs/mobile、examples/mobile），CLI `mygo 0.11.1` 可装可跑。最低系统版本下限文档未逐条核对，待 D2 定时确认 |

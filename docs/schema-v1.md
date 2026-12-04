@@ -1,6 +1,6 @@
 # 数据模型 schema v1 冻结（阶段 0 设计交付物）
 
-状态：**已产出，待 YiYi 确认后冻结**（2026-12-04）。冻结前不写建库代码。
+状态：**开放点已按倾向定版（YiYi 2026-12-04），待 YiYi 审后冻结**。冻结前不写建库代码。
 依据：方案 v3 §4.5 第 4、5 项；D11 已定**多配置可切换**（YiYi 2026-12-04）。
 字段形状向桌面已验证的存储靠——桌面现在用 JSON 文件存
 （`historyEntry`/`favoriteEntry`/`sourceMemoryEntry`/`latencyEntry`），
@@ -24,7 +24,8 @@
 - 时间一律存 Unix 秒（INTEGER）；桌面 JSON 里是 RFC3339，迁移/导入时转换。
 - 主键除注明外用 INTEGER 自增；业务唯一性靠 UNIQUE 约束，不靠应用层自觉。
 - 所有表带 `created_at`/`updated_at`（Unix 秒），下文不再逐表重复。
-- 删除语义：用户删配置时，其站点缓存随删（CASCADE）；历史/收藏**不随删**
+- 删除语义：用户删配置时，`configs` 行软删（置 `deleted_at`，见第 3 节定版），
+  其站点缓存随删（CASCADE）；历史/收藏**不随删**
   （`config_id` 置 NULL 保留记录，重新导入同一配置地址时按地址认回——见第 3 节）。
 
 ## 2. 表结构
@@ -44,6 +45,7 @@
 | `notice` | TEXT | 配置自带公告（`config.Config.Notice`）缓存 |
 | `last_loaded_at` | INTEGER | 最近一次成功拉取并解析的时间 |
 | `last_error` | TEXT | 最近一次拉取失败原因（给用户看，不含凭证） |
+| `deleted_at` | INTEGER NULL | 软删标记（删配置时置时间，NULL=未删；见第 3 节） |
 
 当前配置语义（冻结）：首页/搜索/片库默认只看当前配置；切换即时生效、不重拉已缓存站点；
 没有当前配置时（首次启动/全删）进导入引导（原型空态）。
@@ -65,11 +67,13 @@
 | `jar` | TEXT | `Site.Jar`（仅记录，不下载——iOS 显示平台不支持的依据） |
 | `searchable` | INTEGER 0/1 | `Site.SearchEnabled()` 的结果 |
 | `enabled` | INTEGER 0/1 | 用户启停（默认 1） |
+| `missing` | INTEGER 0/1 | 配置更新后已消失的站点标记（默认 0；见下） |
 | `sort_order` | INTEGER | 用户排序（默认按配置内顺序） |
 
 UNIQUE(`config_id`, `site_key`, `api`, `ext`)——与桌面 `Entry.Key()` 同一身份口径
 （configURL 换成 config_id）。配置重新拉取时按此键对账：新增插入、消失的站点
-**不物理删**（历史/收藏还指着它），标 `enabled=0` 并记 `missing=1`（列待加，见待定 1）。
+**不物理删**（历史/收藏还指着它），标 `enabled=0` 并记 `missing=1`
+（**已定**，YiYi 2026-12-04 按倾向定版：`missing` 列建表即带）。
 
 ### 2.3 `live_sources` 直播源表
 
@@ -110,14 +114,15 @@ UNIQUE(`config_id`, `site_key`, `api`, `ext`)——与桌面 `Entry.Key()` 同�
 | `duration` | REAL | `Duration` | 秒；`position >= duration-5` 视为看完（桌面 `historyEndSlack`） |
 | `home_hidden` | INTEGER 0/1 | `HomeHidden` | 继续观看里手动隐藏 |
 | `origin` | TEXT | `Origin` | 来源展示文案（如「本地 · 目录名」） |
+| `file_ref` | BLOB NULL | — | local 类：bookmark/SAF URI 原文（见下） |
 
 唯一键（冻结，按 kind 分开）：
 - site：UNIQUE(`config_id`, `site_key`, `video_id`)——同片同源只留一条最新进度；
 - media：UNIQUE(`site_key`, `media_user`, `video_id`)——对应桌面 `mediaHistoryKey`；
-- local：UNIQUE(`video_id`)，其中 `video_id` 存**文件标识**而非裸路径：
-  iOS 用 security-scoped bookmark 的标识、安卓用 SAF 文档 URI（裸路径在手机上不可靠）。
-  **待定**：bookmark 字节存哪——倾向单独列 `file_ref` BLOB 存 bookmark/URI 原文，
-  `video_id` 存其哈希，见待定 2。
+- local：UNIQUE(`video_id`)，其中 `video_id` 存**文件标识的哈希**而非裸路径：
+  iOS 用 security-scoped bookmark、安卓用 SAF 文档 URI（裸路径在手机上不可靠）。
+  **已定**（YiYi 2026-12-04 按倾向定版）：bookmark/URI 原文存 `file_ref` BLOB 列，
+  `video_id` 存其哈希作唯一键。
 
 **绝不存媒体播放地址**（桌面 `historyEntry` 注释原话：地址会过期，续播重新向源要）。
 继续观看（原型主页）= `history` 按 `updated_at` 倒序、未看完、未隐藏的前 N 条，
@@ -199,12 +204,12 @@ local_path（App 私有可清理区相对路径）, created_at`。iOS 不放 Doc
 
 ## 3. 配置认回与删除语义（多配置特有，冻结）
 
-- 删配置：`sites`/`live_sources` 级联删；`history`/`favorites` 的 `config_id` 置 NULL，
-  记录保留（片名、海报、进度还在，续播时提示源已删）。
-- 重新导入**同一地址**的配置：按 `configs.url` 认回旧行（恢复原 `id`），
-  历史/收藏自动重新挂上——这是 `url UNIQUE` + 软删的理由。
-  实现口径：删配置是软删（`deleted_at` 列，**待定 3**：软删 vs 物理删+认回靠 url 查历史表），
-  倾向软删，简单且认回天然。
+- 删配置（**已定**，YiYi 2026-12-04 按倾向定版：软删）：`configs` 行置 `deleted_at`，
+  配置从列表与扇出消失；`sites`/`live_sources` 级联删（重新拉取可重建）；
+  `history`/`favorites` 的 `config_id` 置 NULL，记录保留（片名、海报、进度还在，
+  续播时提示源已删），`entry_key` 不变。
+- 重新导入**同一地址**的配置：按 `configs.url` 认回旧行——清 `deleted_at` 恢复原 `id`，
+  并按 `entry_key` 里的 configURL 把历史/收藏重新挂回——这是 `url UNIQUE` + 软删的理由。
 - 站点消失（配置更新后某站没了）：见 2.2，不物理删。
 
 ## 4. 凭证边界（冻结）
@@ -252,14 +257,21 @@ local_path（App 私有可清理区相对路径）, created_at`。iOS 不放 Doc
     {"name": "示例片名", "pic": "", "config_url": "https://example.com/config.json",
      "site_key": "example", "video_id": "1", "added_at": 0}
   ],
+  "live_favorites": [
+    {"live_source_name": "示例直播源", "channel_name": "示例频道", "group": "示例分组"}
+  ],
+  "source_memory": [
+    {"name_key": "示例片名", "preferred_entry_key": "", "preferred_line": "",
+     "records": {}}
+  ],
   "settings": {"danmaku.enabled": true}
 }
 ```
 
 规矩：只带非秘密数据（凭证、token、cookie 永不进备份）；配置用 `url` 认回不带本机 `id`；
 `version` 只进不退，导入端拒绝高于自己认识的版本并给出原因。
-**待定**：`live_favorites`、`source_memory` 进不进备份——倾向进（都是用户数据），
-做入口时再定，格式先留字段位。
+**已定**（YiYi 2026-12-04 按倾向定版）：`live_favorites`、`source_memory` 进备份
+（都是用户数据），字段位已在上例中留好，v1 无入口。
 
 ## 7. 与桌面存储的对应速查
 
@@ -273,10 +285,10 @@ local_path（App 私有可清理区相对路径）, created_at`。iOS 不放 Doc
 | settings | 桌面偏好文件 | 键值化 |
 | 网盘凭证 | `pan.Credentials` JSON 文件 | **改存 Secrets，不照抄** |
 
-## 待 YiYi 审的开放点
+## 定版记录（YiYi 2026-12-04 按倾向定版）
 
-1. `sites` 表要不要 `missing` 列（配置更新后消失的站点标记）——倾向加，成本低。
-2. 本地文件标识：`video_id` 存哈希 + `file_ref` BLOB 存 bookmark/SAF URI——这个存法认不认。
-3. 删配置用软删（`deleted_at`，认回天然）还是物理删——倾向软删。
-4. 备份格式里 `live_favorites`/`source_memory` 进不进——倾向进，v1 无入口先留位。
-5. 历史上限 200 条照搬桌面，还是手机上调（继续观看只取前 N 条，200 够用，倾向照搬）。
+1. `sites` 表带 `missing` 列（配置更新后消失的站点标记）——定版（见 2.2）。
+2. 本地文件标识：`video_id` 存哈希 + `file_ref` BLOB 存 bookmark/SAF URI 原文——定版（见 2.4）。
+3. 删配置用软删（`deleted_at`，认回天然）——定版（见第 1、3 节）。
+4. 备份格式含 `live_favorites`/`source_memory`——定版（见第 6 节）。
+5. 历史上限 200 条照搬桌面——定版（见 2.4）。

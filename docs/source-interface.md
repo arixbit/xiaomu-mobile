@@ -1,6 +1,6 @@
 # 统一源接口冻结（阶段 0 设计交付物）
 
-状态：**已产出，待 YiYi 确认后冻结**（2026-12-04）。冻结前不写 MVP 源层代码。
+状态：**开放点已按倾向定版（YiYi 2026-12-04），待 YiYi 审后冻结**。冻结前不写 MVP 源层代码。
 依据：方案 v3 §4.5 第 1 项；形状向桌面已验证语义靠——本仓 `internal/` 已移植桌面核心，
 下面每个类型、方法、错误都指到现有代码，不凭空设计。
 
@@ -88,8 +88,8 @@ func OpenContent(ctx context.Context, site config.Site, assets string) (Session,
 **字幕提示**：`Playback` 现在没有字幕字段，桌面靠 `subtitle` 包按文件名哈希/片名在线匹配
 （`subtitle.Candidate`）。冻结口径：字幕不进源接口，由播放层在拿到 `Filename` 后调字幕包；
 将来某类源能直给字幕轨时，再给 `Playback` 加字段（向后兼容，只加不改）。
-**待定**：Emby 多音轨/内封字幕轨的信息走 `mediaserver.Playback` 自己的结构（见第 6 节），
-不塞进 `catalog.Playback`——确认这个分法是否可接受。
+**已定**（YiYi 2026-12-04 按倾向定版）：Emby 多音轨/内封字幕轨的信息走
+`mediaserver.Playback` 自己的结构（见第 6 节），不塞进 `catalog.Playback`。
 
 ## 3. 源的身份与能力标记
 
@@ -135,16 +135,17 @@ func OpenContent(ctx context.Context, site config.Site, assets string) (Session,
   失败给「分类 + 原因」，一源失败不拖垮其他源（`library.Event.Err` 的现有语义，冻结）。
   UI 在源列表上逐源显示原因（原型搜索页的源行形态与此对应）。
 - **哨兵错误保留**，聚合层用 `errors.Is/As` 判类；判不出的归 `network` 或 `parse`
-  并保留原文。**待定**：归一函数放 `library` 包还是新包——倾向放 `library`
-  （扇出就在那里），实现时定，不影响本冻结的分类表。
+  并保留原文。**已定**（YiYi 2026-12-04 按倾向定版）：归一函数放 `library` 包
+  （扇出就在那里）。
 
 ## 5. 超时与取消（冻结）
 
 沿用桌面已验证的预算模型（`internal/source/budget.go` + `library` 常量）：
 
 - 并发槽三档：Background 4（首页/追剧刷新/测速）、Interactive 10（用户搜索/详情）、
-  Script 4（脚本引擎求值，锁序：先占前两档之一再占 Script）。数值是桌面实测值，移动端先沿用，
-  真机阶段再调（**待定**：手机 CPU 弱于桌面，Script 4 可能要降，阶段 0 真机项测了再改）。
+  Script 4（脚本引擎求值，锁序：先占前两档之一再占 Script）。数值是桌面实测值。
+  **已定**（YiYi 2026-12-04 按倾向定版）：移动端先沿用不降（Script 保持 4）；
+  复测触发条件：阶段 0 安卓真机冒烟测脚本源并发的帧率/耗时，明显卡顿再降。
 - 单源时限：后台 12s、交互 8s（`library` 现有常量），超时即放弃该源并记 `timeout`。
 - 取消：`source.WithCancelScope` 的原子取消标记 + ctx 传播，槽位释放不误放行同作用域的新任务；
   取消后等待 worker 退出并释放全部 Session（`Scan` 现有语义）。
@@ -190,10 +191,11 @@ func OpenContent(ctx context.Context, site config.Site, assets string) (Session,
 - 各包内部实现与桌面 UI 的会话缓存策略：桌面 `cmd/xiaomu` 的做法不带入，
   移动端按「任务级 Session、用完即关」起步。
 
-## 待 YiYi 审的开放点
+## 定版记录（YiYi 2026-12-04 按倾向定版）
 
 1. Emby 的多音轨/内封字幕轨信息不进 `catalog.Playback`、走 `mediaserver.Playback`
-   自有结构——这个分法认不认。
-2. 错误归一函数放 `library` 包（倾向）还是新包。
-3. Script 并发槽 4 在手机上是否先降（倾向真机测了再改，先沿用）。
-4. 本地文件与 IPTV 不套 Session 接口、只在播放入口统一——认不认这个边界。
+   自有结构——定版（见第 2 节）。
+2. 错误归一函数放 `library` 包——定版（见第 4 节）。
+3. Script 并发槽 4 先沿用不降，阶段 0 安卓真机冒烟复测（帧率/耗时）后再定——定版（见第 5 节）。
+4. 本地文件与 IPTV 不套 Session 接口、只在播放入口统一——定版（见第 6 节）：
+   本地文件是条目不是站点，播放入口统一对待；IPTV 是频道列表语义，不走条目分页。
