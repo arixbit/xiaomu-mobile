@@ -21,17 +21,17 @@ import (
 // instead (see evaluateModule).
 
 var (
-	reImportDefaultNamed = regexp.MustCompile(`import\s+([A-Za-z_$][\w$]*)\s*,\s*\{([^}]*)\}\s*from\s*["']([^"']+)["']\s*;?`)
-	reImportDefaultNS    = regexp.MustCompile(`import\s+([A-Za-z_$][\w$]*)\s*,\s*\*\s*as\s+([A-Za-z_$][\w$]*)\s*from\s*["']([^"']+)["']\s*;?`)
-	reImportNS           = regexp.MustCompile(`import\s*\*\s*as\s+([A-Za-z_$][\w$]*)\s*from\s*["']([^"']+)["']\s*;?`)
+	reImportDefaultNamed = regexp.MustCompile(`import\s+([\p{L}_$][\p{L}\p{N}_$]*)\s*,\s*\{([^}]*)\}\s*from\s*["']([^"']+)["']\s*;?`)
+	reImportDefaultNS    = regexp.MustCompile(`import\s+([\p{L}_$][\p{L}\p{N}_$]*)\s*,\s*\*\s*as\s+([\p{L}_$][\p{L}\p{N}_$]*)\s*from\s*["']([^"']+)["']\s*;?`)
+	reImportNS           = regexp.MustCompile(`import\s*\*\s*as\s+([\p{L}_$][\p{L}\p{N}_$]*)\s*from\s*["']([^"']+)["']\s*;?`)
 	reImportNamed        = regexp.MustCompile(`import\s*\{([^}]*)\}\s*from\s*["']([^"']+)["']\s*;?`)
-	reImportDefault      = regexp.MustCompile(`import\s+([A-Za-z_$][\w$]*)\s*from\s*["']([^"']+)["']\s*;?`)
+	reImportDefault      = regexp.MustCompile(`import\s+([\p{L}_$][\p{L}\p{N}_$]*)\s*from\s*["']([^"']+)["']\s*;?`)
 	reImportSide         = regexp.MustCompile(`import\s*["']([^"']+)["']\s*;?`)
 	reExportStar         = regexp.MustCompile(`export\s*\*\s*from\s*["']([^"']+)["']\s*;?`)
 	reExportFrom         = regexp.MustCompile(`export\s*\{([^}]*)\}\s*from\s*["']([^"']+)["']\s*;?`)
 	reExportList         = regexp.MustCompile(`export\s*\{([^}]*)\}\s*;?`)
 	reExportDefault      = regexp.MustCompile(`export\s+default\b\s*`)
-	reExportDecl         = regexp.MustCompile(`export\s+(?:async\s+function|function|class|const|let|var)\s+([A-Za-z_$][\w$]*)`)
+	reExportDecl         = regexp.MustCompile(`export\s+(?:async\s+function|function|class|const|let|var)\s+([\p{L}_$][\p{L}\p{N}_$]*)`)
 )
 
 // transformModule lowers ES module syntax in src. The second result reports
