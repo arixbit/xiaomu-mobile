@@ -1,0 +1,209 @@
+# MyGo 移动出包 workflow（调研产出，2026-12-05）
+#
+# 用法：把本文件存为仓库的 .github/workflows/build.yml。
+# 连接器推不了 workflow 文件（403），需走 GitHub 网页编辑器粘贴，
+# 或在本地 git 里提交。依据与未核实项见同目录 ci-build-notes.md。
+#
+# 触发口径：push 到 main 与手动触发才出包；PR 不跑本文件，
+# 继续只跑现有 ci.yml 的 go-check（出包慢，Gradle 首次下载 + 三 ABI 链接）。
+#
+# 产物：dist/android/*.apk + *.aab、dist/ios-simulator/*.app，
+# 以及 mygo build 自己写的 dist/SHA256SUMS（cmd/mygo/build.go:189），
+# 全部作为 run artifact 上传，不发 Release。
+
+name: Build mobile
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-mobile-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # 与 go.mod 里 github.com/egoist/mygo 的版本保持一致（docs/cli.md: CLI 与库同版本）
+  MYGO_VERSION: v0.11.1
+
+jobs:
+  android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # JDK 17：doctor_mobile.go 明说 JDK 17 或更新；AGP 8.13.2 也要求 17
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # cmdline-tools + 接受 license；SDK 位置由该 action 设 ANDROID_HOME
+      - uses: android-actions/setup-android@v3
+
+      # compileSdk/targetSdk 36 来自 mygo 宿主工程
+      # internal/mobile/android/app/build.gradle.kts（compileSdk = 36）
+      # build-tools 版本与 NDK 版本 docs 未钉，见 ci-build-notes.md 未核实项
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools" "ndk;27.2.12479018"
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ env.MYGO_VERSION }}-${{ hashFiles('go.sum') }}
+          restore-keys: gradle-${{ env.MYGO_VERSION }}-
+
+      - name: Install mygo CLI
+        run: |
+          go install github.com/egoist/mygo/cmd/mygo@${{ env.MYGO_VERSION }}
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      # 首次运行先看这步输出：SDK/NDK/JDK 缺什么它会直说（doctor_mobile.go）
+      - name: mygo doctor
+        run: mygo doctor || true
+
+      # 可选：固定签名 keystore（不配则用 debug key 签名，能装但每次 CI
+      # 生成的签名不同，用户无法覆盖升级）。配法见 ci-build-notes.md。
+      # 需要仓库 secret ANDROID_KEYSTORE_B64（keystore 文件的 base64），
+      # 以及可选 secret ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_PASSWORD。
+      - name: Configure release keystore (optional)
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/upload.jks"
+            jq --arg ks "$RUNNER_TEMP/upload.jks" \
+              '.android = (.android // {}) + {keystore: $ks, keyAlias: "upload"}' \
+              mygo.json > mygo.json.tmp && mv mygo.json.tmp mygo.json
+            echo "release keystore configured"
+          else
+            echo "no keystore secret; APK will be debug-signed"
+          fi
+
+      - name: Build Android
+        env:
+          MYGO_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          MYGO_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: mygo build -platform android
+
+      - name: Show artifacts
+        run: find dist -type f | sort
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xiaomu-android-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+
+  ios-simulator:
+    name: iOS simulator app
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install mygo CLI
+        run: |
+          go install github.com/egoist/mygo/cmd/mygo@${{ env.MYGO_VERSION }}
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Toolchain versions
+        run: |
+          xcodebuild -version
+          xcode-select -p
+          mygo doctor || true
+
+      # 模拟器包 ad-hoc 签名（ios_sign.go signForSimulator 用 "-"），
+      # 不需要 Apple 账号/provisioning profile，裸 runner 就能出。
+      # 注意：这是模拟器 .app，只能装模拟器，不能给真机自签用。
+      - name: Build iOS simulator
+        run: mygo build -platform ios/simulator
+
+      - name: Show artifacts
+        run: find dist -type f | sort
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xiaomu-ios-simulator-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+
+  # 真机 IPA：mygo build -platform ios 在构建前就要 provisioning profile
+  # + 钥匙串里的签名证书，没有就直接报错（cmd/mygo/ios.go pickProfile，
+  # buildIOS 开头调用）。这需要付费 Apple Developer 账号，与「不交 99
+  # 美元」的已定口径冲突，所以本 job 默认关闭。
+  # 若将来有账号：设仓库变量 MYGO_IOS_DEVICE_BUILD=true，并配 secrets：
+  #   IOS_CERTIFICATE（.p12 的 base64）、IOS_CERTIFICATE_PASSWORD、
+  #   IOS_PROVISIONING_PROFILE（.mobileprovision 的 base64）
+  # 且 mygo.json 的 ios.team 要填团队 ID（或 profile 能唯一匹配）。
+  ios-device:
+    name: iOS device IPA
+    if: ${{ vars.MYGO_IOS_DEVICE_BUILD == 'true' }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install mygo CLI
+        run: |
+          go install github.com/egoist/mygo/cmd/mygo@${{ env.MYGO_VERSION }}
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      # 证书与 profile 导入（形态照 docs/github-actions.md 的 macOS 签名节）
+      - name: Import signing certificate and profile
+        env:
+          IOS_CERTIFICATE: ${{ secrets.IOS_CERTIFICATE }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROVISIONING_PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(openssl rand -base64 24)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          echo "$IOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" \
+            -P "$IOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain" login.keychain
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          echo "$IOS_PROVISIONING_PROFILE" | base64 --decode \
+            > "$HOME/Library/MobileDevice/Provisioning Profiles/ci.mobileprovision"
+
+      - name: Build iOS device
+        run: mygo build -platform ios
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xiaomu-ios-device-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
