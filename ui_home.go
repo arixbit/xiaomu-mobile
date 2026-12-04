@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/netimage"
 
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
@@ -152,7 +151,7 @@ func (s *shell) cwCardView(c *ui.Context, card cwCard) {
 		thumb := ui.Box(c).Width(w).Height(83).Radius(9).Clip().Background(colPlaceholder)
 		thumb.Children(func() {
 			if card.Pic != "" {
-				netimage.Image(c, card.Pic, netimage.Options{MaxSide: 450, Placeholder: colPlaceholder}).Fill()
+				posterImage(c, card.Pic, 450).Fill()
 			}
 		})
 		ui.Text(c, card.Title).FontSize(13).TextColor(colText).SingleLine().MaxLines(1)
@@ -251,7 +250,7 @@ func posterCell(c *ui.Context, card hotCard) ui.Element {
 		poster := ui.Box(c).FillWidth().AspectRatio(3.0 / 4.2).Radius(9).Clip().Background(colPlaceholder)
 		poster.Children(func() {
 			if card.Cover != "" {
-				netimage.Image(c, card.Cover, netimage.Options{MaxSide: 300, Placeholder: colPlaceholder}).Fill()
+				posterImage(c, card.Cover, 300).Fill()
 			}
 		})
 		ui.Text(c, card.Title).FontSize(12).TextColor(colText).MaxLines(2)

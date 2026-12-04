@@ -23,9 +23,9 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
 
-// appVersion mirrors mygo.json's version (the build manifest is the
-// source of truth; keep the two in step).
-const appVersion = "0.0.1"
+// appVersion is the running version (internal/app.Version is the
+// single source in Go code; mygo.json's version field mirrors it).
+const appVersion = app.Version
 
 // disclaimerText is YiYi's finalized wording (2026-12-04), verbatim.
 const disclaimerText = "小幕只是播放器。它不提供、不收录、不分发任何影视内容。配置和规则由使用者自己提供，使用后果也由使用者自己承担。"
@@ -38,6 +38,7 @@ const (
 	setSheetImportLive
 	setSheetPanLogin
 	setSheetPlayback
+	setSheetUpdate
 )
 
 // Playback toggles persisted ahead of their engine wiring (the
@@ -80,6 +81,9 @@ type settingsState struct {
 
 	aboutOpen bool
 	notice    string
+
+	checkingUpdate bool
+	update         *app.UpdateInfo // latest check result with an update; nil = none
 }
 
 func (s *shell) loadSettings() {
@@ -211,6 +215,8 @@ func (s *shell) settingsView(c *ui.Context) {
 			s.panLoginSheet(c)
 		case setSheetPlayback:
 			s.playbackSheet(c)
+		case setSheetUpdate:
+			s.updateSheet(c)
 		}
 	})
 }
@@ -290,8 +296,12 @@ func (s *shell) settingsMenus(c *ui.Context) {
 			s.settings.sheet = setSheetPlayback
 		}
 		divider(c, colLineSoft)
-		if menuRow(c, iconRefresh, "检查更新", "").Clicked() {
-			s.settings.notice = "检查更新还没接，下一步接"
+		updateRight := ""
+		if s.settings.checkingUpdate {
+			updateRight = "检查中…"
+		}
+		if menuRow(c, iconRefresh, "检查更新", updateRight).Clicked() {
+			s.startUpdateCheck()
 		}
 		divider(c, colLineSoft)
 		if menuRow(c, iconInfo, "关于小幕", "").Clicked() {
@@ -705,6 +715,65 @@ func (s *shell) panLogout(state app.PanProviderState) {
 			s.reloadPan()
 		})
 	}()
+}
+
+// --- 检查更新 ---
+
+// startUpdateCheck asks the service for the latest release off the
+// UI goroutine: an update opens the update sheet, anything else
+// lands in the notice line in plain words.
+func (s *shell) startUpdateCheck() {
+	if s.settings.checkingUpdate {
+		return
+	}
+	s.settings.checkingUpdate = true
+	s.settings.notice = ""
+	go func() {
+		info, err := s.svc.CheckUpdate(context.Background())
+		s.update(func() {
+			s.settings.checkingUpdate = false
+			if err != nil {
+				s.settings.notice = "检查失败，稍后再试"
+				return
+			}
+			if !info.HasUpdate {
+				s.settings.notice = "已是最新版本（" + appVersion + "）"
+				return
+			}
+			s.settings.update = &info
+			s.settings.sheet = setSheetUpdate
+		})
+	}()
+}
+
+func (s *shell) updateSheet(c *ui.Context) {
+	info := s.settings.update
+	if info == nil {
+		return
+	}
+	sheetShell(c, "发现新版本", func() { s.settings.sheet = setSheetNone }, func() {
+		ui.Text(c, "小幕 v"+info.LatestVersion+" 已发布（当前 v"+appVersion+"）").
+			FontSize(15).Bold().TextColor(colText)
+		if notes := strings.TrimSpace(info.Notes); notes != "" {
+			ui.Text(c, truncateRunes(notes, 600)).FontSize(13).TextColor(colMuted).LineHeight(1.6)
+		}
+		if accentButton(c, "去下载").Clicked() {
+			s.settings.sheet = setSheetNone
+			if err := mygo.Shell.OpenExternal(info.DownloadURL); err != nil {
+				s.settings.notice = "没打开下载链接，稍后再试"
+			}
+		}
+		ui.Text(c, "下载后直接安装即可覆盖旧版本，数据不会丢。").FontSize(12).TextColor(colMuted)
+	})
+}
+
+// truncateRunes caps s at n runes, ending with an ellipsis when cut.
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
 }
 
 // --- 播放与弹幕设置 sheet ---

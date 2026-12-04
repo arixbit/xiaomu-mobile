@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/netimage"
 )
 
 type liveState struct {
@@ -165,7 +164,7 @@ func (s *shell) liveChannelRow(c *ui.Context, ch liveChannelRow) {
 		logo := ui.Box(c).Size(44, 44).Radius(14).Clip().Background(colFlat2).Border(1, colLine).Shrink(0)
 		logo.Children(func() {
 			if ch.Logo != "" {
-				netimage.Image(c, ch.Logo, netimage.Options{MaxSide: 160, Placeholder: colFlat2}).Fill()
+				posterImage(c, ch.Logo, 160).Fill()
 			} else {
 				ui.Text(c, firstRune(ch.Name)).FontSize(16).Bold().TextColor(colText).
 					Absolute().Left(0).Right(0).Top(0).Bottom(0).TextAlign(ui.Center).Padding(11, 0)

@@ -9,7 +9,6 @@ import (
 	"context"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/netimage"
 )
 
 type libraryState struct {
@@ -125,7 +124,7 @@ func (s *shell) favCardView(c *ui.Context, card favCard) {
 		poster := ui.Box(c).Width(w).AspectRatio(3.0 / 4.2).Radius(9).Clip().Background(colPlaceholder)
 		poster.Children(func() {
 			if card.Pic != "" {
-				netimage.Image(c, card.Pic, netimage.Options{MaxSide: 300, Placeholder: colPlaceholder}).Fill()
+				posterImage(c, card.Pic, 300).Fill()
 			}
 			if card.Badge != "" {
 				ui.Text(c, card.Badge).FontSize(10).Bold().TextColor(colText).
