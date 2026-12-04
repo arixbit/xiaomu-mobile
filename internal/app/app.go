@@ -16,6 +16,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/httpx"
 	"github.com/arixbit/xiaomu-mobile/internal/logging"
 	"github.com/arixbit/xiaomu-mobile/internal/playback"
+	"github.com/arixbit/xiaomu-mobile/internal/secrets"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
 
@@ -40,6 +41,9 @@ type App struct {
 	Store *store.Store
 	// Playback is the playback wiring service (proxy starts lazily).
 	Playback *playback.Service
+	// Secrets is the credential store (schema-v1 §4): the platform
+	// store when reachable, an in-memory store when degraded.
+	Secrets secrets.Store
 	// Service is the UI-facing data service (home/library/live/settings).
 	Service *Service
 	// Degraded lists the startup fallbacks taken, as short step
@@ -104,8 +108,13 @@ func Bootstrap(dir string) (*App, error) {
 		httpx.SetDefaultLogger(logging.Logger())
 	}
 
+	a.Secrets = openSecrets(a)
+
 	a.Playback = playback.New(st, quality)
 	a.Service = NewService(a)
+	// Pan credentials live in Secrets (schema-v1 §4); load them into
+	// the pan package so playback resolves shares signed-in.
+	a.Service.restorePanCredentials(context.Background())
 
 	logging.Info(context.Background(), "app started",
 		slog.String("store", storeMode),
@@ -129,6 +138,19 @@ func openStore(path string, a *App) (*store.Store, string) {
 	}
 	a.degraded("store-memory")
 	return nil, "none"
+}
+
+// openSecrets returns the platform credential store, probing it
+// once: an unreachable store (no registration, or a platform
+// without one) degrades to an in-memory store so logins still work
+// for the run — they just do not survive a restart.
+func openSecrets(a *App) secrets.Store {
+	platform := secrets.Platform()
+	if _, _, err := platform.Get("xiaomu.probe"); err != nil {
+		a.degraded("secrets")
+		return secrets.NewMemory()
+	}
+	return platform
 }
 
 // degraded records a startup fallback and, once logging is up, logs

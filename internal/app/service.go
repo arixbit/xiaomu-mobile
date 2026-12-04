@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
@@ -22,6 +23,8 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/importer"
 	"github.com/arixbit/xiaomu-mobile/internal/library"
 	"github.com/arixbit/xiaomu-mobile/internal/logging"
+	"github.com/arixbit/xiaomu-mobile/internal/pan"
+	"github.com/arixbit/xiaomu-mobile/internal/secrets"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
 
@@ -51,13 +54,20 @@ type Service struct {
 	store    *store.Store
 	dir      string
 	platform string
+	secrets  secrets.Store
+
+	// panMu guards panCreds, the in-memory snapshot of the stored
+	// pan credentials (mirrored into pan.SetDefaultCredentials).
+	panMu    sync.Mutex
+	panCreds pan.Credentials
 
 	// Injectable seams; nil means the production wiring. Tests in
 	// this package set them to fakes.
-	fetch    config.Fetcher
-	opener   library.Opener
-	detailFn func(ctx context.Context, configID int64, platform string, entry library.Entry, videoID string, assets string) (catalog.Detail, error)
-	douban   *douban.Client
+	fetch      config.Fetcher
+	opener     library.Opener
+	detailFn   func(ctx context.Context, configID int64, platform string, entry library.Entry, videoID string, assets string) (catalog.Detail, error)
+	douban     *douban.Client
+	newDanmaku func() (danmakuSource, error)
 }
 
 // NewService builds the service over a bootstrapped App.
@@ -66,6 +76,7 @@ func NewService(a *App) *Service {
 	if a != nil {
 		s.store = a.Store
 		s.dir = a.Dir
+		s.secrets = a.Secrets
 	}
 	return s
 }

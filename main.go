@@ -6,6 +6,7 @@
 package main
 
 import (
+	"errors"
 	"log"
 
 	"github.com/egoist/mygo"
@@ -13,7 +14,35 @@ import (
 
 	"github.com/arixbit/xiaomu-mobile/internal/app"
 	"github.com/arixbit/xiaomu-mobile/internal/logging"
+	"github.com/arixbit/xiaomu-mobile/internal/secrets"
 )
+
+// mygoSecrets adapts mygo.Secrets (iOS Keychain, Android
+// Keystore-encrypted storage) to secrets.Store. It lives in
+// package main because internal/... must cross-compile for
+// android/ios with CGO_ENABLED=0, which cannot link MyGo's mobile
+// glue (docs/phase0.md #5); Bootstrap degrades to an in-memory
+// store when the platform store is unreachable.
+type mygoSecrets struct{}
+
+func (mygoSecrets) Get(key string) (string, bool, error) {
+	value, err := mygo.Secrets.Get(key)
+	if errors.Is(err, mygo.ErrSecretNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return string(value), true, nil
+}
+
+func (mygoSecrets) Set(key, value string) error {
+	return mygo.Secrets.Set(key, []byte(value))
+}
+
+func (mygoSecrets) Delete(key string) error {
+	return mygo.Secrets.Delete(key)
+}
 
 // application holds the wired services for the UI layer (later tasks).
 var application *app.App
@@ -27,6 +56,8 @@ func view(c *ui.Context) {
 
 func main() {
 	defer logging.Crash()
+
+	secrets.RegisterPlatform(func() secrets.Store { return mygoSecrets{} })
 
 	// PathUserData is the app-private data directory (created on
 	// first use): on Android the host sets HOME/XDG_CONFIG_HOME to
