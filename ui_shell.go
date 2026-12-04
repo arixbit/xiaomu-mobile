@@ -28,7 +28,10 @@ type shell struct {
 	svc *app.Service
 	tab int
 
-	home homeState
+	home     homeState
+	library  libraryState
+	live     liveState
+	settings settingsState
 }
 
 func newShell(svc *app.Service) *shell {
@@ -55,11 +58,11 @@ func (s *shell) view(c *ui.Context) {
 				ui.Box(c.Key(s.tab)).Grow(1).Basis(0).FillWidth().Children(func() {
 					switch s.tab {
 					case tabLibrary:
-						placeholderPage(c, "片库")
+						s.libraryView(c)
 					case tabLive:
-						placeholderPage(c, "直播")
+						s.liveView(c)
 					case tabSettings:
-						placeholderPage(c, "设置")
+						s.settingsView(c)
 					default:
 						s.homeView(c)
 					}
@@ -67,16 +70,6 @@ func (s *shell) view(c *ui.Context) {
 				mobile.BottomBar(c, &s.tab, shellTabs...)
 			})
 		})
-	})
-}
-
-// placeholderPage is the titled shell for pages whose data wiring
-// lands in later tasks.
-func placeholderPage(c *ui.Context, title string) {
-	top, _, _, _ := c.SafeArea()
-	ui.Column(c).Fill().Padding(top+16, 16, 16, 16).Gap(8).Children(func() {
-		ui.Text(c, title).FontSize(22).Bold().TextColor(colText)
-		ui.Text(c, "建设中").FontSize(14).TextColor(colMuted)
 	})
 }
 
