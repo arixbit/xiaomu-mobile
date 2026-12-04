@@ -60,6 +60,11 @@ type Target struct {
 	buffered catalog.Page
 }
 
+// Opener opens one site session. content=true opens for search/detail
+// (source.OpenContent semantics, no categories); content=false opens
+// for the home feed and also returns categories (source.Open).
+type Opener func(ctx context.Context, site config.Site, assets string, content bool) (source.Session, []catalog.Category, error)
+
 // Options controls a home/search scan. Cached documents, Latency and
 // PreferredKeys are read-only snapshots.
 type Options struct {
@@ -75,6 +80,10 @@ type Options struct {
 	Interactive   bool
 	Latency       map[string]time.Duration
 	PreferredKeys map[string]bool
+	// Opener overrides how site sessions are opened; nil uses
+	// source.Open/OpenContent. The mobile aggregation layer passes a
+	// platform-gated opener (OpenSite/OpenSiteContent).
+	Opener Opener
 }
 
 // Result is one site's completed page; failures do not discard other results.
@@ -398,10 +407,13 @@ func execute(parent context.Context, work task, options Options) (out completion
 	start = time.Now()
 	var categories []catalog.Category
 	var err error
-	if options.Query == "" && target.Page <= 1 {
-		session, categories, err = source.Open(ctx, target.Entry.Site, options.Assets)
-	} else {
+	content := options.Query != "" || target.Page > 1
+	if options.Opener != nil {
+		session, categories, err = options.Opener(ctx, target.Entry.Site, options.Assets, content)
+	} else if content {
 		session, err = source.OpenContent(ctx, target.Entry.Site, options.Assets)
+	} else {
+		session, categories, err = source.Open(ctx, target.Entry.Site, options.Assets)
 	}
 	if err != nil {
 		out.err = err
