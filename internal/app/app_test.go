@@ -12,7 +12,16 @@ import (
 
 	"github.com/arixbit/xiaomu-mobile/internal/httpx"
 	"github.com/arixbit/xiaomu-mobile/internal/logging"
+	"github.com/arixbit/xiaomu-mobile/internal/secrets"
 )
+
+// TestMain registers an in-memory platform secrets store, mirroring
+// package main's mygo.Secrets registration, so Bootstrap's happy
+// path stays non-degraded in tests.
+func TestMain(m *testing.M) {
+	secrets.RegisterPlatform(func() secrets.Store { return secrets.NewMemory() })
+	os.Exit(m.Run())
+}
 
 func readLogs(t *testing.T, dir string) string {
 	t.Helper()
