@@ -23,6 +23,7 @@ import (
 type fakeSession struct {
 	page   catalog.Page
 	detail catalog.Detail
+	play   catalog.Playback
 	err    error
 	block  chan struct{} // when set, calls wait for close or ctx done
 }
@@ -52,7 +53,7 @@ func (s *fakeSession) Detail(ctx context.Context, _ string) (catalog.Detail, err
 	return s.detail, s.wait(ctx)
 }
 func (s *fakeSession) Play(ctx context.Context, _ string, _ catalog.Episode) (catalog.Playback, error) {
-	return catalog.Playback{}, s.wait(ctx)
+	return s.play, s.wait(ctx)
 }
 func (s *fakeSession) Close() {}
 
@@ -330,5 +331,75 @@ func TestDetailSite(t *testing.T) {
 	var failure *Failure
 	if !errors.As(err, &failure) || failure.Class != ClassPlatform {
 		t.Fatalf("DetailSite jar err = %v, want platform failure", err)
+	}
+}
+
+func TestPlaySite(t *testing.T) {
+	want := catalog.Playback{URL: "https://example.com/media.m3u8", Filename: "示例片.mkv"}
+	opener := openerFor(map[string]*fakeSession{"ok": {play: want}})
+	episode := catalog.Episode{Name: "第1集", ID: "ep1"}
+	play, err := playSite(context.Background(), "ios", fakeEntry("ok", config.KindJSON), "线路一", episode, "", opener)
+	if err != nil {
+		t.Fatalf("playSite: %v", err)
+	}
+	if play.URL != want.URL || play.Filename != want.Filename {
+		t.Fatalf("play = %+v", play)
+	}
+
+	failOpener := openerFor(map[string]*fakeSession{"bad": {err: fmt.Errorf("站点返回 HTTP 502")}})
+	_, err = playSite(context.Background(), "ios", fakeEntry("bad", config.KindJSON), "线路一", episode, "", failOpener)
+	if Classify(err) != ClassNetwork {
+		t.Fatalf("playSite err = %v, want network class", err)
+	}
+
+	// The exported path gates jar on iOS before any network happens.
+	_, err = PlaySite(context.Background(), 1, "ios", fakeEntry("jar", config.KindCSP), "线路一", episode, "")
+	var failure *Failure
+	if !errors.As(err, &failure) || failure.Class != ClassPlatform {
+		t.Fatalf("PlaySite jar err = %v, want platform failure", err)
+	}
+}
+
+func TestPlaySiteLogsFailure(t *testing.T) {
+	dir := t.TempDir()
+	if err := logging.Init(dir, logging.Options{}); err != nil {
+		t.Fatalf("logging.Init: %v", err)
+	}
+	// The exported PlaySite gates jar on iOS before any network
+	// happens; the failure is classified and logged once.
+	_, err := PlaySite(context.Background(), 9, "ios", fakeEntry("jar", config.KindCSP), "线路一", catalog.Episode{Name: "第1集", ID: "ep1"}, "")
+	if err == nil {
+		t.Fatal("PlaySite jar on iOS succeeded")
+	}
+	logging.Close()
+
+	data, err := os.ReadFile(filepath.Join(dir, "xiaomu-"+time.Now().Format("2006-01-02")+".log"))
+	if err != nil {
+		t.Fatalf("read log: %v", err)
+	}
+	var failures []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if line == "" {
+			continue
+		}
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("log line not JSON: %q", line)
+		}
+		if record["msg"] == "source request failed" {
+			failures = append(failures, record)
+		}
+	}
+	if len(failures) != 1 {
+		t.Fatalf("failure log lines = %d, want 1", len(failures))
+	}
+	record := failures[0]
+	for _, field := range []string{"source", "config_id", "op", "class", "error", "elapsed_ms"} {
+		if _, ok := record[field]; !ok {
+			t.Fatalf("log record missing %q: %v", field, record)
+		}
+	}
+	if record["op"] != "Play" || record["class"] != "platform" || record["config_id"] != float64(9) {
+		t.Fatalf("log record = %v", record)
 	}
 }

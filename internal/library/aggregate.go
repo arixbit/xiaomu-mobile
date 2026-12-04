@@ -124,6 +124,53 @@ func DetailSite(ctx context.Context, configID int64, platform string, entry Entr
 	return detail, nil
 }
 
+// PlaySite opens one entry and asks it for one episode's playback
+// under the interactive budget (8s single-source limit,
+// docs/source-interface.md §5). The result is the site's raw
+// catalog.Playback: Parse/JX pages and PanShare links still need the
+// playback layer's resolve step before they are media addresses.
+// Failures come back as *Failure and are logged once.
+func PlaySite(ctx context.Context, configID int64, platform string, entry Entry, line string, episode catalog.Episode, assets string) (catalog.Playback, error) {
+	ctx, cancel := context.WithTimeout(ctx, defaultInteractiveTime)
+	defer cancel()
+	start := time.Now()
+	play, err := playSite(ctx, platform, entry, line, episode, assets, nil)
+	if err != nil {
+		failure := &Failure{Class: Classify(err), Err: err}
+		logSourceFailure(ctx, configID, entry, "Play", failure, time.Since(start))
+		return catalog.Playback{}, failure
+	}
+	return play, nil
+}
+
+// playSite is PlaySite with an injectable opener (nil = the
+// platform-gated OpenSiteContent); tests pass fake sessions.
+func playSite(ctx context.Context, platform string, entry Entry, line string, episode catalog.Episode, assets string, opener Opener) (catalog.Playback, error) {
+	release, err := source.AcquireInteractive(ctx)
+	if err != nil {
+		return catalog.Playback{}, err
+	}
+	defer release()
+	if isScriptSite(entry.Site.Kind) {
+		releaseScript, err := source.AcquireScript(ctx)
+		if err != nil {
+			return catalog.Playback{}, err
+		}
+		defer releaseScript()
+	}
+	var session source.Session
+	if opener != nil {
+		session, _, err = opener(ctx, entry.Site, assets, true)
+	} else {
+		session, err = OpenSiteContent(ctx, platform, entry.Site, assets)
+	}
+	if err != nil {
+		return catalog.Playback{}, err
+	}
+	defer session.Close()
+	return session.Play(ctx, line, episode)
+}
+
 // detailSite is DetailSite with an injectable opener (nil = the
 // platform-gated OpenSiteContent); tests pass fake sessions.
 func detailSite(ctx context.Context, platform string, entry Entry, videoID string, assets string, opener Opener) (catalog.Detail, error) {
