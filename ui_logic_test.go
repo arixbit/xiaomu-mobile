@@ -369,3 +369,47 @@ func TestPlayerErrorText(t *testing.T) {
 		t.Error("nil should be empty")
 	}
 }
+
+func TestDensityPctMapping(t *testing.T) {
+	if densityPctFromValue("low") != 20 || densityPctFromValue("") != 50 || densityPctFromValue("high") != 80 {
+		t.Error("pct from value wrong")
+	}
+	cases := map[float64]string{0: "low", 34: "low", 35: "", 50: "", 65: "", 66: "high", 100: "high"}
+	for pct, want := range cases {
+		if got := densityValueFromPct(pct); got != want {
+			t.Errorf("densityValueFromPct(%v) = %q, want %q", pct, got, want)
+		}
+	}
+	// Round-trip: every stored value survives pct→value.
+	for _, v := range danmakuDensityValues {
+		if got := densityValueFromPct(densityPctFromValue(v)); got != v {
+			t.Errorf("round trip %q -> %q", v, got)
+		}
+	}
+}
+
+func TestSearchStatusText(t *testing.T) {
+	if got := searchStatusText(8, 3, 0, false); got != "正在搜 8 个源 · 已返回 3" {
+		t.Errorf("streaming = %q", got)
+	}
+	if got := searchStatusText(0, 3, 0, false); got != "正在搜各源 · 已返回 3" {
+		t.Errorf("unknown total = %q", got)
+	}
+	if got := searchStatusText(8, 8, 1, true); got != "8 个源搜完 · 1 个超时" {
+		t.Errorf("done+timeout = %q", got)
+	}
+	if got := searchStatusText(8, 8, 0, true); got != "8 个源搜完" {
+		t.Errorf("done = %q", got)
+	}
+}
+
+func TestSearchGroupTimeoutFlag(t *testing.T) {
+	g := searchGroupOf(library.SiteResult{Failure: &library.Failure{Class: library.ClassTimeout, Err: errors.New("t")}})
+	if !g.Timeout || g.Failure == "" {
+		t.Errorf("timeout group = %+v", g)
+	}
+	g = searchGroupOf(library.SiteResult{Failure: &library.Failure{Class: library.ClassNetwork, Err: errors.New("n")}})
+	if g.Timeout {
+		t.Errorf("network group marked timeout: %+v", g)
+	}
+}

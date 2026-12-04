@@ -150,8 +150,9 @@ func (d *detailState) isResumeEpisode() bool {
 }
 
 func (d *detailState) scrollToCurrentEpisode() {
-	const chipW, gap = 64, 8
-	x := float32(d.epIdx*(chipW+gap)) - 16
+	// Keep two chips of context before the current episode
+	// (prototype (n-3)*62 → two full chips at 52+10).
+	x := float32((d.epIdx - 2) * (52 + 10))
 	if x < 0 {
 		x = 0
 	}
@@ -191,26 +192,42 @@ func (s *shell) detailView(c *ui.Context) {
 }
 
 // detailHeader: backdrop still with back button and title over it
-// (prototype .dhead).
+// (prototype .dhead: 220 tall, image masked to fade at the bottom,
+// shade gradient masked likewise, 36px round glass back button).
 func (s *shell) detailHeader(c *ui.Context, d *detailState, top float32) {
 	pic := d.detail.Pic
 	title := d.detail.Name
 	if title == "" {
 		title = d.hint
 	}
-	head := ui.Box(c).FillWidth().Height(200 + top).Shrink(0).Clip().Background(colPlaceholder)
+	head := ui.Box(c).FillWidth().Height(220 + top).Shrink(0).Clip().Background(colPlaceholder)
 	head.Children(func() {
 		if pic != "" {
-			netimage.Image(c, pic, netimage.Options{MaxSide: 900, Placeholder: colPlaceholder}).Fill()
+			netimage.Image(c, pic, netimage.Options{MaxSide: 900, Placeholder: colPlaceholder}).
+				Fill().MaskLinearGradient(ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+				{Color: ui.RGB(0, 0, 0), At: 0.55},
+				{Color: ui.Transparent, At: 0.99},
+			}})
 		}
-		back := ui.Text(c, "‹").FontSize(26).Bold().TextColor(colText).
-			Background(colGlassPanel).Radius(16).Padding(2, 12).
-			Absolute().Left(12).Top(top + 8)
+		ui.Box(c).Absolute().Left(0).Right(0).Top(0).Bottom(0).
+			LinearGradient(ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+				{Color: ui.Transparent, At: 0.38},
+				{Color: colHeadShade, At: 0.80},
+			}}).
+			MaskLinearGradient(ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+				{Color: ui.RGB(0, 0, 0), At: 0.76},
+				{Color: ui.Transparent, At: 1},
+			}})
+		back := ui.Text(c, "‹").FontSize(17).TextColor(colText).TextAlign(ui.Center).
+			Background(colBackBtnBG).Border(1, colBackBtnBd).Radius(18).
+			Size(36, 36).Padding(6, 0).
+			Absolute().Left(14).Top(top + 12)
 		if back.Clicked() {
 			s.closeDetail()
 		}
-		ui.Text(c, title).FontSize(20).Bold().TextColor(colText).
-			Absolute().Left(16).Right(16).Bottom(12).MaxLines(2)
+		ui.Text(c, title).FontSize(24).Bold().TextColor(colText).
+			TextShadow(0, 2, 10, ui.RGBA(0, 0, 0, 0.8)).
+			Absolute().Left(16).Right(16).Bottom(16).MaxLines(2)
 	})
 }
 
@@ -301,14 +318,14 @@ func (s *shell) episodesSection(c *ui.Context, d *detailState, inPlayer bool) {
 		return
 	}
 	if d.epsOpen {
-		ui.Grid(c).Columns(5).Gap(8).Padding(8, 16).FillWidth().Children(func() {
+		ui.Grid(c).Columns(4).Gap(10).Padding(10, 16).FillWidth().Children(func() {
 			for i, ep := range eps {
 				s.episodeChip(c.Key(i), d, i, ep, inPlayer)
 			}
 		})
 		return
 	}
-	row := ui.ScrollHorizontal(c).FillWidth().Gap(8).Padding(8, 16)
+	row := ui.ScrollHorizontal(c).FillWidth().Gap(10).Padding(8, 16)
 	row.TrackScroll(&d.epScroll).Children(func() {
 		for i, ep := range eps {
 			s.episodeChip(c.Key(i), d, i, ep, inPlayer)
@@ -316,13 +333,16 @@ func (s *shell) episodesSection(c *ui.Context, d *detailState, inPlayer bool) {
 	})
 }
 
+// episodeChip is the prototype .ep: fixed 52 wide, flat fill,
+// hairline border, radius 14; selected is accent-soft.
 func (s *shell) episodeChip(c *ui.Context, d *detailState, i int, ep catalog.Episode, inPlayer bool) {
-	bg, fg := colFlat2, colText
+	bg, fg, brd := colFlat, colText, colLine
 	if i == d.epIdx {
-		bg, fg = colAccent, ui.RGB(255, 255, 255)
+		bg, fg, brd = colAccentSft, colAccentLt, colAccentBrd
 	}
-	chip := ui.Text(c, ep.Name).FontSize(13).TextColor(fg).Background(bg).
-		Radius(9).Padding(8, 10).Shrink(0).SingleLine().MaxLines(1)
+	chip := ui.Text(c, ep.Name).FontSize(14).TextColor(fg).Background(bg).
+		Border(1, brd).Radius(14).Width(52).Padding(11, 0).Shrink(0).
+		TextAlign(ui.Center).SingleLine().MaxLines(1)
 	if chip.Clicked() {
 		d.epIdx = i
 		if inPlayer {
@@ -331,12 +351,14 @@ func (s *shell) episodeChip(c *ui.Context, d *detailState, i int, ep catalog.Epi
 	}
 }
 
-// sourcesSection renders 源与线路： sources in one horizontal row
-// (fastest first, from search), lines flat under the selection.
+// sourcesSection renders 源与线路 (prototype srcBox): a muted
+// subtitle, sources as chips in one horizontal row (fastest first,
+// from search), lines as chips wrapped flat under the selection.
 func (s *shell) sourcesSection(c *ui.Context, d *detailState) {
 	sectionTitle(c, "源与线路")
 	if len(d.sources) > 1 {
-		ui.ScrollHorizontal(c).FillWidth().Gap(8).Padding(4, 16).Children(func() {
+		ui.Text(c, "源（按测速排序，最快在前）").FontSize(11).TextColor(colMuted).Padding(2, 16, 0, 16)
+		ui.ScrollHorizontal(c).FillWidth().Gap(8).Padding(6, 16).Children(func() {
 			for i, src := range d.sources {
 				label := src.label
 				if ms := latencyText(src.latency); ms != "" {
@@ -345,13 +367,7 @@ func (s *shell) sourcesSection(c *ui.Context, d *detailState) {
 				if src.fastest {
 					label += " · 最快"
 				}
-				bg, fg := colFlat2, colText
-				if i == d.srcIdx {
-					bg, fg = colAccent, ui.RGB(255, 255, 255)
-				}
-				chip := ui.Text(c.Key(i), label).FontSize(13).TextColor(fg).Background(bg).
-					Radius(9).Padding(8, 10).Shrink(0).SingleLine().MaxLines(1)
-				if chip.Clicked() && i != d.srcIdx {
+				if chip(c.Key(i), label, i == d.srcIdx).Clicked() && i != d.srcIdx {
 					keep := ""
 					if ep, ok := d.currentEpisode(); ok {
 						keep = ep.Name
@@ -368,15 +384,9 @@ func (s *shell) sourcesSection(c *ui.Context, d *detailState) {
 		})
 	}
 	if len(d.detail.Sources) > 1 {
-		ui.ScrollHorizontal(c).FillWidth().Gap(8).Padding(6, 16).Children(func() {
+		ui.Row(c).FillWidth().Wrap().Gap(8).Padding(6, 16).Children(func() {
 			for i, line := range d.detail.Sources {
-				bg, fg := colFlat2, colText
-				if i == d.lineIdx {
-					bg, fg = colAccent, ui.RGB(255, 255, 255)
-				}
-				chip := ui.Text(c.Key(i), line.Name).FontSize(13).TextColor(fg).Background(bg).
-					Radius(9).Padding(8, 10).Shrink(0).SingleLine().MaxLines(1)
-				if chip.Clicked() && i != d.lineIdx {
+				if chip(c.Key(i), line.Name, i == d.lineIdx).Clicked() && i != d.lineIdx {
 					keep := ""
 					if ep, ok := d.currentEpisode(); ok {
 						keep = ep.Name

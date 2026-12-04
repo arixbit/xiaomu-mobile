@@ -1,8 +1,9 @@
-// The settings page （设置）: brand block, 源管理 (config import /
-// switch / refresh / delete, per-site enable), 网盘账号 login rows,
-// 播放与弹幕 settings, 检查更新 / 关于小幕, and the disclaimer block
-// at the bottom — wired to app.Service with async loads. Pan login
-// opens the provider's official page in the system browser for now;
+// The settings page （设置）: brand block, three menu cards
+// （本地视频/源管理， 网盘账号， 播放与弹幕设置/检查更新/关于小幕）
+// drilling into sheets and the pan subpage (prototype s-settings,
+// sh-sources, sh-import, sh-import-live, sh-pan, sh-settings) —
+// wired to app.Service with async loads. Pan login opens the
+// provider's official page in the system browser for now;
 // capturing the credential in an in-app WebView is a later task
 // (the row states and logout are live). v1 cuts stay out: no
 // backup/restore, no playback history page, no media library, no
@@ -11,11 +12,12 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/mobile"
 
 	"github.com/arixbit/xiaomu-mobile/internal/app"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
@@ -28,14 +30,40 @@ const appVersion = "0.0.1"
 // disclaimerText is YiYi's finalized wording (2026-12-04), verbatim.
 const disclaimerText = "小幕只是播放器。它不提供、不收录、不分发任何影视内容。配置和规则由使用者自己提供，使用后果也由使用者自己承担。"
 
+// Settings sheets (prototype sh-*).
+const (
+	setSheetNone = iota
+	setSheetSources
+	setSheetImport
+	setSheetImportLive
+	setSheetPanLogin
+	setSheetPlayback
+)
+
+// Playback toggles persisted ahead of their engine wiring (the
+// prototype sheet shows them; auto-next already happens in the
+// player, background audio needs platform work).
+const (
+	settingAutoNext = "playback.autoNext"
+	settingBGAudio  = "playback.backgroundAudio"
+)
+
 type settingsState struct {
 	started bool
 	loading bool
 	err     string
 
+	sheet      int
+	panOpen    bool
+	panSheetAt int // provider index for the login sheet
+
 	configs       []configRow
+	siteCounts    map[int64]int
+	liveSources   []store.LiveSource
 	importURL     string
 	importing     bool
+	importLiveURL string
+	importingLive bool
 	sitesFor      int64 // expanded config id; 0 = none
 	sites         []store.Site
 	sitesLoading  bool
@@ -43,12 +71,12 @@ type settingsState struct {
 
 	pan []app.PanProviderState
 
-	danmakuOn      bool
 	danmakuSize    float64
-	danmakuOpacity float64
-	danmakuDensity int
+	danmakuDensity float64 // 0–100 slider (stored as ""/low/high)
 	danmakuProtect bool
 	quality        int
+	autoNext       bool
+	bgAudio        bool
 
 	aboutOpen bool
 	notice    string
@@ -59,17 +87,25 @@ func (s *shell) loadSettings() {
 	s.settings.err = ""
 	go func() {
 		configs, err := s.svc.Configs()
+		liveSources, _ := s.svc.LiveSources()
 		panStates := s.svc.PanProviders()
-		var danmakuOn, protect bool
-		size, opacity := danmakuDefaultSize, danmakuDefaultOpacity
+		counts := map[int64]int{}
+		for _, cfg := range configs {
+			if sites, serr := s.svc.Sites(cfg.ID); serr == nil {
+				counts[cfg.ID] = len(sites)
+			}
+		}
+		var protect, autoNext, bgAudio bool
+		autoNext = true
+		size := danmakuDefaultSize
 		density, quality := "", ""
 		if s.svc != nil {
-			_, _ = s.svc.GetSetting(app.SettingDanmakuEnabled, &danmakuOn)
 			_, _ = s.svc.GetSetting(app.SettingDanmakuProtectSubtitle, &protect)
 			_, _ = s.svc.GetSetting(app.SettingDanmakuSize, &size)
-			_, _ = s.svc.GetSetting(app.SettingDanmakuOpacity, &opacity)
 			_, _ = s.svc.GetSetting(app.SettingDanmakuDensity, &density)
 			_, _ = s.svc.GetSetting(app.SettingPlaybackQuality, &quality)
+			_, _ = s.svc.GetSetting(settingAutoNext, &autoNext)
+			_, _ = s.svc.GetSetting(settingBGAudio, &bgAudio)
 		}
 		s.update(func() {
 			s.settings.loading = false
@@ -78,13 +114,15 @@ func (s *shell) loadSettings() {
 			} else {
 				s.settings.configs = configRowsOf(configs)
 			}
+			s.settings.siteCounts = counts
+			s.settings.liveSources = liveSources
 			s.settings.pan = panStates
-			s.settings.danmakuOn = danmakuOn
 			s.settings.danmakuProtect = protect
 			s.settings.danmakuSize = size
-			s.settings.danmakuOpacity = opacity
-			s.settings.danmakuDensity = danmakuDensityIndex(density)
+			s.settings.danmakuDensity = densityPctFromValue(density)
 			s.settings.quality = qualityIndex(quality)
+			s.settings.autoNext = autoNext
+			s.settings.bgAudio = bgAudio
 		})
 	}()
 }
@@ -92,9 +130,27 @@ func (s *shell) loadSettings() {
 func (s *shell) reloadConfigs() {
 	go func() {
 		configs, err := s.svc.Configs()
+		counts := map[int64]int{}
+		for _, cfg := range configs {
+			if sites, serr := s.svc.Sites(cfg.ID); serr == nil {
+				counts[cfg.ID] = len(sites)
+			}
+		}
 		s.update(func() {
 			if err == nil {
 				s.settings.configs = configRowsOf(configs)
+				s.settings.siteCounts = counts
+			}
+		})
+	}()
+}
+
+func (s *shell) reloadLiveSources() {
+	go func() {
+		sources, err := s.svc.LiveSources()
+		s.update(func() {
+			if err == nil {
+				s.settings.liveSources = sources
 			}
 		})
 	}()
@@ -111,6 +167,17 @@ func (s *shell) saveSetting(key string, value any) {
 	go func() { _ = s.svc.SetSetting(key, value) }()
 }
 
+// pasteInto fills a text field from the clipboard (prototype
+// 从剪贴板粘贴）. Failure leaves the field as-is with a notice.
+func (s *shell) pasteInto(dst *string) {
+	data, err := mygo.Clipboard.ReadFormat(transfer.Text)
+	if err != nil || len(data) == 0 {
+		s.settings.notice = "剪贴板里没有文字，先复制地址再粘贴"
+		return
+	}
+	*dst = strings.TrimSpace(string(data))
+}
+
 // invalidateData refreshes the pages whose data depends on the
 // current config after a settings change: home's continue-watching
 // strip reloads now, the live page reloads on next visit.
@@ -119,27 +186,48 @@ func (s *shell) invalidateData() {
 	s.live.started = false
 }
 
+// --- view ---
+
 func (s *shell) settingsView(c *ui.Context) {
 	if !s.settings.started {
 		s.settings.started = true
 		s.loadSettings()
 	}
 	top, _, _, _ := c.SafeArea()
+	ui.Box(c).Fill().Children(func() {
+		if s.settings.panOpen {
+			s.panPage(c, top)
+		} else {
+			s.settingsMain(c, top)
+		}
+		switch s.settings.sheet {
+		case setSheetSources:
+			s.sourcesSheet(c)
+		case setSheetImport:
+			s.importSheet(c)
+		case setSheetImportLive:
+			s.importLiveSheetSettings(c)
+		case setSheetPanLogin:
+			s.panLoginSheet(c)
+		case setSheetPlayback:
+			s.playbackSheet(c)
+		}
+	})
+}
+
+func (s *shell) settingsMain(c *ui.Context, top float32) {
 	ui.Column(c).Fill().Children(func() {
 		if s.settings.notice != "" {
 			ui.Text(c, s.settings.notice).FontSize(13).TextColor(colAccentLt).
 				Background(colAccentSft).Radius(8).Padding(8, 12).Margin(top+8, 16, 0, 16)
 		}
 		ui.Scroll(c).Fill().Children(func() {
-			ui.Column(c).FillWidth().Padding(0, 0, 24, 0).Children(func() {
+			ui.Column(c).FillWidth().Padding(0, 0, tabBarClearanceSettings, 0).Children(func() {
 				s.brandBlock(c, top)
 				if s.settings.loading && len(s.settings.configs) == 0 {
 					ui.Text(c, "加载中…").FontSize(14).TextColor(colMuted).Padding(16, 16)
 				} else {
-					s.sourceSection(c)
-					s.panSection(c)
-					s.playbackSection(c)
-					s.aboutSection(c)
+					s.settingsMenus(c)
 					s.disclaimerBlock(c)
 				}
 			})
@@ -148,7 +236,7 @@ func (s *shell) settingsView(c *ui.Context) {
 }
 
 func (s *shell) brandBlock(c *ui.Context, top float32) {
-	ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(top+24, 16, 8, 16).Gap(8).Children(func() {
+	ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(top+30, 16, 16, 16).Gap(10).Children(func() {
 		if src := logoImage(); src != nil {
 			ui.Image(c, src).Size(64, 64).Radius(14)
 		}
@@ -156,39 +244,238 @@ func (s *shell) brandBlock(c *ui.Context, top float32) {
 	})
 }
 
-// --- 源管理 ---
+// menuCard is one prototype .menu group.
+func menuCard(c *ui.Context, body func()) {
+	ui.Column(c).FillWidth().Margin(10, 16, 0, 16).
+		Background(colFlat).Border(1, colLineSoft).Radius(20).Clip().Children(body)
+}
 
-func (s *shell) sourceSection(c *ui.Context) {
-	sectionTitle(c, "源管理")
-	if s.settings.err != "" {
-		ui.Column(c).Padding(8, 16).Gap(10).Children(func() {
-			ui.Text(c, s.settings.err).FontSize(14).TextColor(colMuted)
-			if ui.Button(c, "重试").Clicked() {
-				s.loadSettings()
-			}
+// menuRow is one prototype .mi line: icon, label, optional right
+// status, ›. The caller handles the tap.
+func menuRow(c *ui.Context, icon iconDraw, label, right string) ui.Element {
+	row := ui.Row(c).FillWidth().Padding(14, 16).Gap(12).AlignItems(ui.Center)
+	row.Children(func() {
+		iconBox(c, 20, colText, icon)
+		ui.Text(c, label).FontSize(15).TextColor(colText).Grow(1).Basis(0).SingleLine().MaxLines(1)
+		if right != "" {
+			ui.Text(c, right).FontSize(12).TextColor(colMuted).Shrink(0)
+		}
+		ui.Text(c, "›").FontSize(16).TextColor(colFaint).Shrink(0)
+	})
+	return row
+}
+
+func (s *shell) settingsMenus(c *ui.Context) {
+	menuCard(c, func() {
+		if menuRow(c, iconFilm, "本地视频", "").Clicked() {
+			s.settings.notice = "本地视频播放下一步接"
+		}
+		divider(c, colLineSoft)
+		total := 0
+		for _, n := range s.settings.siteCounts {
+			total += n
+		}
+		right := fmt.Sprintf("%d 个配置 · %d 个源", len(s.settings.configs), total)
+		if menuRow(c, iconLayers, "源管理", right).Clicked() {
+			s.settings.sheet = setSheetSources
+		}
+	})
+	menuCard(c, func() {
+		if menuRow(c, iconCloud, "网盘账号", panSummaryText(s.settings.pan)).Clicked() {
+			s.settings.panOpen = true
+		}
+	})
+	menuCard(c, func() {
+		if menuRow(c, iconSliders, "播放与弹幕设置", "").Clicked() {
+			s.settings.sheet = setSheetPlayback
+		}
+		divider(c, colLineSoft)
+		if menuRow(c, iconRefresh, "检查更新", "").Clicked() {
+			s.settings.notice = "检查更新还没接，下一步接"
+		}
+		divider(c, colLineSoft)
+		if menuRow(c, iconInfo, "关于小幕", "").Clicked() {
+			s.settings.aboutOpen = !s.settings.aboutOpen
+		}
+	})
+	if s.settings.aboutOpen {
+		ui.Column(c).FillWidth().Padding(12, 16).Gap(6).Children(func() {
+			ui.Text(c, "小幕 v"+appVersion).FontSize(15).Bold().TextColor(colText)
+			ui.Text(c, "开源免费的手机播放器，数据只存在这台手机上。").FontSize(13).TextColor(colMuted)
 		})
 	}
-	// Import: paste a config address, submit imports and makes it
-	// current (the desktop's single-config habit; other configs stay).
-	ui.Row(c).FillWidth().Padding(8, 16).Gap(8).AlignItems(ui.Center).Children(func() {
-		in := ui.TextInput(c, &s.settings.importURL).Label("配置地址").
-			Placeholder("粘贴配置地址…").
-			Keyboard(ui.KeyboardURL).ReturnKey(ui.ReturnGo).
-			Background(colGlassSearch).Radius(10).Grow(1).Basis(0)
+}
+
+// panSummaryText is the menu row's right status: the first
+// logged-in provider, a count, or 未登录 (prototype panSummary).
+func panSummaryText(states []app.PanProviderState) string {
+	logged := []string{}
+	for _, st := range states {
+		if st.LoggedIn {
+			logged = append(logged, st.Label)
+		}
+	}
+	switch len(logged) {
+	case 0:
+		return "未登录"
+	case 1:
+		return logged[0] + "已登录"
+	default:
+		return fmt.Sprintf("已登录 %d 个", len(logged))
+	}
+}
+
+// --- 源管理 sheet ---
+
+func (s *shell) sourcesSheet(c *ui.Context) {
+	sheetShell(c, "源管理", func() { s.settings.sheet = setSheetNone }, func() {
+		if s.settings.err != "" {
+			ui.Column(c).Gap(10).Children(func() {
+				ui.Text(c, s.settings.err).FontSize(14).TextColor(colMuted)
+				if ui.Button(c, "重试").Clicked() {
+					s.loadSettings()
+				}
+			})
+		}
+		ui.Text(c, "点播配置").FontSize(13).TextColor(colMuted)
+		if len(s.settings.configs) == 0 && s.settings.err == "" {
+			ui.Text(c, "还没导入配置，导入后就能搜了").FontSize(14).TextColor(colMuted).Padding(8, 4)
+		}
+		for i, row := range s.settings.configs {
+			s.configOptRow(c.Key(i), row)
+		}
+		ui.Text(c, "一个还是多个配置可切换（已定：多个可切换）。jar 源仅安卓版有。").
+			FontSize(12).TextColor(colMuted).Padding(8, 4)
+		if accentButton(c, "＋ 导入配置").Clicked() {
+			s.settings.sheet = setSheetImport
+		}
+		ui.Text(c, "直播源").FontSize(13).TextColor(colMuted).Padding(16, 0, 0, 0)
+		if len(s.settings.liveSources) == 0 {
+			ui.Text(c, "还没导入直播源").FontSize(14).TextColor(colMuted).Padding(8, 4)
+		}
+		for i, src := range s.settings.liveSources {
+			name := src.Name
+			if name == "" {
+				name = "未命名直播源"
+			}
+			status := "未启用"
+			if src.Enabled {
+				status = "已启用"
+			}
+			optRow(c.Key(1000+i), name, status, src.Enabled)
+		}
+		ui.Text(c, "直播 tab 的频道列表来自这里导入的直播源（M3U/TXT 频道表）。").
+			FontSize(12).TextColor(colMuted).Padding(8, 4)
+		if ghostButton(c, "＋ 导入直播源").Clicked() {
+			s.settings.sheet = setSheetImportLive
+		}
+	})
+}
+
+// configOptRow: tap switches the current config (prototype opt
+// row); refresh/delete/sites stay as a compact secondary line —
+// the prototype sheet does not draw them, real use needs them.
+func (s *shell) configOptRow(c *ui.Context, row configRow) {
+	ui.Column(c).FillWidth().Children(func() {
+		right := fmt.Sprintf("%d 个源", s.settings.siteCounts[row.ID])
+		if row.IsCurrent {
+			right += " · 已启用"
+		}
+		if optRow(c, row.Name, right, row.IsCurrent).Clicked() && !row.IsCurrent {
+			s.switchConfig(row.ID)
+		}
+		if row.LastError != "" {
+			ui.Text(c, "上次刷新失败："+row.LastError).FontSize(12).TextColor(colAccentLt).MaxLines(2).Padding(2, 4)
+		}
+		ui.Row(c).FillWidth().Padding(2, 4, 6, 4).Gap(16).Children(func() {
+			if ui.Text(c, "刷新").FontSize(12).TextColor(colMuted).Padding(4, 2).Clicked() {
+				s.refreshConfig(row.ID)
+			}
+			deleteLabel := "删除"
+			if s.settings.confirmDelete == row.ID {
+				deleteLabel = "再点一次删除"
+			}
+			if ui.Text(c, deleteLabel).FontSize(12).TextColor(colMuted).Padding(4, 2).Clicked() {
+				s.deleteConfig(row.ID)
+			}
+			sitesLabel := "站点 ›"
+			if s.settings.sitesFor == row.ID {
+				sitesLabel = "站点 ⌄"
+			}
+			if ui.Text(c, sitesLabel).FontSize(12).TextColor(colMuted).Padding(4, 2).Clicked() {
+				s.toggleSites(row.ID)
+			}
+		})
+		if s.settings.sitesFor == row.ID {
+			s.sitesList(c, row.ID)
+		}
+	})
+}
+
+func (s *shell) importSheet(c *ui.Context) {
+	sheetShell(c, "导入配置", func() { s.settings.sheet = setSheetNone }, func() {
+		fieldLabel(c, "配置地址（粘贴链接）")
+		in := fieldInput(c, &s.settings.importURL, "https://…/config.json")
+		in.Keyboard(ui.KeyboardURL).ReturnKey(ui.ReturnGo)
+		if ghostButton(c, "📋 从剪贴板粘贴").Clicked() {
+			s.pasteInto(&s.settings.importURL)
+		}
+		if ghostButton(c, "📷 扫码导入（二期）").Clicked() {
+			s.settings.notice = "扫码导入排在二期，先粘贴地址导入"
+		}
 		label := "导入"
 		if s.settings.importing {
 			label = "导入中…"
 		}
-		if ui.Button(c, label).Clicked() || in.Submitted() {
+		if accentButton(c, label).Clicked() || in.Submitted() {
 			s.startImport()
 		}
+		ui.Text(c, "小幕不内置、不推荐任何配置。导入谁的配置就运行谁的代码（JS/jar 蜘蛛同理），只用你信得过的。").
+			FontSize(12).TextColor(colMuted)
 	})
-	if len(s.settings.configs) == 0 && s.settings.err == "" {
-		ui.Text(c, "还没导入配置，粘贴地址导入后就能搜了").FontSize(14).TextColor(colMuted).Padding(8, 16)
+}
+
+func (s *shell) importLiveSheetSettings(c *ui.Context) {
+	sheetShell(c, "导入直播源", func() { s.settings.sheet = setSheetNone }, func() {
+		fieldLabel(c, "直播源地址（M3U / TXT 频道表链接）")
+		in := fieldInput(c, &s.settings.importLiveURL, "https://…/channels.m3u")
+		in.Keyboard(ui.KeyboardURL).ReturnKey(ui.ReturnGo)
+		if ghostButton(c, "📋 从剪贴板粘贴").Clicked() {
+			s.pasteInto(&s.settings.importLiveURL)
+		}
+		label := "导入"
+		if s.settings.importingLive {
+			label = "导入中…"
+		}
+		if accentButton(c, label).Clicked() || in.Submitted() {
+			s.startSettingsLiveImport()
+		}
+		ui.Text(c, "导入后直播 tab 的频道列表会换成这个源的频道。小幕不内置、不推荐任何直播源，只用你信得过的。").
+			FontSize(12).TextColor(colMuted)
+	})
+}
+
+func (s *shell) startSettingsLiveImport() {
+	raw := strings.TrimSpace(s.settings.importLiveURL)
+	if raw == "" || s.settings.importingLive {
+		return
 	}
-	for i, row := range s.settings.configs {
-		s.configRowView(c.Key(i), row)
-	}
+	s.settings.importingLive = true
+	go func() {
+		_, err := s.svc.ImportConfig(context.Background(), raw, false)
+		s.update(func() {
+			s.settings.importingLive = false
+			if err != nil {
+				s.settings.notice = importErrorText(err)
+				return
+			}
+			s.settings.importLiveURL = ""
+			s.settings.sheet = setSheetSources
+			s.settings.notice = "导入成功"
+			s.reloadLiveSources()
+			s.invalidateData()
+		})
+	}()
 }
 
 func (s *shell) startImport() {
@@ -207,53 +494,12 @@ func (s *shell) startImport() {
 				return
 			}
 			s.settings.importURL = ""
+			s.settings.sheet = setSheetSources
 			s.settings.notice = "导入成功，已设为当前配置"
 			s.reloadConfigs()
 			s.invalidateData()
 		})
 	}()
-}
-
-func (s *shell) configRowView(c *ui.Context, row configRow) {
-	ui.Column(c).FillWidth().Padding(8, 16).Gap(6).Children(func() {
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, row.Name).FontSize(15).TextColor(colText).SingleLine().MaxLines(1).Grow(1).Basis(0)
-			if row.IsCurrent {
-				ui.Text(c, "当前").FontSize(12).Bold().TextColor(colAccentLt).
-					Background(colAccentSft).Radius(6).Padding(2, 8).Shrink(0)
-			}
-		})
-		if row.LastError != "" {
-			ui.Text(c, "上次刷新失败："+row.LastError).FontSize(12).TextColor(colAccentLt).MaxLines(2)
-		}
-		ui.Row(c).FillWidth().Gap(8).Children(func() {
-			if !row.IsCurrent {
-				if ui.Button(c, "设为当前").Clicked() {
-					s.switchConfig(row.ID)
-				}
-			}
-			if ui.Button(c, "刷新").Clicked() {
-				s.refreshConfig(row.ID)
-			}
-			deleteLabel := "删除"
-			if s.settings.confirmDelete == row.ID {
-				deleteLabel = "再点一次删除"
-			}
-			if ui.Button(c, deleteLabel).Clicked() {
-				s.deleteConfig(row.ID)
-			}
-			sitesLabel := "站点 ›"
-			if s.settings.sitesFor == row.ID {
-				sitesLabel = "站点 ⌄"
-			}
-			if ui.Button(c, sitesLabel).Clicked() {
-				s.toggleSites(row.ID)
-			}
-		})
-		if s.settings.sitesFor == row.ID {
-			s.sitesList(c, row.ID)
-		}
-	})
 }
 
 func (s *shell) switchConfig(id int64) {
@@ -365,8 +611,8 @@ func (s *shell) sitesList(c *ui.Context, configID int64) {
 			if site.Missing {
 				ui.Text(c, "已消失").FontSize(12).TextColor(colFaint).Shrink(0)
 			}
-			sw := mobile.Switch(c, &site.Enabled)
-			if sw.Changed() {
+			if switchControl(c, site.Enabled) {
+				site.Enabled = !site.Enabled
 				id, enabled := site.ID, site.Enabled
 				go func() { _ = s.svc.SetSiteEnabled(id, enabled) }()
 			}
@@ -374,28 +620,66 @@ func (s *shell) sitesList(c *ui.Context, configID int64) {
 	}
 }
 
-// --- 网盘账号 ---
+// --- 网盘账号子页 ---
 
-func (s *shell) panSection(c *ui.Context) {
-	sectionTitle(c, "网盘账号")
-	ui.Text(c, "登录后可播放对应网盘里的视频，授权只保存在本机。").FontSize(12).TextColor(colMuted).Padding(0, 16, 4, 16)
-	rows := panRowsOf(s.settings.pan)
-	for i, row := range rows {
-		state := s.settings.pan[i]
-		ui.Row(c.Key(i)).FillWidth().Padding(8, 16).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
-				ui.Text(c, row.Label).FontSize(15).TextColor(colText)
-				ui.Text(c, row.StatusText).FontSize(12).TextColor(colMuted)
-			})
-			if ui.Button(c, row.ActionText).Clicked() {
-				if row.LoggedIn {
-					s.panLogout(state)
-				} else {
-					s.panLogin(state)
-				}
+func (s *shell) panPage(c *ui.Context, top float32) {
+	ui.Column(c).Fill().Children(func() {
+		ui.Row(c).FillWidth().Padding(top+10, 16, 4, 6).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
+			if ui.Text(c, "‹").FontSize(22).TextColor(colText).Padding(6, 8).Shrink(0).Clicked() {
+				s.settings.panOpen = false
 			}
+			ui.Text(c, "网盘账号").FontSize(17).Bold().TextColor(colText)
 		})
+		ui.Text(c, "登录后可播放对应网盘里的视频，授权只保存在本机。").FontSize(12).TextColor(colMuted).Padding(2, 16, 8, 16)
+		if s.settings.notice != "" {
+			ui.Text(c, s.settings.notice).FontSize(13).TextColor(colAccentLt).
+				Background(colAccentSft).Radius(8).Padding(8, 12).Margin(0, 16, 8, 16)
+		}
+		ui.Scroll(c).Fill().Children(func() {
+			ui.Column(c).FillWidth().Padding(0, 0, tabBarClearanceSettings, 0).Children(func() {
+				menuCard(c, func() {
+					rows := panRowsOf(s.settings.pan)
+					for i, row := range rows {
+						if i > 0 {
+							divider(c, colLineSoft)
+						}
+						state := s.settings.pan[i]
+						ui.Row(c.Key(i)).FillWidth().Padding(14, 16).Gap(12).AlignItems(ui.Center).Children(func() {
+							iconBox(c, 20, colText, iconCloud)
+							ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
+								ui.Text(c, row.Label).FontSize(15).TextColor(colText)
+								ui.Text(c, row.StatusText).FontSize(12).TextColor(colMuted)
+							})
+							if chip(c, row.ActionText, false).Clicked() {
+								if row.LoggedIn {
+									s.panLogout(state)
+								} else {
+									s.settings.panSheetAt = i
+									s.settings.sheet = setSheetPanLogin
+								}
+							}
+						})
+					}
+				})
+			})
+		})
+	})
+}
+
+func (s *shell) panLoginSheet(c *ui.Context) {
+	if s.settings.panSheetAt < 0 || s.settings.panSheetAt >= len(s.settings.pan) {
+		return
 	}
+	state := s.settings.pan[s.settings.panSheetAt]
+	sheetShell(c, "登录"+state.Label, func() { s.settings.sheet = setSheetNone }, func() {
+		ui.Text(c, "将打开"+state.Label+"官方登录页面。登录完成后会自动保存授权到本机。").
+			FontSize(13).TextColor(colMuted).LineHeight(1.6)
+		if accentButton(c, "打开官方登录页").Clicked() {
+			s.settings.sheet = setSheetNone
+			s.panLogin(state)
+		}
+		ui.Text(c, "授权只保存在本机。").FontSize(12).TextColor(colMuted)
+	})
 }
 
 // panLogin opens the provider's official login page in the system
@@ -423,83 +707,61 @@ func (s *shell) panLogout(state app.PanProviderState) {
 	}()
 }
 
-// --- 播放与弹幕 ---
+// --- 播放与弹幕设置 sheet ---
 
-func (s *shell) playbackSection(c *ui.Context) {
-	sectionTitle(c, "播放与弹幕")
-
-	s.switchRow(c, "弹幕", &s.settings.danmakuOn, func(on bool) {
-		s.saveSetting(app.SettingDanmakuEnabled, on)
-	})
-	s.switchRow(c, "弹幕防挡字幕", &s.settings.danmakuProtect, func(on bool) {
-		s.saveSetting(app.SettingDanmakuProtectSubtitle, on)
-	})
-
-	ui.Column(c).FillWidth().Padding(8, 16).Gap(6).Children(func() {
-		ui.Text(c, "弹幕密度").FontSize(14).TextColor(colText)
-		seg := ui.Segmented(c, &s.settings.danmakuDensity, danmakuDensityLabels...)
-		if seg.Changed() {
-			s.saveSetting(app.SettingDanmakuDensity, danmakuDensityValues[s.settings.danmakuDensity])
-		}
-	})
-	ui.Column(c).FillWidth().Padding(8, 16).Gap(6).Children(func() {
-		ui.Text(c, "弹幕字号").FontSize(14).TextColor(colText)
-		sl := ui.Slider(c, &s.settings.danmakuSize, 14, 36)
-		if sl.Changed() {
-			s.saveSetting(app.SettingDanmakuSize, s.settings.danmakuSize)
-		}
-	})
-	ui.Column(c).FillWidth().Padding(8, 16).Gap(6).Children(func() {
-		ui.Text(c, "弹幕不透明度").FontSize(14).TextColor(colText)
-		sl := ui.Slider(c, &s.settings.danmakuOpacity, 0.1, 1)
-		if sl.Changed() {
-			s.saveSetting(app.SettingDanmakuOpacity, s.settings.danmakuOpacity)
-		}
-	})
-	ui.Column(c).FillWidth().Padding(8, 16).Gap(6).Children(func() {
-		ui.Text(c, "网盘画质偏好").FontSize(14).TextColor(colText)
-		seg := ui.Segmented(c, &s.settings.quality, qualityLabels...)
-		if seg.Changed() {
-			s.saveSetting(app.SettingPlaybackQuality, qualityValues[s.settings.quality])
-		}
+func (s *shell) playbackSheet(c *ui.Context) {
+	sheetShell(c, "播放与弹幕设置", func() { s.settings.sheet = setSheetNone }, func() {
+		ui.Column(c).FillWidth().Gap(6).Children(func() {
+			fieldLabel(c, "弹幕密度")
+			sl := ui.Slider(c, &s.settings.danmakuDensity, 0, 100)
+			if sl.Changed() {
+				s.saveSetting(app.SettingDanmakuDensity, densityValueFromPct(s.settings.danmakuDensity))
+			}
+		})
+		ui.Column(c).FillWidth().Gap(6).Children(func() {
+			fieldLabel(c, "弹幕字号")
+			sl := ui.Slider(c, &s.settings.danmakuSize, 14, 36)
+			if sl.Changed() {
+				s.saveSetting(app.SettingDanmakuSize, s.settings.danmakuSize)
+			}
+		})
+		switchOptRow(c, "弹幕防挡字幕", &s.settings.danmakuProtect, func(on bool) {
+			s.saveSetting(app.SettingDanmakuProtectSubtitle, on)
+		})
+		switchOptRow(c, "自动下一集", &s.settings.autoNext, func(on bool) {
+			s.saveSetting(settingAutoNext, on)
+		})
+		switchOptRow(c, "后台播放（只出声音）", &s.settings.bgAudio, func(on bool) {
+			s.saveSetting(settingBGAudio, on)
+		})
+		// 网盘画质偏好 is an implementation addition (not in the
+		// prototype sheet), kept at the end.
+		ui.Column(c).FillWidth().Gap(6).Padding(10, 0, 0, 0).Children(func() {
+			fieldLabel(c, "网盘画质偏好")
+			ui.Row(c).FillWidth().Wrap().Gap(8).Children(func() {
+				for i, label := range qualityLabels {
+					if chip(c.Key(i), label, s.settings.quality == i).Clicked() && s.settings.quality != i {
+						s.settings.quality = i
+						s.saveSetting(app.SettingPlaybackQuality, qualityValues[i])
+					}
+				}
+			})
+		})
 	})
 }
 
+// switchRow is the padded switch line used by the player's danmaku
+// panel (kept for that panel; the settings sheet uses switchOptRow).
 func (s *shell) switchRow(c *ui.Context, label string, on *bool, save func(bool)) {
 	ui.Row(c).FillWidth().Padding(8, 16).Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, label).FontSize(15).TextColor(colText).Grow(1).Basis(0)
-		sw := mobile.Switch(c, on)
-		if sw.Changed() {
-			save(*on)
+		if switchControl(c, *on) {
+			*on = !*on
+			if save != nil {
+				save(*on)
+			}
 		}
 	})
-}
-
-// --- 检查更新 / 关于 / 免责声明 ---
-
-func (s *shell) aboutSection(c *ui.Context) {
-	sectionTitle(c, "其他")
-	if row := menuRow(c, "检查更新"); row.Clicked() {
-		s.settings.notice = "检查更新还没接，下一步接"
-	}
-	if row := menuRow(c, "关于小幕"); row.Clicked() {
-		s.settings.aboutOpen = !s.settings.aboutOpen
-	}
-	if s.settings.aboutOpen {
-		ui.Column(c).FillWidth().Padding(8, 16).Gap(6).Children(func() {
-			ui.Text(c, "小幕 v"+appVersion).FontSize(15).Bold().TextColor(colText)
-			ui.Text(c, "开源免费的手机播放器，数据只存在这台手机上。").FontSize(13).TextColor(colMuted)
-		})
-	}
-}
-
-func menuRow(c *ui.Context, label string) ui.Element {
-	row := ui.Row(c).FillWidth().Padding(10, 16).AlignItems(ui.Center)
-	row.Children(func() {
-		ui.Text(c, label).FontSize(15).TextColor(colText).Grow(1).Basis(0)
-		ui.Text(c, "›").FontSize(16).TextColor(colFaint).Shrink(0)
-	})
-	return row
 }
 
 func (s *shell) disclaimerBlock(c *ui.Context) {

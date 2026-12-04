@@ -21,17 +21,81 @@ var (
 	colAccent      = ui.Hex("#FF5A40") // rgb(255,90,64)
 	colAccentLt    = ui.RGB(255, 174, 154)
 	colAccentSft   = ui.RGBA(255, 90, 64, 0.18)
+	colAccentBrd   = ui.RGBA(255, 90, 64, 0.45) // .chip.on / .ep.on border
 	colGold        = ui.RGB(252, 206, 98)
+	colGoldBrd     = ui.RGBA(252, 206, 98, 0.35) // .poster .badge border
+	colBadgeBG     = ui.RGBA(13, 17, 28, 0.78)   // .poster .badge bg
 	colOK          = ui.Hex("#3ecf8e")
 	colLine        = ui.RGBA(255, 255, 255, 0.09)
+	colLineSoft    = ui.RGBA(255, 255, 255, 0.07) // --flat-brd, row dividers
+	colOptLine     = ui.RGBA(255, 255, 255, 0.10) // .opt border-bottom
 	colFlat        = ui.Hex("#141a2e")
 	colFlat2       = ui.Hex("#1a2138")
 	colPlaceholder = ui.Hex("#1a2138")
+	colSyn         = ui.Hex("#d6dbe8") // .dsyn
 
 	// Floating-control tints (prototype --glass-*; blur pending).
 	colGlassPanel  = ui.RGBA(13, 17, 28, 0.84)
 	colGlassSearch = ui.RGBA(9, 14, 28, 0.62)
 	colGlassBorder = ui.RGBA(255, 255, 255, 0.13)
+	colGlassBrd12  = ui.RGBA(255, 255, 255, 0.12) // --glass-brd (tabbar)
+	colGlassHi     = ui.RGBA(255, 255, 255, 0.38) // --glass-hi top inset
+	colGlassShadow = ui.RGBA(2, 6, 24, 0.42)      // tabbar drop shadow
+
+	// Sheet / mask / detail-header tints (prototype .sheet/.mask/.dhead).
+	colMask      = ui.RGBA(4, 4, 12, 0.38)
+	colSheetTop  = ui.RGBA(24, 30, 48, 0.88)
+	colSheetBot  = ui.RGBA(13, 17, 28, 0.92)
+	colSheetBrd  = ui.RGBA(255, 255, 255, 0.16)
+	colSheetHi   = ui.RGBA(255, 255, 255, 0.30)
+	colSheetSh   = ui.RGBA(2, 6, 24, 0.40)
+	colHandle    = ui.RGBA(255, 255, 255, 0.50)
+	colBackBtnBG = ui.RGBA(10, 14, 26, 0.42)
+	colBackBtnBd = ui.RGBA(255, 255, 255, 0.16)
+	colHeadShade = ui.RGBA(11, 21, 48, 0.55)
+	colTextSh    = ui.RGBA(0, 0, 0, 0.40)
+
+	// Player stage radial (prototype .stage) + bar gradients.
+	colStageIn   = ui.Hex("#2c3a66")
+	colStageOut  = ui.Hex("#0b1530")
+	colBarShade  = ui.RGBA(0, 0, 0, 0.45)
+	colBarShade2 = ui.RGBA(0, 0, 0, 0.50)
+)
+
+// sheetGradient is the bottom-sheet background (prototype .sheet).
+var sheetGradient = ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+	{Color: colSheetTop, At: 0},
+	{Color: colSheetBot, At: 1},
+}}
+
+// stageGradient is the portrait stage background (prototype .stage:
+// radial 120% 90% at 50% 30%, #2c3a66 → #0b1530 72%).
+var stageGradient = ui.RadialGradient{
+	Center: ui.Point{X: 0.5, Y: 0.3},
+	Stops: []ui.GradientStop{
+		{Color: colStageIn, At: 0},
+		{Color: colStageOut, At: 0.72},
+	},
+}
+
+// Player control-bar gradients (prototype .p-top / .p-bot).
+var (
+	topBarGradient = ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+		{Color: colBarShade, At: 0},
+		{Color: ui.Transparent, At: 1},
+	}}
+	botBarGradient = ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+		{Color: ui.Transparent, At: 0},
+		{Color: colBarShade2, At: 1},
+	}}
+)
+
+// tabBarClearance is the scroll bottom padding that keeps content
+// clear of the floating tab bar (prototype .screen 116px; settings
+// overrides to 92px).
+const (
+	tabBarClearance         = 116
+	tabBarClearanceSettings = 92
 )
 
 // backdrop is the ambient page gradient (prototype --ambient's linear

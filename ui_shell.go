@@ -2,8 +2,8 @@
 // 直播 / 设置） over one window, page state kept in the shell struct
 // so switching tabs never rebuilds a page (prototype: 返回回来源屏；
 // the keyed page box also keeps each tab's scroll, as in MyGo's
-// mobile example). Only 主页 is wired this round; the other three
-// are titled placeholders.
+// mobile example). The tab bar is the prototype's floating glass
+// capsule (self-drawn; mobile.BottomBar cannot take that shape).
 package main
 
 import (
@@ -11,7 +11,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/mobile"
 
 	"github.com/arixbit/xiaomu-mobile/internal/app"
 	"github.com/arixbit/xiaomu-mobile/internal/playback"
@@ -34,6 +33,7 @@ type shell struct {
 	library  libraryState
 	live     liveState
 	settings settingsState
+	search   searchState
 
 	// Overlay pages over the tabs: detail (back returns to the
 	// origin tab, whose state is untouched) and the player.
@@ -69,67 +69,82 @@ func (s *shell) view(c *ui.Context) {
 				s.detailView(c)
 				return
 			}
-			ui.Column(c).Fill().Children(func() {
-				// Keyed by tab: each page keeps its own scroll and
-				// element state across switches.
-				ui.Box(c.Key(s.tab)).Grow(1).Basis(0).FillWidth().Children(func() {
-					switch s.tab {
-					case tabLibrary:
-						s.libraryView(c)
-					case tabLive:
-						s.liveView(c)
-					case tabSettings:
-						s.settingsView(c)
-					default:
-						s.homeView(c)
-					}
-				})
-				mobile.BottomBar(c, &s.tab, shellTabs...)
+			if s.search.open {
+				s.searchView(c)
+				return
+			}
+			// Keyed by tab: each page keeps its own scroll and
+			// element state across switches.
+			ui.Box(c.Key(s.tab)).Fill().Children(func() {
+				switch s.tab {
+				case tabLibrary:
+					s.libraryView(c)
+				case tabLive:
+					s.liveView(c)
+				case tabSettings:
+					s.settingsView(c)
+				default:
+					s.homeView(c)
+				}
 			})
+			s.tabBar(c)
 		})
 	})
 }
 
-// Tab icons: simple stroked paths in a 24x24 box, as in MyGo's mobile
-// example (BarButton.Icon draws with ui.Painter).
-func strokeIcon(draw func(p *ui.Path, r ui.Rect)) func(p *ui.Painter, r ui.Rect, color ui.Color) {
-	return func(p *ui.Painter, r ui.Rect, color ui.Color) {
-		var path ui.Path
-		draw(&path, r)
-		p.StrokePath(&path, 1.8, color)
+// tabBar is the prototype's floating glass capsule: 16px side
+// margins, 12px + safe-area from the bottom, pill radius, glass
+// panel tint with border, inset highlight and drop shadow (the
+// backdrop blur itself is a platform limit). Hidden while the
+// keyboard covers the bottom (as mobile.BottomBar did).
+func (s *shell) tabBar(c *ui.Context) {
+	_, _, bottom, _ := c.SafeArea()
+	if bottom > 120 { // keyboard up
+		return
 	}
+	// Sheets and subpages sit above the tab bar (prototype z-order:
+	// sheet 50 > tabbar 20).
+	if s.settings.sheet != setSheetNone || s.settings.panOpen || s.live.importOpen {
+		return
+	}
+	bar := ui.Row(c).Absolute().Left(16).Right(16).Bottom(12+bottom).
+		Background(colGlassPanel).Border(1, colGlassBrd12).Radius(999).
+		InsetShadow(0, 1, 0, 0, colGlassHi).Shadow(0, 18, 40, 0, colGlassShadow).
+		Padding(7, 7).Gap(4).Role(ui.RoleTabList)
+	bar.Children(func() {
+		for i, t := range shellTabs {
+			on := i == s.tab
+			labelCol, iconCol := colMuted, colMuted
+			item := ui.Column(c.Key(i)).Grow(1).Basis(0).AlignItems(ui.Center).
+				Padding(6, 0, 5, 0).Gap(1).Radius(999).
+				Role(ui.RoleTab).Label(t.label).Checked(on)
+			if on {
+				labelCol, iconCol = colAccentLt, colAccent
+				item.Background(colAccentSft)
+			}
+			item.Children(func() {
+				iconBox(c, 22, iconCol, t.icon)
+				ui.Text(c, t.label).FontSize(11).TextColor(labelCol).
+					TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.35)).NoWrap()
+			})
+			if item.Clicked() && !on {
+				s.tab = i
+			}
+		}
+	})
 }
 
-var shellTabs = []mobile.BarButton{
-	{Label: "主页", Icon: strokeIcon(func(p *ui.Path, r ui.Rect) {
-		// House: roof + walls.
-		p.MoveTo(r.X+4, r.Y+11).LineTo(r.X+12, r.Y+4).LineTo(r.X+20, r.Y+11)
-		p.MoveTo(r.X+6.5, r.Y+9.5).LineTo(r.X+6.5, r.Y+20).LineTo(r.X+17.5, r.Y+20).LineTo(r.X+17.5, r.Y+9.5)
-	})},
-	{Label: "片库", Icon: strokeIcon(func(p *ui.Path, r ui.Rect) {
-		// Four poster squares.
-		for _, o := range [][2]float32{{4, 4}, {13, 4}, {4, 13}, {13, 13}} {
-			x, y := r.X+o[0], r.Y+o[1]
-			p.MoveTo(x, y).LineTo(x+7, y).LineTo(x+7, y+7).LineTo(x, y+7).Close()
-		}
-	})},
-	{Label: "直播", Icon: strokeIcon(func(p *ui.Path, r ui.Rect) {
-		// Screen + play triangle.
-		p.MoveTo(r.X+3, r.Y+5).LineTo(r.X+21, r.Y+5).LineTo(r.X+21, r.Y+19).LineTo(r.X+3, r.Y+19).Close()
-		p.MoveTo(r.X+10.5, r.Y+9).LineTo(r.X+10.5, r.Y+15).LineTo(r.X+15.5, r.Y+12).Close()
-	})},
-	{Label: "设置", Icon: strokeIcon(func(p *ui.Path, r ui.Rect) {
-		// Gear: hub circle + six spokes.
-		p.Circle(r.X+12, r.Y+12, 3.2)
-		p.MoveTo(r.X+12, r.Y+3.5).LineTo(r.X+12, r.Y+6.5)
-		p.MoveTo(r.X+12, r.Y+17.5).LineTo(r.X+12, r.Y+20.5)
-		p.MoveTo(r.X+3.5, r.Y+12).LineTo(r.X+6.5, r.Y+12)
-		p.MoveTo(r.X+17.5, r.Y+12).LineTo(r.X+20.5, r.Y+12)
-		p.MoveTo(r.X+6, r.Y+6).LineTo(r.X+8.2, r.Y+8.2)
-		p.MoveTo(r.X+15.8, r.Y+15.8).LineTo(r.X+18, r.Y+18)
-		p.MoveTo(r.X+18, r.Y+6).LineTo(r.X+15.8, r.Y+8.2)
-		p.MoveTo(r.X+8.2, r.Y+15.8).LineTo(r.X+6, r.Y+18)
-	})},
+type shellTab struct {
+	label string
+	icon  iconDraw
+}
+
+// Tab icons are the prototype's inline SVGs (24×24, stroke 1.8).
+var shellTabs = []shellTab{
+	{"主页", iconHome},
+	{"片库", iconBookmark},
+	{"直播", iconTV},
+	{"设置", iconGear},
 }
 
 // background runs fn off the UI thread with a cancellable context

@@ -84,7 +84,7 @@ func (s *shell) libraryView(c *ui.Context) {
 				Background(colAccentSft).Radius(8).Padding(8, 12).Margin(top+8, 16, 0, 16)
 		}
 		ui.Scroll(c).Fill().Children(func() {
-			ui.Column(c).FillWidth().Padding(0, 0, 24, 0).Children(func() {
+			ui.Column(c).FillWidth().Padding(0, 0, tabBarClearance, 0).Children(func() {
 				sectionTitle(c, "我的追剧")
 				s.favoritesSection(c)
 				sectionTitle(c, "豆瓣榜单")
@@ -166,10 +166,17 @@ func (s *shell) openFavorite(card favCard) {
 }
 
 func (s *shell) chartSection(c *ui.Context) {
-	seg := ui.Segmented(c, &s.library.chartTab, chartLabels...).Margin(4, 16, 0, 16)
-	if seg.Changed() && !s.library.chartLoaded[s.library.chartTab] {
-		s.loadChart(s.library.chartTab)
-	}
+	// Prototype .charttabs: three chips （电影/电视/综艺）.
+	ui.Row(c).FillWidth().Padding(10, 16, 0, 16).Gap(8).Children(func() {
+		for i, label := range chartLabels {
+			if chip(c.Key(i), label, s.library.chartTab == i).Clicked() && s.library.chartTab != i {
+				s.library.chartTab = i
+				if !s.library.chartLoaded[i] {
+					s.loadChart(i)
+				}
+			}
+		}
+	})
 	tab := s.library.chartTab
 	switch {
 	case s.library.chartLoading[tab] && len(s.library.charts[tab]) == 0:

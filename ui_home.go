@@ -1,22 +1,16 @@
-// The home page （主页）: brand + search on top, continue-watching
-// strip, 实时热门 poster grid — wired to app.Service with async
-// loads. Submitting a search swaps the sections for a simple
-// per-site result list (the full search page lands later). Taps on
-// cards/posters show an explicit not-yet notice: detail and player
-// pages are later tasks.
+// The home page （主页）: brand + search capsule on top (tap opens
+// the search page, ui_search.go), continue-watching strip,
+// 实时热门 poster grid — wired to app.Service with async loads.
 package main
 
 import (
 	"context"
-	"fmt"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/netimage"
 
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
-	"github.com/arixbit/xiaomu-mobile/internal/library"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
 
@@ -29,14 +23,6 @@ type homeState struct {
 	hot        []hotCard
 	hotLoading bool
 	hotErr     string
-
-	query        string
-	searching    bool
-	searchDone   bool
-	groups       []searchGroup
-	searchErr    string
-	searchCancel context.CancelFunc
-	searchCfgID  int64 // current config at search time (detail wiring)
 
 	notice string
 }
@@ -81,49 +67,6 @@ func (s *shell) loadHot() {
 	}()
 }
 
-func (s *shell) startSearch() {
-	keyword := strings.TrimSpace(s.home.query)
-	if keyword == "" {
-		return
-	}
-	if s.home.searchCancel != nil {
-		s.home.searchCancel()
-	}
-	s.home.searching = true
-	s.home.searchDone = false
-	s.home.groups = nil
-	s.home.searchErr = ""
-	s.home.notice = ""
-	s.home.searchCancel = background(func(ctx context.Context) {
-		if cfg, err := s.svc.CurrentConfig(); err == nil {
-			s.update(func() { s.home.searchCfgID = cfg.ID })
-		}
-		err := s.svc.SearchAll(ctx, keyword, func(r library.SiteResult) {
-			g := searchGroupOf(r)
-			s.update(func() {
-				s.home.groups = append(s.home.groups, g)
-			})
-		})
-		s.update(func() {
-			s.home.searchDone = true
-			if err != nil && ctx.Err() == nil {
-				s.home.searchErr = searchEmptyText(err)
-			}
-		})
-	})
-}
-
-func (s *shell) stopSearch() {
-	if s.home.searchCancel != nil {
-		s.home.searchCancel()
-		s.home.searchCancel = nil
-	}
-	s.home.searching = false
-	s.home.groups = nil
-	s.home.searchErr = ""
-	s.home.query = ""
-}
-
 func (s *shell) homeView(c *ui.Context) {
 	top, _, _, _ := c.SafeArea()
 	ui.Column(c).Fill().Children(func() {
@@ -133,37 +76,34 @@ func (s *shell) homeView(c *ui.Context) {
 				Background(colAccentSft).Radius(8).Padding(8, 12).Margin(8, 16, 0, 16)
 		}
 		ui.Scroll(c).Fill().Children(func() {
-			ui.Column(c).FillWidth().Padding(0, 0, 24, 0).Children(func() {
-				if s.home.searching {
-					s.searchResults(c)
-				} else {
-					s.homeSections(c)
-				}
+			ui.Column(c).FillWidth().Padding(0, 0, tabBarClearance, 0).Children(func() {
+				s.homeSections(c)
 			})
 		})
 	})
 }
 
-// homeHeader: logo + 小幕 on the left, search box on the right,
-// side by side (prototype home top bar).
+// homeHeader: logo + 小幕 on the left, search capsule on the right,
+// side by side (prototype home top bar). The capsule is a button
+// into the search page, not an input.
 func (s *shell) homeHeader(c *ui.Context, top float32) {
-	ui.Row(c).FillWidth().Padding(top+10, 16, 10, 16).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
-		if src := logoImage(); src != nil {
-			ui.Image(c, src).Size(26, 26).Radius(6).Shrink(0)
-		}
-		ui.Text(c, "小幕").FontSize(17).Bold().TextColor(colText).Shrink(0)
-		in := ui.TextInput(c, &s.home.query).Label("搜索").
-			Placeholder("搜索影片、演员…").
-			Keyboard(ui.KeyboardSearch).ReturnKey(ui.ReturnSearch).
-			Background(colGlassSearch).Radius(10).Grow(1).Basis(0)
-		if in.Submitted() {
-			s.startSearch()
-		}
-		if s.home.searching {
-			cancel := ui.Text(c, "取消").FontSize(15).TextColor(colAccentLt).Shrink(0).Padding(6, 4)
-			if cancel.Clicked() {
-				s.stopSearch()
+	ui.Row(c).FillWidth().Padding(top+10, 16, 6, 16).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.Row(c).Gap(7).AlignItems(ui.Center).Shrink(0).Children(func() {
+			if src := logoImage(); src != nil {
+				ui.Image(c, src).Size(26, 26).Radius(6).Shrink(0)
 			}
+			ui.Text(c, "小幕").FontSize(19).Bold().LetterSpacing(1.1).TextColor(colText).Shrink(0)
+		})
+		box := ui.Row(c).Grow(1).Basis(0).Height(38).AlignItems(ui.Center).Gap(8).
+			Background(colGlassSearch).Border(1, colGlassBrd12).Radius(999).
+			InsetShadow(0, 1, 0, 0, colGlassHi).Shadow(0, 12, 32, 0, ui.RGBA(2, 6, 24, 0.35)).
+			Padding(0, 13)
+		box.Children(func() {
+			iconBox(c, 20, colMuted, iconSearch)
+			ui.Text(c, "搜索影片、演员…").FontSize(13.5).TextColor(colMuted).SingleLine().MaxLines(1)
+		})
+		if box.Clicked() {
+			s.openSearch()
 		}
 	})
 }
@@ -302,14 +242,6 @@ func (s *shell) hotCardView(c *ui.Context, card hotCard) {
 	}
 }
 
-// searchTitle runs a home search for one title (poster taps on the
-// discovery lists, entry-less favorites).
-func (s *shell) searchTitle(title string) {
-	s.tab = tabHome
-	s.home.query = title
-	s.startSearch()
-}
-
 // posterCell is the shared borderless poster cell （主页实时热门 /
 // 片库豆瓣榜单）: rounded poster only, title + meta below on the
 // background. The caller handles the tap.
@@ -328,84 +260,4 @@ func posterCell(c *ui.Context, card hotCard) ui.Element {
 		}
 	})
 	return col
-}
-
-// searchResults renders the prototype's grouped search: one title
-// with N source rows under it (latency ms + 最快 mark, fastest
-// first); tapping a source row opens the detail on that source
-// with the whole group switchable inside. Failed sites keep one
-// failure line each, below the groups.
-func (s *shell) searchResults(c *ui.Context) {
-	if s.home.searchErr != "" {
-		ui.Text(c, s.home.searchErr).FontSize(14).TextColor(colMuted).Padding(16, 16)
-		return
-	}
-	titles := titleGroupsOf(s.home.groups)
-	if len(titles) == 0 {
-		if s.home.searchDone {
-			ui.Text(c, "没搜到结果，换个词试试").FontSize(14).TextColor(colMuted).Padding(16, 16)
-		} else {
-			ui.Text(c, "正在搜各源…").FontSize(14).TextColor(colMuted).Padding(16, 16)
-		}
-	} else {
-		for ti, tg := range titles {
-			tg := tg
-			ui.Column(c.Key(ti)).FillWidth().Children(func() {
-				ui.Row(c).FillWidth().Padding(14, 16, 4, 16).Gap(10).AlignItems(ui.Center).Children(func() {
-					poster := ui.Box(c).Width(40).Height(54).Radius(7).Clip().Background(colPlaceholder).Shrink(0)
-					poster.Children(func() {
-						if tg.Pic != "" {
-							netimage.Image(c, tg.Pic, netimage.Options{MaxSide: 200, Placeholder: colPlaceholder}).Fill()
-						}
-					})
-					ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
-						ui.Text(c, tg.Title).FontSize(15).Bold().TextColor(colText).SingleLine().MaxLines(1)
-						ui.Text(c, fmt.Sprintf("%d 个源", len(tg.Sources))).FontSize(12).TextColor(colMuted)
-					})
-				})
-				for si, src := range tg.Sources {
-					s.searchSourceRow(c.Key(si), tg, si, src)
-				}
-			})
-		}
-	}
-	for gi, g := range s.home.groups {
-		if g.Failure != "" {
-			ui.Text(c.Key(1000+gi), fmt.Sprintf("%s · %s", g.Site, g.Failure)).
-				FontSize(13).TextColor(colFaint).Padding(6, 16).SingleLine().MaxLines(1)
-		}
-	}
-	if !s.home.searchDone {
-		ui.Text(c, "还在搜其他源…").FontSize(13).TextColor(colFaint).Padding(12, 16)
-	}
-}
-
-func (s *shell) searchSourceRow(c *ui.Context, tg titleGroup, idx int, src titleSource) {
-	row := ui.Row(c).FillWidth().Padding(7, 16).Gap(8).AlignItems(ui.Center)
-	row.Children(func() {
-		ui.Box(c).Width(50).Shrink(0)
-		ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
-			ui.Text(c, src.Label).FontSize(14).TextColor(colText).SingleLine().MaxLines(1)
-			if src.Remarks != "" {
-				ui.Text(c, src.Remarks).FontSize(12).TextColor(colMuted).SingleLine().MaxLines(1)
-			}
-		})
-		if src.Fastest {
-			ui.Text(c, "最快").FontSize(11).Bold().TextColor(colGold).Shrink(0)
-		}
-		if ms := latencyText(src.Latency); ms != "" {
-			ui.Text(c, ms).FontSize(12).TextColor(colFaint).Shrink(0)
-		}
-		ui.Text(c, "›").FontSize(15).TextColor(colFaint).Shrink(0)
-	})
-	if row.Clicked() {
-		sources := make([]detailSource, 0, len(tg.Sources))
-		for _, ts := range tg.Sources {
-			sources = append(sources, detailSource{
-				configID: s.home.searchCfgID, entry: ts.Entry, videoID: ts.VideoID,
-				label: ts.Label, latency: ts.Latency, fastest: ts.Fastest,
-			})
-		}
-		s.openDetail(sources, idx, tg.Title)
-	}
 }
