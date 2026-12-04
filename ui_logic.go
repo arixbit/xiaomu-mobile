@@ -139,6 +139,7 @@ type searchGroup struct {
 	Latency time.Duration // the site's response time (search 测速）
 	Videos  []searchVideo
 	Failure string // human wording, "" on success
+	Timeout bool   // failure was the timeout class (status line count)
 }
 
 type searchVideo struct {
@@ -152,6 +153,7 @@ func searchGroupOf(r library.SiteResult) searchGroup {
 	g := searchGroup{Site: r.Entry.Label(), Entry: r.Entry, Latency: r.Duration}
 	if r.Failure != nil {
 		g.Failure = failureText(r.Failure)
+		g.Timeout = r.Failure.Class == library.ClassTimeout
 		return g
 	}
 	for _, v := range r.Page.Videos {
@@ -479,6 +481,48 @@ func danmakuDensityIndex(value string) int {
 		}
 	}
 	return 0
+}
+
+// densityPctFromValue / densityValueFromPct map between the stored
+// three-step density and the settings sheet's 0–100 slider
+// (prototype sh-settings). The stored values stay ""/low/high.
+func densityPctFromValue(value string) float64 {
+	switch value {
+	case "low":
+		return 20
+	case "high":
+		return 80
+	default:
+		return 50
+	}
+}
+
+func densityValueFromPct(pct float64) string {
+	switch {
+	case pct < 35:
+		return "low"
+	case pct > 65:
+		return "high"
+	default:
+		return ""
+	}
+}
+
+// searchStatusText is the search page's right-side status line
+// (prototype #srcStatus): while streaming, how many sources have
+// answered; once done, the total and the timeout count. total<=0
+// means the source count is unknown (no config read yet).
+func searchStatusText(total, arrived, timeouts int, done bool) string {
+	if done {
+		if timeouts > 0 {
+			return fmt.Sprintf("%d 个源搜完 · %d 个超时", arrived, timeouts)
+		}
+		return fmt.Sprintf("%d 个源搜完", arrived)
+	}
+	if total > 0 {
+		return fmt.Sprintf("正在搜 %d 个源 · 已返回 %d", total, arrived)
+	}
+	return fmt.Sprintf("正在搜各源 · 已返回 %d", arrived)
 }
 
 // --- 详情页 ---

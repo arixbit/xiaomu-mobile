@@ -1,0 +1,145 @@
+// Headless render smoke tests: every page and overlay must build
+// a frame without panicking (MyGo ui.NewTester). Data is faked and
+// loads are pre-marked started so no service is needed.
+package main
+
+import (
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/arixbit/xiaomu-mobile/internal/catalog"
+	"github.com/arixbit/xiaomu-mobile/internal/store"
+)
+
+func fakeShell() *shell {
+	s := &shell{}
+	s.home.cw = []cwCard{{Title: "繁花", Episode: "看到第3集", Progress: 0.5}}
+	s.home.hot = []hotCard{{Title: "繁花", Meta: "30集"}, {Title: "三体", Meta: "30集"}}
+	s.library.started = true
+	s.library.favsLoaded = true
+	s.library.favs = []favCard{{Title: "繁花", Progress: "更新至第30集", Badge: "有新集"}}
+	s.library.chartLoaded[0] = true
+	s.library.charts[0] = []hotCard{{Title: "流浪地球2", Meta: "电影"}}
+	s.live.started = true
+	s.live.groups = []liveGroupVM{{Name: "央视", Channels: []liveChannelRow{
+		{Name: "CCTV-1", SourceName: "示例直播源"},
+		{Name: "CCTV-5", SourceName: "示例直播源", Favorite: true},
+	}}}
+	s.settings.started = true
+	s.settings.configs = []configRow{{ID: 1, Name: "示例配置", IsCurrent: true}}
+	s.settings.siteCounts = map[int64]int{1: 8}
+	s.settings.liveSources = []store.LiveSource{{ID: 1, Name: "示例直播源", Enabled: true}}
+	s.settings.danmakuSize = danmakuDefaultSize
+	s.settings.danmakuDensity = 50
+	return s
+}
+
+func render(t *testing.T, s *shell, want string) {
+	t.Helper()
+	tt := ui.NewTester(s.view, 390, 844)
+	if want != "" && !tt.HasText(want) {
+		t.Errorf("missing text %q", want)
+	}
+}
+
+func TestRenderTabs(t *testing.T) {
+	s := fakeShell()
+	render(t, s, "实时热门")
+	s.tab = tabLibrary
+	render(t, s, "我的追剧")
+	s.tab = tabLive
+	render(t, s, "CCTV-1")
+	s.tab = tabSettings
+	render(t, s, "源管理")
+}
+
+func TestRenderSearch(t *testing.T) {
+	s := fakeShell()
+	s.search.open = true
+	s.search.history = []string{"繁花"}
+	render(t, s, "搜索历史")
+	// Aggregated results.
+	s.search.searching = true
+	s.search.searchDone = true
+	s.search.total = 2
+	s.search.groups = []searchGroup{
+		{Site: "源A", Videos: []searchVideo{{Title: "繁花", Remarks: "30集全"}}},
+		{Site: "源B", Failure: "这个源响应超时，换个源试试", Timeout: true},
+	}
+	render(t, s, "找到 1 部")
+	s.search.mode = searchModeSrc
+	render(t, s, "源A")
+}
+
+func TestRenderSettingsSheets(t *testing.T) {
+	s := fakeShell()
+	s.tab = tabSettings
+	for _, sheet := range []int{setSheetSources, setSheetImport, setSheetImportLive, setSheetPlayback} {
+		s.settings.sheet = sheet
+		render(t, s, "")
+	}
+	s.settings.sheet = setSheetNone
+	s.settings.panOpen = true
+	render(t, s, "网盘账号")
+}
+
+func TestRenderDetailAndPlayer(t *testing.T) {
+	s := fakeShell()
+	detail := catalog.Detail{
+		Name: "繁花", Year: "2023", Type: "电视剧", Content: "简介",
+		Sources: []catalog.Source{
+			{Name: "线路一", Episodes: []catalog.Episode{{Name: "第1集"}, {Name: "第2集"}}},
+			{Name: "线路二", Episodes: []catalog.Episode{{Name: "第1集"}}},
+		},
+	}
+	sources := []detailSource{
+		{label: "源A", fastest: true},
+		{label: "源B"},
+	}
+	s.detail = &detailState{sources: sources, detail: detail, hint: "繁花"}
+	render(t, s, "源与线路")
+	s.detail = nil
+	s.player = &playerState{
+		title: "繁花", detail: detail, sources: sources, rate: 1,
+	}
+	render(t, s, "弹幕")
+	s.player.fullscreen = true
+	render(t, s, "换源选集")
+	s.player.panel = panelSpeed
+	render(t, s, "倍速")
+	s.player.panel = panelDanmaku
+	render(t, s, "弹幕")
+	s.player.fullscreen = false
+	s.player.panel = panelDanmaku
+	render(t, s, "弹幕")
+}
+
+func TestTabBarAndSheetGeometry(t *testing.T) {
+	s := fakeShell()
+	tt := ui.NewTester(s.view, 390, 844)
+	r, ok := tt.Find("设置")
+	if !ok {
+		t.Fatal("tab label 设置 not found")
+	}
+	// Floating capsule: near the bottom, inside 16px side margins.
+	if r.Y < 700 || r.X < 16 || r.X+r.W > 390-16 {
+		t.Errorf("tab bar rect = %+v, want floating capsule near bottom", r)
+	}
+	// Sources sheet: title inside the lower 82% of the screen.
+	s.tab = tabSettings
+	s.settings.sheet = setSheetSources
+	tt2 := ui.NewTester(s.view, 390, 844)
+	r2, ok := tt2.Find("＋ 导入配置")
+	if !ok {
+		t.Fatal("import button not found in sources sheet")
+	}
+	if r2.Y < 844*0.18 || r2.Y+r2.H > 844 {
+		t.Errorf("sheet content rect = %+v, want within bottom 82%%", r2)
+	}
+	// Tab bar hidden while a sheet is open.
+	if tt2.HasText("主页") {
+		// 主页 appears only in the tab bar on the settings page.
+		t.Error("tab bar should be hidden while sheet open")
+	}
+}
