@@ -1,0 +1,28 @@
+# 阶段 0 验证清单
+
+开工前验证：全部打勾或给出明确失败结论后，再排 MVP 任务。
+状态口径：**本机已验** = 在 Linux 开发机上跑过并有输出；
+**待设备** = 必须在真机/Mac 上验，编译通过不算；
+**待定** = 等决策（D2–D12）定了再验。
+
+| # | 验证项 | 状态 | 结果 / 备注 |
+|---|---|---|---|
+| 1 | iOS 免费账号出包冒烟：Mac 上 `mygo build -platform ios` 出包 → 未签名 IPA → SideStore 重签名装机播 HLS + 本地通知；顺带验 background 插件、camera 权限弹窗 | 待设备 | 需要 Mac Studio + YiYi 的 iPhone。`mygo build -platform ios` 产 `dist/ios-arm64/<slug>-<version>.ipa`（签名），无付费账号能否出可自签包未验证 |
+| 2 | 安卓真机冒烟：`mygo dev -platform android` 跑通 videoplayer 播 HLS（经本地代理带 Referer）、弹幕叠加帧率、长列表滑动、横竖屏、后台恢复 | 待设备 | YiYi 暂无安卓真机（D4 待定）。本机 `mygo doctor` 报无 Android SDK |
+| 3 | 格式矩阵：安卓真机 + iPhone 各一台测 HLS、MP4 H.264/HEVC、MKV 失败形态、多音轨默认轨、字幕自研渲染、倍速、seek、后台音频/锁屏控制 | 待设备 | 同上 |
+| 4 | 本地代理在手机上跑通：proxy 包复用、iOS ATS 本地豁免、安卓明文白名单（127.0.0.1） | 待设备 | proxy 包在 android/ios GOOS 下编译已过（见第 5 项），运行时待真机 |
+| 5 | `internal/` 全量移动 GOOS 构建：桌面 internal/ 23 个包在 `GOOS=android`、`GOOS=ios`（CGO_ENABLED=0）下编译 | **本机已验** | 2026-12-04：两目标均 `go build ./...` 退出 0，23 包全过，含 drpy（modernc.org/quickjs 在依赖图中）；桌面钉扎版与 v0.11.1 两个 mygo 版本都测过。**只是编译通过**，quickjs 在移动端运行时是否可用未验证，不要当结论用。注意：App 入口（main 包）不能这样裸交叉编译——MyGo 移动端需要 cgo 链接与宿主工程，本机实测 `GOOS=android go build` 在 mygo/internal/mobile 与 purego 处失败，必须走 `mygo build -platform` + SDK/Xcode |
+| 6 | mygo-player 移动端移植 spike：安卓 libmpv arm64 .so + jniLibs 加载 + SW 渲染播 MKV；再 iOS framework + purego dlopen | 待设备 | 需要安卓真机与 Mac；spike 结果不阻塞 MVP 用 videoplayer 上线 |
+| 7 | goja 跑通率：真实 drpy2 规则在 goja 上跑五条链路；QuickJS C 经 native module 最小构建摸底 | **本机已验（fixture 级）** | 2026-12-04：用桌面 testdata 的 rule.js + engine.js、stub 宿主函数（req/pdfh/pdfa/pd/joinUrl/local）离线跑通 init/home/category/detail/search/play 五条链路；ES 探针 17 项全过（含 async/await、??、?.、命名捕获组、lookahead）。两个已知缺口：① goja 无 ES module，engine.js 的 `import ... from "assets://"` 原样加载报 SyntaxError，宿主需做模块装载/转译层；② 真实第三方库（cheerio.min.js、crypto-js.js 等）不在桌面仓库内（只有占位 stand-in），未测。真实主流规则的跑通率待拿真规则复测。QuickJS C 摸底未做 |
+| 8 | jar 桥接摸底（安卓真机）：最小 Kotlin 桥加载真实 jar 跑五条链路、setReadOnly、md5 缓存、宿主契约对齐 | 待设备 | 需要安卓真机 |
+| 9 | Guard 加固壳 jar 现象记录（只测不承诺） | 待设备 | 需要安卓真机；作为 D10 输入 |
+| 10 | 统一源接口冻结（设计交付物） | 待定 | 不依赖设备；拿桌面八种源真实返回对一遍后冻结 |
+| 11 | 数据模型 schema v1 冻结（设计交付物） | 待定 | 等 D11（多配置）定了再冻结 |
+| 12 | 日志门面与脱敏规则定版 | 待定 | 按 AGENTS.md 第 6 项写 |
+| 13 | CI 构建摸通：GitHub Actions 出 iOS 包与安卓包 + SHA256 | 待定 | CI 占位已写（.github/workflows/ci.yml）；真出包等第 1、2 项设备链路通了再开 |
+| 14 | MyGo 版本确认：v0.11.1 是否含移动端、框架最低系统版本下限（供 D2） | **本机已验** | 2026-12-04：v0.11.1 module cache 含移动端代码（backend_mobile.go、internal/mobile/{android,ios}、cmd/mygo 的 ios.go/android.go/doctor_mobile.go、docs/mobile、examples/mobile），CLI `mygo 0.11.1` 可装可跑。最低系统版本下限文档未逐条核对，待 D2 定时确认 |
+
+## 本机环境记录（2026-12-04，Linux VM）
+
+- `mygo doctor`：go 1.27.4 ✓、bun ✓、gtk ✓；webkit ✗（桌面 Linux 用，与移动无关）；android 无 SDK（需 Android Studio 或 ANDROID_HOME）；无 Xcode（Linux 本机不可能，iOS 构建走 Mac）。
+- 移动构建命令形态：`mygo build -platform ios` → `dist/ios-arm64/<slug>-<version>.ipa`；`-platform android` → `dist/android/<slug>-<version>.apk` + `.aab`；`mygo dev -platform ios|android` 真机/模拟器调试，`mygo devices` 列设备。
