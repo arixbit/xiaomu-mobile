@@ -1,15 +1,20 @@
-// Package drpy hosts a drpy2-style JavaScript module on QuickJS.
+// Package drpy hosts a drpy2-style JavaScript module on goja.
 //
-// The engine file (the site's api) is loaded as an ES module. Imports of
-// assets://js/lib/... resolve to the caller's AssetsDir, or to dependencies
-// alongside the selected engine. Libraries and site rules are not bundled.
+// The engine file (the site's api) is written as an ES module; goja has no
+// module support, so modules are lowered by a small source transform (see
+// transform.go): imports become require calls, exports become
+// module.exports assignments. Imports of assets://js/lib/... resolve to the
+// caller's AssetsDir, or to dependencies alongside the selected engine.
+// Classic scripts (crypto-js, jsencrypt) run with a CommonJS-style
+// module/exports binding. Libraries and site rules are not bundled.
 //
 // Host globals match the shell drpy2 calls: req, joinUrl, pdfh, pdfa, pd,
-// and local.get/set/delete.
+// local.get/set/delete, and crypto.getRandomValues.
 package drpy
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,15 +24,18 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/dop251/goja"
 	"github.com/arixbit/xiaomu-mobile/internal/fileurl"
 	"github.com/arixbit/xiaomu-mobile/internal/httpx"
 	"github.com/arixbit/xiaomu-mobile/internal/pdfh"
 	"github.com/arixbit/xiaomu-mobile/internal/urljoin"
-	"modernc.org/quickjs"
 )
 
 // Request is one req() call from JavaScript.
@@ -61,10 +69,12 @@ const scriptMemoryLimit = 64 << 20
 
 var scriptSlots = make(chan struct{}, 4)
 
+var errScriptMemory = errors.New("drpy: script memory limit exceeded")
+
 type Engine struct {
 	gate           chan struct{}
-	vm             *quickjs.VM
-	eng            quickjs.Value
+	vm             *goja.Runtime
+	eng            goja.Value
 	loaded         bool
 	fetch          Fetcher
 	useModuleCache bool
@@ -73,6 +83,8 @@ type Engine struct {
 	entry          string
 	ctx            context.Context
 	store          map[string]string
+	timeout        time.Duration
+	moduleExports  map[string]goja.Value // resolved module name -> exports object
 }
 
 // Open starts a runtime and registers the host globals.
@@ -84,12 +96,12 @@ func Open(opt Options) (*Engine, error) {
 	for name, src := range opt.Modules {
 		modules[name] = src
 	}
-	vm, err := quickjs.NewVM()
-	if err != nil {
-		return nil, err
+	to := opt.Timeout
+	if to <= 0 {
+		to = 20 * time.Second
 	}
 	e := &Engine{
-		vm:             vm,
+		vm:             goja.New(),
 		gate:           make(chan struct{}, 1),
 		fetch:          opt.Fetch,
 		useModuleCache: opt.Fetch == nil,
@@ -97,30 +109,16 @@ func Open(opt Options) (*Engine, error) {
 		assets:         opt.AssetsDir,
 		store:          map[string]string{},
 		ctx:            context.Background(),
+		timeout:        to,
+		moduleExports:  map[string]goja.Value{},
 	}
 	if e.fetch == nil {
 		e.fetch = httpFetch
 	}
-	vm.SetMemoryLimit(scriptMemoryLimit)
-	to := opt.Timeout
-	if to <= 0 {
-		to = 20 * time.Second
-	}
-	if err := vm.SetEvalTimeout(to); err != nil {
-		_ = vm.Close()
-		return nil, err
-	}
-	if err := vm.StdAddHelpers(); err != nil {
-		_ = vm.Close()
-		return nil, err
-	}
-	vm.SetModuleLoader(e.loadModule, e.normalize)
 	if err := e.register(); err != nil {
-		_ = vm.Close()
 		return nil, err
 	}
-	if _, err := vm.Eval(prelude, quickjs.EvalGlobal); err != nil {
-		_ = vm.Close()
+	if _, err := e.vm.RunString(prelude); err != nil {
 		return nil, fmt.Errorf("drpy: prelude: %w", err)
 	}
 	return e, nil
@@ -130,21 +128,17 @@ func Open(opt Options) (*Engine, error) {
 func (e *Engine) Close() error {
 	e.gate <- struct{}{}
 	defer func() { <-e.gate }()
-	if e.loaded {
-		e.eng.Free()
-		e.loaded = false
-	}
-	if e.vm == nil {
-		return nil
-	}
-	err := e.vm.Close()
+	e.loaded = false
+	e.eng = nil
 	e.vm = nil
-	return err
+	e.moduleExports = nil
+	return nil
 }
 
-// begin owns the runtime until the cancellation observer has joined. QuickJS
-// resets Interrupt on each outer entry, so keep requesting it after cancellation
-// until all entries (including promise jobs) have returned.
+// begin owns the runtime until the cancellation observer has joined. The
+// observer interrupts the runtime on context cancellation; goja has no
+// memory limit, so it also interrupts when the process heap grows past the
+// script budget during the call (a best-effort guard, checked again on exit).
 func (e *Engine) begin(ctx context.Context) (func(*error), error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -169,41 +163,62 @@ func (e *Engine) begin(ctx context.Context) (func(*error), error) {
 		<-e.gate
 		return nil, err
 	}
-	stop, joined := make(chan struct{}), make(chan struct{})
+	var cancel context.CancelFunc
+	if e.timeout > 0 {
+		ctx, cancel = context.WithTimeout(ctx, e.timeout)
+	}
+	e.ctx = ctx
 	vm := e.vm
-	if ctx.Done() != nil {
-		go func() {
-			defer close(joined)
+	baseline := heapAlloc()
+	var memExceeded atomic.Bool
+	stop, joined := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(joined)
+		tick := time.NewTicker(time.Millisecond)
+		defer tick.Stop()
+		done := ctx.Done()
+		for {
 			select {
 			case <-stop:
 				return
-			case <-ctx.Done():
-			}
-			vm.Interrupt()
-			tick := time.NewTicker(time.Millisecond)
-			defer tick.Stop()
-			for {
-				select {
-				case <-stop:
+			case <-done:
+				vm.Interrupt(ctx.Err())
+				return
+			case <-tick.C:
+				if int64(heapAlloc())-int64(baseline) > scriptMemoryLimit {
+					memExceeded.Store(true)
+					vm.Interrupt(errScriptMemory)
 					return
-				case <-tick.C:
-					vm.Interrupt()
 				}
 			}
-		}()
-	} else {
-		close(joined)
-	}
+		}
+	}()
 	return func(err *error) {
 		close(stop)
 		<-joined
-		if ctx.Err() != nil {
-			*err = ctx.Err()
+		vm.ClearInterrupt()
+		ctxErr := ctx.Err() // read before cancel() below masks it
+		if cancel != nil {
+			cancel()
+		}
+		switch {
+		case memExceeded.Load():
+			*err = errScriptMemory
+		case *err == nil && int64(heapAlloc())-int64(baseline) > scriptMemoryLimit:
+			*err = errScriptMemory
+		case ctxErr != nil:
+			*err = ctxErr
 		}
 		e.ctx = context.Background()
 		<-scriptSlots
 		<-e.gate
 	}, nil
+}
+
+func heapAlloc() uint64 {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	return ms.HeapAlloc
 }
 
 // Load evaluates the module at moduleURL. Source already in Options.Modules
@@ -225,37 +240,21 @@ func (e *Engine) LoadContext(ctx context.Context, moduleURL string) (err error) 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	e.ctx = ctx
 	e.entry = moduleURL
-	quoted, err := jsonQuote(moduleURL)
+	exports, err := e.requireModule("", moduleURL)
 	if err != nil {
-		return err
-	}
-	src := "import eng from " + quoted + ";\nglobalThis.__xiaomuEngine = eng.default ?? eng;\n"
-	if _, err := e.vm.Eval(src, quickjs.EvalModule); err != nil {
 		return fmt.Errorf("drpy: load %s: %w", moduleURL, err)
 	}
-	if _, err := e.vm.ExecutePendingJobs(); err != nil {
-		return fmt.Errorf("drpy: load %s: %w", moduleURL, err)
+	eng := exports
+	if obj := exports.ToObject(e.vm); obj != nil {
+		if def := obj.Get("default"); def != nil && !goja.IsUndefined(def) && !goja.IsNull(def) {
+			eng = def
+		}
 	}
-	g := e.vm.GlobalObject()
-	defer g.Free()
-	atom, err := e.vm.NewAtom("__xiaomuEngine")
-	if err != nil {
-		return err
-	}
-	val, err := g.GetPropertyValue(atom)
-	if err != nil {
-		return err
-	}
-	if val.IsUndefined() {
-		val.Free()
+	if eng == nil || goja.IsUndefined(eng) || goja.IsNull(eng) {
 		return fmt.Errorf("drpy: %s did not export an engine", moduleURL)
 	}
-	if e.loaded {
-		e.eng.Free()
-	}
-	e.eng = val
+	e.eng = eng
 	e.loaded = true
 	return nil
 }
@@ -288,63 +287,54 @@ func (e *Engine) call(ctx context.Context, name string, await bool, args ...any)
 			return "", err
 		}
 	}
-	e.ctx = ctx
-	atom, err := e.vm.NewAtom(name)
-	if err != nil {
-		return "", err
-	}
-	fn, err := e.eng.GetPropertyValue(atom)
-	if err != nil {
-		return "", err
-	}
-	defer fn.Free()
-	if fn.IsUndefined() {
+	fn, ok := goja.AssertFunction(e.eng.ToObject(e.vm).Get(name))
+	if !ok {
 		return "", fmt.Errorf("drpy: no function %s", name)
 	}
-	if !await {
-		res, err := fn.Call(e.eng, args...)
-		if err != nil {
-			return "", err
-		}
-		if _, err := e.vm.ExecutePendingJobs(); err != nil {
-			return "", err
-		}
-		return stringify(res), nil
+	jsArgs := make([]goja.Value, len(args))
+	for i, a := range args {
+		jsArgs[i] = e.vm.ToValue(a)
 	}
-	res, err := fn.CallValue(e.eng, args...)
+	res, err := fn(e.eng, jsArgs...)
 	if err != nil {
 		return "", err
 	}
-	defer res.Free()
+	if !await {
+		return e.stringify(res), nil
+	}
+	resObj := res.ToObject(e.vm)
+	thenFn, ok := goja.AssertFunction(resObj.Get("then"))
+	if !ok {
+		return "", fmt.Errorf("drpy: %s did not return a Promise", name)
+	}
 	var settled bool
 	var failure error
-	chained, err := res.Then(func(v quickjs.Value) {
-		value, convertErr := v.Any()
-		if convertErr != nil {
-			failure = convertErr
-		} else {
-			result = stringify(value)
-		}
+	onFulfilled := e.vm.ToValue(func(call goja.FunctionCall) goja.Value {
+		result = e.stringify(call.Argument(0))
 		settled = true
-	}, func(v quickjs.Value) {
-		failure = fmt.Errorf("drpy: %s: %s", name, jsReason(e.vm, v))
-		settled = true
+		return goja.Undefined()
 	})
-	if err != nil {
-		return "", fmt.Errorf("drpy: %s did not return a Promise: %w", name, err)
+	onRejected := e.vm.ToValue(func(call goja.FunctionCall) goja.Value {
+		failure = fmt.Errorf("drpy: %s: %s", name, e.jsReason(call.Argument(0)))
+		settled = true
+		return goja.Undefined()
+	})
+	if _, err := thenFn(res, onFulfilled, onRejected); err != nil {
+		return "", err
 	}
-	defer chained.Free()
-	for !settled {
+	// goja drains queued promise jobs after each script entry; host calls
+	// are synchronous, so a promise that has not settled after a few drains
+	// never will.
+	for i := 0; !settled && i < 10; i++ {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		n, err := e.vm.ExecutePendingJobs()
-		if err != nil {
+		if _, err := e.vm.RunString("void 0"); err != nil {
 			return "", fmt.Errorf("drpy: %s: %w", name, err)
 		}
-		if n == 0 && !settled {
-			return "", fmt.Errorf("drpy: %s: Promise did not settle", name)
-		}
+	}
+	if !settled {
+		return "", fmt.Errorf("drpy: %s: Promise did not settle", name)
 	}
 	if failure != nil {
 		return "", failure
@@ -352,29 +342,41 @@ func (e *Engine) call(ctx context.Context, name string, await bool, args ...any)
 	return result, nil
 }
 
-func jsReason(vm *quickjs.VM, v quickjs.Value) string {
-	atom, err := vm.NewAtom("message")
-	if err == nil {
-		message, getErr := v.GetPropertyValue(atom)
-		if getErr == nil {
-			defer message.Free()
-			if !message.IsUndefined() {
-				if value, convertErr := message.Any(); convertErr == nil {
-					return fmt.Sprint(value)
-				}
+func (e *Engine) jsReason(v goja.Value) string {
+	if v != nil {
+		if obj := v.ToObject(e.vm); obj != nil {
+			if message := obj.Get("message"); message != nil && !goja.IsUndefined(message) && !goja.IsNull(message) {
+				return message.String()
+			}
+		}
+		if !goja.IsUndefined(v) && !goja.IsNull(v) {
+			return v.String()
+		}
+	}
+	return "unknown JavaScript rejection"
+}
+
+func (e *Engine) stringify(v goja.Value) string {
+	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+		return ""
+	}
+	if s, ok := v.Export().(string); ok {
+		return s
+	}
+	if jsonObj := e.vm.Get("JSON").ToObject(e.vm); jsonObj != nil {
+		if stringifyFn, ok := goja.AssertFunction(jsonObj.Get("stringify")); ok {
+			if out, err := stringifyFn(jsonObj, v); err == nil && !goja.IsUndefined(out) {
+				return out.String()
 			}
 		}
 	}
-	if value, err := v.Any(); err == nil {
-		return fmt.Sprint(value)
-	}
-	return "unknown JavaScript rejection"
+	return v.String()
 }
 
 func (e *Engine) register() error {
 	binds := []struct {
 		name string
-		fn   quickjs.HostFunc
+		fn   func(goja.FunctionCall) goja.Value
 	}{
 		{"req", e.hostReq},
 		{"joinUrl", e.hostJoin},
@@ -386,11 +388,15 @@ func (e *Engine) register() error {
 		{"__xiaomuLocalDel", e.hostDel},
 	}
 	for _, b := range binds {
-		if err := e.vm.RegisterHostFunc(b.name, b.fn); err != nil {
+		if err := e.vm.Set(b.name, b.fn); err != nil {
 			return err
 		}
 	}
-	return nil
+	cryptoObj := e.vm.NewObject()
+	if err := cryptoObj.Set("getRandomValues", e.hostGetRandomValues); err != nil {
+		return err
+	}
+	return e.vm.Set("crypto", cryptoObj)
 }
 
 const prelude = `
@@ -410,8 +416,8 @@ globalThis.local = {
     return __xiaomuLocalDel("", a == null ? "" : String(a));
   }
 };
-// Timers run as QuickJS microtasks when the host drains pending jobs. The
-// delay is intentionally ignored; callbacks never enter QuickJS from Go threads.
+// Timers run as promise microtasks when the host drains pending jobs. The
+// delay is intentionally ignored; callbacks never enter the runtime from Go threads.
 (() => {
   let nextTimer = 1;
   const pending = new Map();
@@ -429,49 +435,52 @@ globalThis.local = {
   };
   globalThis.clearTimeout = id => { pending.delete(Number(id)); };
 })();
+// __xiaomuDefault is the import interop rule: a module's default export when
+// present, otherwise the exports object itself (classic scripts).
+globalThis.__xiaomuDefault = function (m) {
+  return (m && m.default !== undefined) ? m.default : m;
+};
+// __xiaomuWrapEval scopes an eval fragment in an IIFE; see wrapEvalCalls.
+globalThis.__xiaomuWrapEval = function (code) {
+  if (typeof code !== 'string') return code;
+  return "(function(){\n" + code + "\n})()";
+};
 `
 
-func (e *Engine) hostReq(args []any) (any, error) {
-	if len(args) < 1 {
-		return nil, fmt.Errorf("req: missing url")
+func (e *Engine) hostReq(call goja.FunctionCall) goja.Value {
+	if len(call.Arguments) < 1 {
+		panic(e.vm.NewGoError(fmt.Errorf("req: missing url")))
 	}
-	raw := argString(args[0])
+	raw := argString(call.Argument(0))
 	method := http.MethodGet
 	headers := map[string]string{}
 	body := ""
-	if len(args) >= 2 && args[1] != nil {
-		if obj, ok := args[1].(*quickjs.Object); ok && obj != nil {
-			var parsed struct {
-				Method  string         `json:"method"`
-				Headers map[string]any `json:"headers"`
-				Body    any            `json:"body"`
+	if len(call.Arguments) >= 2 {
+		if opts, ok := call.Argument(1).Export().(map[string]interface{}); ok {
+			if m, ok := opts["method"].(string); ok && m != "" {
+				method = strings.ToUpper(m)
 			}
-			if err := obj.Into(&parsed); err != nil {
-				return nil, err
-			}
-			if parsed.Method != "" {
-				method = strings.ToUpper(parsed.Method)
-			}
-			for k, v := range parsed.Headers {
-				headers[k] = fmt.Sprint(v)
-			}
-			if parsed.Body != nil {
-				switch b := parsed.Body.(type) {
-				case string:
-					body = b
-				default:
-					buf, err := json.Marshal(b)
-					if err != nil {
-						return nil, err
-					}
-					body = string(buf)
+			if hm, ok := opts["headers"].(map[string]interface{}); ok {
+				for k, v := range hm {
+					headers[k] = fmt.Sprint(v)
 				}
+			}
+			switch b := opts["body"].(type) {
+			case nil:
+			case string:
+				body = b
+			default:
+				buf, err := json.Marshal(b)
+				if err != nil {
+					panic(e.vm.NewGoError(err))
+				}
+				body = string(buf)
 			}
 		}
 	}
 	res, err := e.fetch(e.ctx, Request{URL: raw, Method: method, Headers: headers, Body: body})
 	if err != nil {
-		return nil, err
+		panic(e.vm.NewGoError(err))
 	}
 	if res.Status >= 400 {
 		contentType := ""
@@ -482,58 +491,145 @@ func (e *Engine) hostReq(args []any) (any, error) {
 			}
 		}
 		if strings.Contains(strings.ToLower(contentType), "html") || strings.HasPrefix(strings.TrimSpace(res.Content), "<") {
-			return nil, fmt.Errorf("req %s: HTTP %d (Content-Type %q): 返回 HTML，站点接口可能已失效", raw, res.Status, contentType)
+			panic(e.vm.NewGoError(fmt.Errorf("req %s: HTTP %d (Content-Type %q): 返回 HTML，站点接口可能已失效", raw, res.Status, contentType)))
 		}
 	}
 	if res.Headers == nil {
 		res.Headers = map[string]string{}
 	}
-	return struct {
-		Content string            `json:"content"`
-		Headers map[string]string `json:"headers"`
-		Code    int               `json:"code"`
-	}{Content: res.Content, Headers: res.Headers, Code: res.Status}, nil
+	return e.vm.ToValue(map[string]any{"content": res.Content, "headers": res.Headers, "code": res.Status})
 }
 
-func (e *Engine) hostJoin(args []any) (any, error) {
-	return urljoin.Join(argString(argAt(args, 0)), argString(argAt(args, 1))), nil
+func (e *Engine) hostJoin(call goja.FunctionCall) goja.Value {
+	return e.vm.ToValue(urljoin.Join(argString(argAt(call, 0)), argString(argAt(call, 1))))
 }
 
-func (e *Engine) hostPDFH(args []any) (any, error) {
-	return pdfh.PDFH(argString(argAt(args, 0)), argString(argAt(args, 1))), nil
+func (e *Engine) hostPDFH(call goja.FunctionCall) goja.Value {
+	return e.vm.ToValue(pdfh.PDFH(argString(argAt(call, 0)), argString(argAt(call, 1))))
 }
 
-func (e *Engine) hostPDFA(args []any) (any, error) {
-	got := pdfh.PDFA(argString(argAt(args, 0)), argString(argAt(args, 1)))
+func (e *Engine) hostPDFA(call goja.FunctionCall) goja.Value {
+	got := pdfh.PDFA(argString(argAt(call, 0)), argString(argAt(call, 1)))
 	if got == nil {
 		got = []string{}
 	}
-	return got, nil
+	return e.vm.ToValue(got)
 }
 
-func (e *Engine) hostPD(args []any) (any, error) {
-	return pdfh.PD(argString(argAt(args, 0)), argString(argAt(args, 1)), argString(argAt(args, 2))), nil
+func (e *Engine) hostPD(call goja.FunctionCall) goja.Value {
+	return e.vm.ToValue(pdfh.PD(argString(argAt(call, 0)), argString(argAt(call, 1)), argString(argAt(call, 2))))
 }
 
-func (e *Engine) hostGet(args []any) (any, error) {
-	return e.store[storeKey(argString(argAt(args, 0)), argString(argAt(args, 1)))], nil
+func (e *Engine) hostGet(call goja.FunctionCall) goja.Value {
+	return e.vm.ToValue(e.store[storeKey(argString(argAt(call, 0)), argString(argAt(call, 1)))])
 }
 
-func (e *Engine) hostSet(args []any) (any, error) {
-	k := storeKey(argString(argAt(args, 0)), argString(argAt(args, 1)))
-	v := argString(argAt(args, 2))
+func (e *Engine) hostSet(call goja.FunctionCall) goja.Value {
+	k := storeKey(argString(argAt(call, 0)), argString(argAt(call, 1)))
+	v := argString(argAt(call, 2))
 	e.store[k] = v
-	return v, nil
+	return e.vm.ToValue(v)
 }
 
-func (e *Engine) hostDel(args []any) (any, error) {
-	delete(e.store, storeKey(argString(argAt(args, 0)), argString(argAt(args, 1))))
-	return true, nil
+func (e *Engine) hostDel(call goja.FunctionCall) goja.Value {
+	delete(e.store, storeKey(argString(argAt(call, 0)), argString(argAt(call, 1))))
+	return e.vm.ToValue(true)
+}
+
+// hostGetRandomValues fills an integer TypedArray from crypto/rand, the one
+// WebCrypto surface CryptoJS's AES passphrase mode needs.
+func (e *Engine) hostGetRandomValues(call goja.FunctionCall) goja.Value {
+	arg := call.Argument(0)
+	obj := arg.ToObject(e.vm)
+	if obj == nil {
+		panic(e.vm.NewGoError(fmt.Errorf("crypto.getRandomValues: argument must be an integer TypedArray")))
+	}
+	length := obj.Get("length").ToInteger()
+	bpe := obj.Get("BYTES_PER_ELEMENT").ToInteger()
+	if length < 0 || bpe <= 0 {
+		panic(e.vm.NewGoError(fmt.Errorf("crypto.getRandomValues: argument must be an integer TypedArray")))
+	}
+	buf := make([]byte, length*bpe)
+	if _, err := rand.Read(buf); err != nil {
+		panic(e.vm.NewGoError(err))
+	}
+	for i := int64(0); i < length; i++ {
+		var val uint64
+		for j := int64(0); j < bpe; j++ {
+			val |= uint64(buf[i*bpe+j]) << (8 * uint(j))
+		}
+		_ = obj.Set(strconv.FormatInt(i, 10), val)
+	}
+	return arg
 }
 
 func storeKey(ns, key string) string { return ns + "\x00" + key }
 
-func (e *Engine) normalize(_ *quickjs.VM, base, name string) (string, error) {
+// requireModule resolves spec against base, loads the source and evaluates
+// the module once, returning its exports object.
+func (e *Engine) requireModule(base, spec string) (goja.Value, error) {
+	name, err := e.normalize(base, spec)
+	if err != nil {
+		return nil, err
+	}
+	if exports, ok := e.moduleExports[name]; ok {
+		return exports, nil
+	}
+	src, err := e.loadModuleSource(name)
+	if err != nil {
+		return nil, err
+	}
+	return e.evaluateModule(name, src)
+}
+
+func (e *Engine) evaluateModule(name, src string) (goja.Value, error) {
+	exports := e.vm.NewObject()
+	module := e.vm.NewObject()
+	if err := module.Set("exports", exports); err != nil {
+		return nil, err
+	}
+	// Cache before evaluating so circular imports see partial exports.
+	e.moduleExports[name] = exports
+	requireFn := func(call goja.FunctionCall) goja.Value {
+		v, err := e.requireModule(name, call.Argument(0).String())
+		if err != nil {
+			panic(e.vm.NewGoError(err))
+		}
+		return v
+	}
+	transformed, esm := transformModule(src)
+	var code string
+	var args []goja.Value
+	if esm {
+		// ES modules are strict-mode code; keep that semantics after lowering.
+		code = "(function(module, exports, __xiaomuRequire){\"use strict\";\n" + wrapEvalCalls(transformed) + "\n})"
+		args = []goja.Value{module, exports, e.vm.ToValue(requireFn)}
+	} else {
+		code = "(function(module, exports, window, self, global){\n" + wrapEvalCalls(src) + classicFooter(name) + "\n})"
+		g := e.vm.GlobalObject()
+		args = []goja.Value{module, exports, g, g, g}
+	}
+	fnVal, err := e.vm.RunString(code)
+	if err != nil {
+		delete(e.moduleExports, name)
+		return nil, err
+	}
+	fn, ok := goja.AssertFunction(fnVal)
+	if !ok {
+		delete(e.moduleExports, name)
+		return nil, fmt.Errorf("drpy: module %s: wrapper is not a function", name)
+	}
+	if _, err := fn(goja.Undefined(), args...); err != nil {
+		delete(e.moduleExports, name)
+		return nil, err
+	}
+	// Classic scripts may reassign module.exports wholesale.
+	final := module.Get("exports")
+	e.moduleExports[name] = final
+	return final, nil
+}
+
+func (e *Engine) normalize(base, name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return "", fmt.Errorf("drpy: empty module specifier")
@@ -558,21 +654,21 @@ func (e *Engine) normalize(_ *quickjs.VM, base, name string) (string, error) {
 	return bu.ResolveReference(ru).String(), nil
 }
 
-func (e *Engine) loadModule(_ *quickjs.VM, name string) (string, error) {
+func (e *Engine) loadModuleSource(name string) (string, error) {
 	if src, ok := e.modules[name]; ok {
-		return asModule(name, src), nil
+		return src, nil
 	}
 	if strings.HasPrefix(name, "assets://") {
 		key := strings.TrimPrefix(name, "assets://")
 		src, err := e.readAsset(key)
 		if err == nil {
-			return asModule(name, src), nil
+			return src, nil
 		}
 		if !errors.Is(err, os.ErrNotExist) {
 			return "", err
 		}
 		if strings.HasPrefix(key, "js/lib/") && (strings.HasPrefix(e.entry, "https://") || strings.HasPrefix(e.entry, "http://") || strings.HasPrefix(e.entry, "file://")) {
-			src, err = e.loadModule(nil, urljoin.Join(e.entry, strings.TrimPrefix(key, "js/lib/")))
+			src, err = e.loadModuleSource(urljoin.Join(e.entry, strings.TrimPrefix(key, "js/lib/")))
 			if err == nil {
 				return src, nil
 			}
@@ -588,17 +684,34 @@ func (e *Engine) loadModule(_ *quickjs.VM, name string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return asModule(name, string(b)), nil
+		return string(b), nil
 	}
 	if strings.HasPrefix(name, "http://") || strings.HasPrefix(name, "https://") {
-		src, err := e.fetchRemoteModule(name)
-		if err != nil {
-			return "", err
-		}
-		return asModule(name, src), nil
+		return e.fetchRemoteModule(name)
 	}
 	return "", fmt.Errorf("drpy: cannot load module %s", name)
 }
+
+// classicFooter publishes the browser globals drpy expects after a classic
+// script's UMD wrapper chooses its CommonJS branch.
+func classicFooter(name string) string {
+	footer := scriptFooter
+	u, _ := url.Parse(name)
+	if u != nil {
+		global := map[string]string{
+			"jinja.js": "jinja", "json5.js": "JSON5",
+			"pako.min.js": "pako", "pako.js": "pako",
+			"jsencrypt.js": "JSEncrypt", "jsencrypt.min.js": "JSEncrypt",
+			"node-rsa.js": "NodeRSA",
+		}[strings.ToLower(path.Base(u.Path))]
+		if global != "" {
+			footer += fmt.Sprintf("\nif(module.exports && (typeof module.exports === 'function' || Object.keys(module.exports).length)) globalThis[%q] = module.exports[%q] || module.exports.default || module.exports;\n", global, global)
+		}
+	}
+	return footer
+}
+
+const scriptFooter = "\n;try{var __xiaomuOut=module.exports;if(__xiaomuOut&&__xiaomuOut.AES){globalThis.CryptoJS=globalThis.CryptoJS||__xiaomuOut;}}catch(e){}\n"
 
 const (
 	remoteModuleTTL        = 15 * time.Minute
@@ -771,45 +884,6 @@ func fetchRemoteModuleWith(ctx context.Context, fetch Fetcher, name string) (str
 	return res.Content, nil
 }
 
-// asModule lets a classic script (crypto-js, jsencrypt) load as an ES module.
-// Files that already export are returned unchanged. Others get a module and
-// exports binding so their UMD wrapper can run. Publish the browser globals
-// that drpy expects when those wrappers choose their CommonJS branch.
-func asModule(name, src string) string {
-	if isESModule(src) {
-		return src
-	}
-	footer := scriptFooter
-	u, _ := url.Parse(name)
-	if u != nil {
-		global := map[string]string{
-			"jinja.js": "jinja", "json5.js": "JSON5",
-			"pako.min.js": "pako", "pako.js": "pako",
-			"jsencrypt.js": "JSEncrypt", "jsencrypt.min.js": "JSEncrypt",
-			"node-rsa.js": "NodeRSA",
-		}[strings.ToLower(path.Base(u.Path))]
-		if global != "" {
-			footer += fmt.Sprintf("\nif(module.exports && (typeof module.exports === 'function' || Object.keys(module.exports).length)) globalThis[%q] = module.exports[%q] || module.exports.default || module.exports;\n", global, global)
-		}
-	}
-	return scriptPrelude + src + footer
-}
-
-func isESModule(src string) bool {
-	for _, mark := range []string{
-		"export{", "export {", "export default", "export function",
-		"export class", "export const", "export let", "export var", "export async",
-	} {
-		if strings.Contains(src, mark) {
-			return true
-		}
-	}
-	return false
-}
-
-const scriptPrelude = "var module={exports:{}};var exports=module.exports;var window=globalThis;var self=globalThis;var global=globalThis;\n"
-const scriptFooter = "\n;try{var __xiaomuOut=module.exports;if(__xiaomuOut&&__xiaomuOut.AES){globalThis.CryptoJS=globalThis.CryptoJS||__xiaomuOut;}}catch(e){}\n"
-
 func (e *Engine) readAsset(key string) (string, error) {
 	key = strings.TrimPrefix(key, "/")
 	if !filepath.IsLocal(key) {
@@ -901,57 +975,16 @@ func httpFetch(ctx context.Context, req Request) (Result, error) {
 	return Result{Content: string(buf), Headers: h, Status: resp.StatusCode}, nil
 }
 
-func argAt(args []any, i int) any {
-	if i < 0 || i >= len(args) {
-		return nil
+func argAt(call goja.FunctionCall, i int) goja.Value {
+	if i < 0 || i >= len(call.Arguments) {
+		return goja.Undefined()
 	}
-	return args[i]
+	return call.Arguments[i]
 }
 
-func argString(v any) string {
-	switch t := v.(type) {
-	case nil:
+func argString(v goja.Value) string {
+	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
 		return ""
-	case string:
-		return t
-	case quickjs.Undefined:
-		return ""
-	case *quickjs.Object:
-		if t == nil {
-			return ""
-		}
-		return t.String()
-	default:
-		return fmt.Sprint(t)
 	}
-}
-
-func stringify(v any) string {
-	switch t := v.(type) {
-	case nil:
-		return ""
-	case string:
-		return t
-	case quickjs.Undefined:
-		return ""
-	case *quickjs.Object:
-		if t == nil {
-			return ""
-		}
-		return t.String()
-	default:
-		b, err := json.Marshal(t)
-		if err != nil {
-			return ""
-		}
-		return string(b)
-	}
-}
-
-func jsonQuote(s string) (string, error) {
-	b, err := json.Marshal(s)
-	if err != nil {
-		return "", err
-	}
-	return string(b), nil
+	return v.String()
 }

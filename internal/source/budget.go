@@ -12,7 +12,7 @@ const (
 	// InteractiveLimit bounds foreground user-initiated searches and detail
 	// lookups independently of quiet background scans.
 	InteractiveLimit = 10
-	// ScriptLimit bounds concurrent QuickJS/XBPQ script evaluations across all
+	// ScriptLimit bounds concurrent script evaluations (JS/XBPQ) across all
 	// foreground and background tasks so heavy JS sites never spike CPU or RAM.
 	ScriptLimit = 4
 )

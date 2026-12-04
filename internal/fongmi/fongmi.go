@@ -14,7 +14,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/drpy"
 )
 
-// Session owns one class spider. Its methods serialize access to QuickJS.
+// Session owns one class spider. Its methods serialize access to the script runtime.
 type Session struct {
 	mu     sync.Mutex
 	engine *drpy.Engine
