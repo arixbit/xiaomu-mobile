@@ -138,8 +138,31 @@ func (s *shell) favCardView(c *ui.Context, card favCard) {
 		}
 	})
 	if col.Clicked() {
-		s.library.notice = "详情页还没做，下一步接详情"
+		s.openFavorite(card)
 	}
+}
+
+// openFavorite opens the detail page on the favorite's saved site;
+// entry-less favorites fall back to a title search (the desktop's
+// search fallback for follow checks).
+func (s *shell) openFavorite(card favCard) {
+	if card.VideoID == "" || card.EntryKey == "" {
+		s.searchTitle(card.Title)
+		return
+	}
+	go func() {
+		entry, err := s.svc.EntryByKey(card.ConfigID, card.EntryKey)
+		s.update(func() {
+			if err != nil {
+				s.library.notice = "这个源已经不在了，先搜一下再看"
+				return
+			}
+			s.openDetail([]detailSource{{
+				configID: card.ConfigID, entry: entry, videoID: card.VideoID,
+				label: entry.Label(),
+			}}, 0, card.Title)
+		})
+	}()
 }
 
 func (s *shell) chartSection(c *ui.Context) {
@@ -164,7 +187,7 @@ func (s *shell) chartSection(c *ui.Context) {
 		ui.Grid(c).Columns(4).Gap(10).Padding(10, 16).FillWidth().Children(func() {
 			for i, card := range s.library.charts[tab] {
 				if posterCell(c.Key(i), card).Clicked() {
-					s.library.notice = "详情页还没做，下一步接详情"
+					s.searchTitle(card.Title)
 				}
 			}
 		})

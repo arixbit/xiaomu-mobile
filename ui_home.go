@@ -10,12 +10,14 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/netimage"
 
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
 	"github.com/arixbit/xiaomu-mobile/internal/library"
+	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
 
 type homeState struct {
@@ -34,6 +36,7 @@ type homeState struct {
 	groups       []searchGroup
 	searchErr    string
 	searchCancel context.CancelFunc
+	searchCfgID  int64 // current config at search time (detail wiring)
 
 	notice string
 }
@@ -92,6 +95,9 @@ func (s *shell) startSearch() {
 	s.home.searchErr = ""
 	s.home.notice = ""
 	s.home.searchCancel = background(func(ctx context.Context) {
+		if cfg, err := s.svc.CurrentConfig(); err == nil {
+			s.update(func() { s.home.searchCfgID = cfg.ID })
+		}
 		err := s.svc.SearchAll(ctx, keyword, func(r library.SiteResult) {
 			g := searchGroupOf(r)
 			s.update(func() {
@@ -216,8 +222,55 @@ func (s *shell) cwCardView(c *ui.Context, card cwCard) {
 		progressBar(c, card.Progress)
 	})
 	if col.Clicked() {
-		s.home.notice = "播放还没接上，下一步接播放器"
+		s.resumeCard(card)
 	}
+}
+
+// resumeCard reopens a continue-watching title straight into the
+// player at its saved episode and position (prototype: tap
+// resumes directly). The entry is resolved from the stored key;
+// a gone site/config degrades to a notice.
+func (s *shell) resumeCard(card cwCard) {
+	if card.VideoID == "" || card.EntryKey == "" {
+		s.home.notice = "这条记录缺少站点信息，先搜一下再看"
+		return
+	}
+	s.home.notice = ""
+	go func() {
+		entry, err := s.svc.EntryByKey(card.ConfigID, card.EntryKey)
+		if err != nil {
+			s.update(func() { s.home.notice = "这个源已经不在了，去设置里看看配置" })
+			return
+		}
+		detail, err := s.svc.Detail(context.Background(), card.ConfigID, entry, card.VideoID)
+		s.update(func() {
+			if err != nil {
+				s.home.notice = detailErrorText(err)
+				return
+			}
+			lineIdx, epIdx := resumeSelection(detail, storeHistoryOf(card), true)
+			p := &playerState{
+				title: detail.Name, pic: detail.Pic, detail: detail,
+				sources: []detailSource{{
+					configID: card.ConfigID, entry: entry, videoID: card.VideoID,
+					label: entry.Label(),
+				}},
+				lineIdx: lineIdx, epIdx: epIdx, fromTab: tabHome,
+				startPos: card.Position, rate: 1,
+				controlsUntil: time.Now().Add(4 * time.Second),
+			}
+			if p.title == "" {
+				p.title = card.Title
+			}
+			s.player = p
+			s.loadDanmakuPrefs(p)
+			s.openCurrentEpisode(p)
+		})
+	}()
+}
+
+func storeHistoryOf(card cwCard) store.History {
+	return store.History{Line: card.Line, Episode: card.EpisodeName, Position: card.Position}
 }
 
 // progressBar is the thin accent-on-track bar under a card.
@@ -240,11 +293,21 @@ func progressBar(c *ui.Context, frac float64) {
 
 // hotCardView: borderless rounded poster, title + meta below on the
 // background (prototype poster rules: no border/shadow/card backing,
-// no genre label).
+// no genre label). Douban items carry no site of their own, so a tap
+// searches the title across the user's sources (the desktop's
+// discovery flow); the detail opens from a source row there.
 func (s *shell) hotCardView(c *ui.Context, card hotCard) {
 	if posterCell(c, card).Clicked() {
-		s.home.notice = "详情页还没做，下一步接详情"
+		s.searchTitle(card.Title)
 	}
+}
+
+// searchTitle runs a home search for one title (poster taps on the
+// discovery lists, entry-less favorites).
+func (s *shell) searchTitle(title string) {
+	s.tab = tabHome
+	s.home.query = title
+	s.startSearch()
 }
 
 // posterCell is the shared borderless poster cell （主页实时热门 /
@@ -267,56 +330,82 @@ func posterCell(c *ui.Context, card hotCard) ui.Element {
 	return col
 }
 
+// searchResults renders the prototype's grouped search: one title
+// with N source rows under it (latency ms + 最快 mark, fastest
+// first); tapping a source row opens the detail on that source
+// with the whole group switchable inside. Failed sites keep one
+// failure line each, below the groups.
 func (s *shell) searchResults(c *ui.Context) {
 	if s.home.searchErr != "" {
 		ui.Text(c, s.home.searchErr).FontSize(14).TextColor(colMuted).Padding(16, 16)
 		return
 	}
-	if len(s.home.groups) == 0 {
+	titles := titleGroupsOf(s.home.groups)
+	if len(titles) == 0 {
 		if s.home.searchDone {
 			ui.Text(c, "没搜到结果，换个词试试").FontSize(14).TextColor(colMuted).Padding(16, 16)
 		} else {
 			ui.Text(c, "正在搜各源…").FontSize(14).TextColor(colMuted).Padding(16, 16)
 		}
-		return
+	} else {
+		for ti, tg := range titles {
+			tg := tg
+			ui.Column(c.Key(ti)).FillWidth().Children(func() {
+				ui.Row(c).FillWidth().Padding(14, 16, 4, 16).Gap(10).AlignItems(ui.Center).Children(func() {
+					poster := ui.Box(c).Width(40).Height(54).Radius(7).Clip().Background(colPlaceholder).Shrink(0)
+					poster.Children(func() {
+						if tg.Pic != "" {
+							netimage.Image(c, tg.Pic, netimage.Options{MaxSide: 200, Placeholder: colPlaceholder}).Fill()
+						}
+					})
+					ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
+						ui.Text(c, tg.Title).FontSize(15).Bold().TextColor(colText).SingleLine().MaxLines(1)
+						ui.Text(c, fmt.Sprintf("%d 个源", len(tg.Sources))).FontSize(12).TextColor(colMuted)
+					})
+				})
+				for si, src := range tg.Sources {
+					s.searchSourceRow(c.Key(si), tg, si, src)
+				}
+			})
+		}
 	}
 	for gi, g := range s.home.groups {
-		g := g
-		ui.Column(c.Key(gi)).FillWidth().Children(func() {
-			head := g.Site
-			if g.Failure != "" {
-				head = fmt.Sprintf("%s · %s", g.Site, g.Failure)
-			} else {
-				head = fmt.Sprintf("%s · %d 条", g.Site, len(g.Videos))
-			}
-			ui.Text(c, head).FontSize(14).Bold().TextColor(colText).Padding(14, 16, 4, 16).SingleLine().MaxLines(1)
-			for vi, v := range g.Videos {
-				s.searchRow(c.Key(vi), v)
-			}
-		})
+		if g.Failure != "" {
+			ui.Text(c.Key(1000+gi), fmt.Sprintf("%s · %s", g.Site, g.Failure)).
+				FontSize(13).TextColor(colFaint).Padding(6, 16).SingleLine().MaxLines(1)
+		}
 	}
 	if !s.home.searchDone {
 		ui.Text(c, "还在搜其他源…").FontSize(13).TextColor(colFaint).Padding(12, 16)
 	}
 }
 
-func (s *shell) searchRow(c *ui.Context, v searchVideo) {
-	row := ui.Row(c).FillWidth().Padding(6, 16).Gap(10).AlignItems(ui.Center)
+func (s *shell) searchSourceRow(c *ui.Context, tg titleGroup, idx int, src titleSource) {
+	row := ui.Row(c).FillWidth().Padding(7, 16).Gap(8).AlignItems(ui.Center)
 	row.Children(func() {
-		poster := ui.Box(c).Width(54).Height(72).Radius(8).Clip().Background(colPlaceholder).Shrink(0)
-		poster.Children(func() {
-			if v.Pic != "" {
-				netimage.Image(c, v.Pic, netimage.Options{MaxSide: 200, Placeholder: colPlaceholder}).Fill()
+		ui.Box(c).Width(50).Shrink(0)
+		ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
+			ui.Text(c, src.Label).FontSize(14).TextColor(colText).SingleLine().MaxLines(1)
+			if src.Remarks != "" {
+				ui.Text(c, src.Remarks).FontSize(12).TextColor(colMuted).SingleLine().MaxLines(1)
 			}
 		})
-		ui.Column(c).Grow(1).Basis(0).Gap(3).Children(func() {
-			ui.Text(c, v.Title).FontSize(15).TextColor(colText).SingleLine().MaxLines(1)
-			if v.Remarks != "" {
-				ui.Text(c, v.Remarks).FontSize(12).TextColor(colMuted).SingleLine().MaxLines(1)
-			}
-		})
+		if src.Fastest {
+			ui.Text(c, "最快").FontSize(11).Bold().TextColor(colGold).Shrink(0)
+		}
+		if ms := latencyText(src.Latency); ms != "" {
+			ui.Text(c, ms).FontSize(12).TextColor(colFaint).Shrink(0)
+		}
+		ui.Text(c, "›").FontSize(15).TextColor(colFaint).Shrink(0)
 	})
 	if row.Clicked() {
-		s.home.notice = "详情页还没做，下一步接详情"
+		sources := make([]detailSource, 0, len(tg.Sources))
+		for _, ts := range tg.Sources {
+			sources = append(sources, detailSource{
+				configID: s.home.searchCfgID, entry: ts.Entry, videoID: ts.VideoID,
+				label: ts.Label, latency: ts.Latency, fastest: ts.Fastest,
+			})
+		}
+		s.openDetail(sources, idx, tg.Title)
 	}
 }
