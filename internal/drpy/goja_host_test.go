@@ -234,3 +234,25 @@ func TestOptionsTimeoutInterrupts(t *testing.T) {
 		t.Fatalf("runtime poisoned after timeout: %q %v", got, err)
 	}
 }
+
+func TestTransformCJKIdentifiers(t *testing.T) {
+	src := "import 模板 from\"./模板.js\";import{gbkTool}from\"./gbk.js\";export default 模板;"
+	out, isModule := transformModule(src)
+	if !isModule {
+		t.Fatal("expected module")
+	}
+	if strings.Contains(out, "import ") || strings.Contains(out, "import{") {
+		t.Fatalf("import not lowered: %s", out)
+	}
+}
+
+func TestDecodeHostEscapes(t *testing.T) {
+	got := decodeHostEscapes("https://search.%79%6f%75%6b%75.com/api/search?pg=1")
+	want := "https://search.youku.com/api/search?pg=1"
+	if got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+	if got := decodeHostEscapes("https://example.com/a%20b"); got != "https://example.com/a%20b" {
+		t.Fatalf("path escapes must stay: %q", got)
+	}
+}

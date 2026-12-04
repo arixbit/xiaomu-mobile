@@ -941,6 +941,38 @@ var sharedHTTPClient = sync.OnceValue(func() *http.Client {
 	return httpx.NewClient(20 * time.Second)
 })
 
+// decodeHostEscapes percent-decodes %XX sequences in the URL authority
+// (host) part. Some drpy rules obfuscate host letters as %XX escapes
+// (e.g. search.%79%6f%75%6b%75.com); Go's url parser rejects any % in a
+// host, while the TVBox/OkHttp stack these rules target accepts them.
+func decodeHostEscapes(raw string) string {
+	i := strings.Index(raw, "://")
+	if i < 0 {
+		return raw
+	}
+	rest := raw[i+3:]
+	end := len(rest)
+	if j := strings.IndexAny(rest, "/?#"); j >= 0 {
+		end = j
+	}
+	auth := rest[:end]
+	if !strings.Contains(auth, "%") {
+		return raw
+	}
+	var b strings.Builder
+	for k := 0; k < len(auth); k++ {
+		if auth[k] == '%' && k+2 < len(auth) {
+			if v, err := strconv.ParseUint(auth[k+1:k+3], 16, 8); err == nil {
+				b.WriteByte(byte(v))
+				k += 2
+				continue
+			}
+		}
+		b.WriteByte(auth[k])
+	}
+	return raw[:i+3] + b.String() + rest[end:]
+}
+
 func httpFetch(ctx context.Context, req Request) (Result, error) {
 	if req.Method == "" {
 		req.Method = http.MethodGet
@@ -949,7 +981,7 @@ func httpFetch(ctx context.Context, req Request) (Result, error) {
 	if req.Body != "" {
 		body = strings.NewReader(req.Body)
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, req.Method, req.URL, body)
+	httpReq, err := http.NewRequestWithContext(ctx, req.Method, decodeHostEscapes(req.URL), body)
 	if err != nil {
 		return Result{}, err
 	}
