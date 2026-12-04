@@ -49,8 +49,13 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      # cmdline-tools + 接受 license；SDK 位置由该 action 设 ANDROID_HOME
-      - uses: android-actions/setup-android@v3
+      # 用 runner 预装的 Android SDK（/usr/local/lib/android/sdk，ANDROID_HOME 已预设）；
+      # 不用 setup-android action：v3 默认装已下线的 'tools' 包会直接失败
+      - name: Check preinstalled Android SDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME/cmdline-tools" || true
+          which sdkmanager || ls "$ANDROID_HOME/cmdline-tools/latest/bin" || true
 
       # compileSdk/targetSdk 36 来自 mygo 宿主工程
       # internal/mobile/android/app/build.gradle.kts（compileSdk = 36）
