@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/netproxy"
@@ -99,6 +100,8 @@ var (
 		}))
 	})
 
+	defaultLoggerOverride atomic.Pointer[slog.Logger]
+
 	sharedRoundTripper = sync.OnceValue(func() http.RoundTripper {
 		return WrapRoundTripper(NewTransport(), TracingOptions{
 			Threshold:      DefaultSlowThreshold,
@@ -110,6 +113,15 @@ var (
 		return NewStreamClient(30*time.Second, false)
 	})
 )
+
+// SetDefaultLogger installs the logger TracingRoundTripper uses when
+// TracingOptions.Logger is nil. The host calls it once at startup with
+// the log facade's logger (docs/logging.md §6) so slow-request logs go
+// to the app log file instead of stderr; nil restores the stderr
+// default. Safe to call while requests are in flight.
+func SetDefaultLogger(l *slog.Logger) {
+	defaultLoggerOverride.Store(l)
+}
 
 // NewTransport clones MyGo's proxy-aware transport (preserving system proxy
 // and PAC resolution) and tunes connection pooling and dial timeouts for high
@@ -444,7 +456,11 @@ func (t *TracingRoundTripper) record(ctx context.Context, stats TraceStats) {
 	}
 	logger := t.Logger
 	if logger == nil {
-		logger = defaultLogger()
+		if o := defaultLoggerOverride.Load(); o != nil {
+			logger = o
+		} else {
+			logger = defaultLogger()
+		}
 	}
 	attrs := []any{
 		slog.String("method", stats.Method),
