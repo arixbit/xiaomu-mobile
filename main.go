@@ -1,8 +1,11 @@
 // 小幕移动版（Xiaomu Mobile）入口。
 //
 // 启动接线在 internal/app.Bootstrap：私有目录 → 日志 → 数据层 →
-// 播放服务。UI 仍是占位窗口，页面按方案分期实现，见 docs/phase0.md
-// 与仓库 AGENTS.md。
+// 播放服务。UI 骨架在 ui_shell.go / ui_home.go（四页导航壳 + 主页
+// 真实数据），页面按方案分期实现，见 docs/phase0.md 与仓库
+// AGENTS.md。UI 代码住 package main 而非 internal/：ui 包传递依赖
+// mygo 根包，android/ios 的 CGO_ENABLED=0 交叉编译过不了（同
+// secrets 适配器放 main 的原因，docs/phase0.md #5）。
 package main
 
 import (
@@ -44,15 +47,8 @@ func (mygoSecrets) Delete(key string) error {
 	return mygo.Secrets.Delete(key)
 }
 
-// application holds the wired services for the UI layer (later tasks).
+// application holds the wired services for the UI layer.
 var application *app.App
-
-func view(c *ui.Context) {
-	ui.Column(c).Fill().Children(func() {
-		ui.Text(c, "小幕移动版 · 阶段 0 验证中").FontSize(20).Bold().Padding(16, 16, 4, 16)
-		ui.Text(c, "骨架占位，功能未开始。").PaddingX(16)
-	})
-}
 
 func main() {
 	defer logging.Crash()
@@ -78,13 +74,15 @@ func main() {
 	defer a.Close()
 	mygo.App.OnQuit(func() { a.Close() })
 
+	sh := newShell(a.Service)
 	mygo.App.WhenReady(func() {
-		mygo.NewWindow(mygo.WindowOptions{
+		sh.win = mygo.NewWindow(mygo.WindowOptions{
 			Title:   "小幕",
 			Width:   420,
 			Height:  800,
-			Content: ui.View(view),
+			Content: ui.View(sh.view),
 		})
+		sh.loadHome()
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
