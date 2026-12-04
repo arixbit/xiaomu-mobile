@@ -42,7 +42,9 @@ type shell struct {
 }
 
 func newShell(svc *app.Service, pb *playback.Service) *shell {
-	return &shell{svc: svc, playback: pb}
+	sh := &shell{svc: svc, playback: pb}
+	posterRedraw = func() { sh.update(func() {}) }
+	return sh
 }
 
 // update runs fn on the UI thread and rebuilds (mygo Window.Update).

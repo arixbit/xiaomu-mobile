@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/arixbit/xiaomu-mobile/internal/app"
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
@@ -75,10 +76,19 @@ func TestRenderSearch(t *testing.T) {
 func TestRenderSettingsSheets(t *testing.T) {
 	s := fakeShell()
 	s.tab = tabSettings
-	for _, sheet := range []int{setSheetSources, setSheetImport, setSheetImportLive, setSheetPlayback} {
+	s.settings.update = &app.UpdateInfo{
+		HasUpdate:     true,
+		LatestVersion: "9.9.9",
+		Notes:         "示例更新说明",
+		DownloadURL:   "https://example.com/xiaomu.apk",
+		ReleaseURL:    "https://example.com/releases",
+	}
+	for _, sheet := range []int{setSheetSources, setSheetImport, setSheetImportLive, setSheetPlayback, setSheetUpdate} {
 		s.settings.sheet = sheet
 		render(t, s, "")
 	}
+	s.settings.sheet = setSheetUpdate
+	render(t, s, "去下载")
 	s.settings.sheet = setSheetNone
 	s.settings.panOpen = true
 	render(t, s, "网盘账号")

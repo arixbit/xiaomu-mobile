@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/netimage"
 
 	"github.com/arixbit/xiaomu-mobile/internal/library"
 )
@@ -283,7 +282,7 @@ func (s *shell) searchAggregated(c *ui.Context) {
 				poster := ui.Box(c).Width(54).AspectRatio(3.0 / 4.2).Radius(8).Clip().Background(colPlaceholder).Shrink(0)
 				poster.Children(func() {
 					if tg.Pic != "" {
-						netimage.Image(c, tg.Pic, netimage.Options{MaxSide: 200, Placeholder: colPlaceholder}).Fill()
+						posterImage(c, tg.Pic, 200).Fill()
 					}
 				})
 				ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
@@ -373,7 +372,7 @@ func (s *shell) searchGrouped(c *ui.Context) {
 					poster := ui.Box(c).Width(54).AspectRatio(3.0 / 4.2).Radius(8).Clip().Background(colPlaceholder).Shrink(0)
 					poster.Children(func() {
 						if v.Pic != "" {
-							netimage.Image(c, v.Pic, netimage.Options{MaxSide: 200, Placeholder: colPlaceholder}).Fill()
+							posterImage(c, v.Pic, 200).Fill()
 						}
 					})
 					ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {

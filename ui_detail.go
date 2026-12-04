@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/netimage"
 
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/library"
@@ -203,7 +202,7 @@ func (s *shell) detailHeader(c *ui.Context, d *detailState, top float32) {
 	head := ui.Box(c).FillWidth().Height(220 + top).Shrink(0).Clip().Background(colPlaceholder)
 	head.Children(func() {
 		if pic != "" {
-			netimage.Image(c, pic, netimage.Options{MaxSide: 900, Placeholder: colPlaceholder}).
+			posterImage(c, pic, 900).
 				Fill().MaskLinearGradient(ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
 				{Color: ui.RGB(0, 0, 0), At: 0.55},
 				{Color: ui.Transparent, At: 0.99},
