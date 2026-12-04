@@ -40,6 +40,8 @@ type App struct {
 	Store *store.Store
 	// Playback is the playback wiring service (proxy starts lazily).
 	Playback *playback.Service
+	// Service is the UI-facing data service (home/library/live/settings).
+	Service *Service
 	// Degraded lists the startup fallbacks taken, as short step
 	// labels (no paths, no credentials), for logs and diagnostics.
 	Degraded []string
@@ -103,6 +105,7 @@ func Bootstrap(dir string) (*App, error) {
 	}
 
 	a.Playback = playback.New(st, quality)
+	a.Service = NewService(a)
 
 	logging.Info(context.Background(), "app started",
 		slog.String("store", storeMode),
