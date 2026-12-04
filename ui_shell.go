@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui/mobile"
 
 	"github.com/arixbit/xiaomu-mobile/internal/app"
+	"github.com/arixbit/xiaomu-mobile/internal/playback"
 )
 
 const (
@@ -24,18 +25,24 @@ const (
 )
 
 type shell struct {
-	win *mygo.Window
-	svc *app.Service
-	tab int
+	win      *mygo.Window
+	svc      *app.Service
+	playback *playback.Service
+	tab      int
 
 	home     homeState
 	library  libraryState
 	live     liveState
 	settings settingsState
+
+	// Overlay pages over the tabs: detail (back returns to the
+	// origin tab, whose state is untouched) and the player.
+	detail *detailState
+	player *playerState
 }
 
-func newShell(svc *app.Service) *shell {
-	return &shell{svc: svc}
+func newShell(svc *app.Service, pb *playback.Service) *shell {
+	return &shell{svc: svc, playback: pb}
 }
 
 // update runs fn on the UI thread and rebuilds (mygo Window.Update).
@@ -52,6 +59,16 @@ func (s *shell) update(fn func()) {
 func (s *shell) view(c *ui.Context) {
 	ui.Themed(c.Key("shell"), appTheme(c)).Fill().Background(ui.Transparent).Children(func() {
 		ui.Box(c).Fill().LinearGradient(backdrop).TextColor(colText).Children(func() {
+			// Overlay pages replace the tabs wholesale; the tab
+			// states underneath stay alive for the return.
+			if s.player != nil {
+				s.playerView(c)
+				return
+			}
+			if s.detail != nil {
+				s.detailView(c)
+				return
+			}
 			ui.Column(c).Fill().Children(func() {
 				// Keyed by tab: each page keeps its own scroll and
 				// element state across switches.

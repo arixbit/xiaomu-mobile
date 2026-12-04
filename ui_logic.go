@@ -6,10 +6,15 @@ package main
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/arixbit/xiaomu-mobile/internal/app"
+	"github.com/arixbit/xiaomu-mobile/internal/catalog"
+	"github.com/arixbit/xiaomu-mobile/internal/danmaku"
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
+	"github.com/arixbit/xiaomu-mobile/internal/iptv"
 	"github.com/arixbit/xiaomu-mobile/internal/library"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
@@ -29,22 +34,37 @@ func progressFraction(position, duration float64) float64 {
 
 // cwCard is one continue-watching card (prototype final rules: 16:9
 // still on top, title / episode / progress bar below, no percentage
-// text).
+// text). The identity fields reopen the exact site/episode on tap.
 type cwCard struct {
 	Title    string
 	Episode  string // "看到第3集" style, "" when unknown
 	Pic      string
 	Progress float64
+
+	ConfigID    int64
+	SiteKey     string
+	EntryKey    string
+	VideoID     string
+	Line        string
+	EpisodeName string
+	Position    float64
 }
 
 func cwCards(history []store.History) []cwCard {
 	cards := make([]cwCard, 0, len(history))
 	for _, h := range history {
 		cards = append(cards, cwCard{
-			Title:    h.Name,
-			Episode:  episodeLine(h.Episode),
-			Pic:      h.Pic,
-			Progress: progressFraction(h.Position, h.Duration),
+			Title:       h.Name,
+			Episode:     episodeLine(h.Episode),
+			Pic:         h.Pic,
+			Progress:    progressFraction(h.Position, h.Duration),
+			ConfigID:    h.ConfigID,
+			SiteKey:     h.SiteKey,
+			EntryKey:    h.EntryKey,
+			VideoID:     h.VideoID,
+			Line:        h.Line,
+			EpisodeName: h.Episode,
+			Position:    h.Position,
 		})
 	}
 	return cards
@@ -115,6 +135,8 @@ func hotMeta(s douban.Subject) string {
 // videos or its normalized failure, rendered under the site's name.
 type searchGroup struct {
 	Site    string
+	Entry   library.Entry
+	Latency time.Duration // the site's response time (search 测速）
 	Videos  []searchVideo
 	Failure string // human wording, "" on success
 }
@@ -123,18 +145,90 @@ type searchVideo struct {
 	Title   string
 	Remarks string
 	Pic     string
+	VideoID string
 }
 
 func searchGroupOf(r library.SiteResult) searchGroup {
-	g := searchGroup{Site: r.Entry.Label()}
+	g := searchGroup{Site: r.Entry.Label(), Entry: r.Entry, Latency: r.Duration}
 	if r.Failure != nil {
 		g.Failure = failureText(r.Failure)
 		return g
 	}
 	for _, v := range r.Page.Videos {
-		g.Videos = append(g.Videos, searchVideo{Title: v.Name, Remarks: v.Remarks, Pic: v.Pic})
+		g.Videos = append(g.Videos, searchVideo{Title: v.Name, Remarks: v.Remarks, Pic: v.Pic, VideoID: string(v.ID)})
 	}
 	return g
+}
+
+// titleSource is one site's offer of one title in the grouped
+// search results: tap opens the detail page on that source, with
+// the whole group available for in-detail source switching.
+type titleSource struct {
+	Entry   library.Entry
+	VideoID string
+	Label   string // site label
+	Remarks string
+	Latency time.Duration
+	Fastest bool
+}
+
+// titleGroup is one title with every source that returned it
+// (prototype search: 一个片名 N 个源 → N 行源，延迟测速 ms + 最快）.
+type titleGroup struct {
+	Title   string
+	Pic     string
+	Sources []titleSource
+}
+
+// titleGroupsOf regroups the per-site search stream by normalized
+// title, sources sorted fastest first with the fastest marked.
+// Failed sites keep their own failure lines (the view renders them
+// below the groups). Title order follows first appearance.
+func titleGroupsOf(groups []searchGroup) []titleGroup {
+	var order []string
+	byKey := map[string]*titleGroup{}
+	for _, g := range groups {
+		if g.Failure != "" {
+			continue
+		}
+		for _, v := range g.Videos {
+			key := store.NameKey(v.Title)
+			tg, ok := byKey[key]
+			if !ok {
+				tg = &titleGroup{Title: v.Title, Pic: v.Pic}
+				byKey[key] = tg
+				order = append(order, key)
+			}
+			if tg.Pic == "" {
+				tg.Pic = v.Pic
+			}
+			tg.Sources = append(tg.Sources, titleSource{
+				Entry: g.Entry, VideoID: v.VideoID, Label: g.Site,
+				Remarks: v.Remarks, Latency: g.Latency,
+			})
+		}
+	}
+	out := make([]titleGroup, 0, len(order))
+	for _, key := range order {
+		tg := byKey[key]
+		sort.SliceStable(tg.Sources, func(i, j int) bool {
+			return tg.Sources[i].Latency < tg.Sources[j].Latency
+		})
+		if len(tg.Sources) > 1 {
+			tg.Sources[0].Fastest = true
+		}
+		out = append(out, *tg)
+	}
+	return out
+}
+
+// latencyText renders a search latency the way the prototype does
+// ("123ms"); unknown (0) renders nothing.
+func latencyText(d time.Duration) string {
+	if d <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%dms", d.Milliseconds())
 }
 
 // failureText turns the six frozen error classes into one human
@@ -188,12 +282,18 @@ func hotErrorText(err error) string {
 
 // favCard is one 我的追剧 strip cell: portrait poster, title, the
 // service-computed progress line, and a 有新集 badge when the
-// favorite has unwatched new episodes.
+// favorite has unwatched new episodes. The identity fields reopen
+// the saved site on tap (empty for entry-less favorites).
 type favCard struct {
 	Title    string
 	Pic      string
 	Progress string
 	Badge    string // "有新集" or ""
+
+	ConfigID int64
+	SiteKey  string
+	EntryKey string
+	VideoID  string
 }
 
 func favCards(favorites []app.FavoriteView) []favCard {
@@ -203,7 +303,10 @@ func favCards(favorites []app.FavoriteView) []favCard {
 		if f.HasNew {
 			badge = "有新集"
 		}
-		cards = append(cards, favCard{Title: f.Name, Pic: f.Pic, Progress: f.Progress, Badge: badge})
+		cards = append(cards, favCard{
+			Title: f.Name, Pic: f.Pic, Progress: f.Progress, Badge: badge,
+			ConfigID: f.ConfigID, SiteKey: f.SiteKey, EntryKey: f.EntryKey, VideoID: f.VideoID,
+		})
 	}
 	return cards
 }
@@ -223,7 +326,8 @@ func chartErrorText(err error) string {
 
 // --- 直播 ---
 
-// liveChannelRow is one channel line in a group.
+// liveChannelRow is one channel line in a group. Streams carries
+// the playable addresses for the player page.
 type liveChannelRow struct {
 	Name       string
 	Logo       string
@@ -231,6 +335,7 @@ type liveChannelRow struct {
 	SourceID   int64
 	Group      string
 	Favorite   bool
+	Streams    []iptv.Stream
 }
 
 type liveGroupVM struct {
@@ -250,6 +355,7 @@ func liveGroupsOf(result app.LiveResult) []liveGroupVM {
 				SourceID:   ch.SourceID,
 				Group:      g.Name,
 				Favorite:   ch.Favorite,
+				Streams:    ch.Channel.Streams,
 			})
 		}
 		groups = append(groups, vm)
@@ -373,4 +479,280 @@ func danmakuDensityIndex(value string) int {
 		}
 	}
 	return 0
+}
+
+// --- 详情页 ---
+
+// detailMetaLine is the detail page's meta line ("2023 · 电视剧 ·
+// 30 集"), skipping whatever the source did not provide.
+func detailMetaLine(d catalog.Detail) string {
+	parts := []string{}
+	if y := strings.TrimSpace(d.Year); y != "" {
+		parts = append(parts, y)
+	}
+	if t := strings.TrimSpace(d.Type); t != "" {
+		parts = append(parts, t)
+	}
+	if n := episodeTotal(d); n > 0 {
+		parts = append(parts, fmt.Sprintf("%d 集", n))
+	}
+	return strings.Join(parts, " · ")
+}
+
+// episodeTotal counts episodes on the longest line (sources list
+// the same title, so the max is the fullest count).
+func episodeTotal(d catalog.Detail) int {
+	n := 0
+	for _, src := range d.Sources {
+		if len(src.Episodes) > n {
+			n = len(src.Episodes)
+		}
+	}
+	return n
+}
+
+// lineIndexByName finds a line （线路） by name; -1 when absent.
+func lineIndexByName(d catalog.Detail, name string) int {
+	for i, src := range d.Sources {
+		if src.Name == name {
+			return i
+		}
+	}
+	return -1
+}
+
+// episodeIndexByName finds an episode by exact name, then by equal
+// episode number ("第3集" vs "03" vs "EP3" — the desktop's
+// same-name/same-number rule for source switching); -1 when absent.
+func episodeIndexByName(eps []catalog.Episode, name string) int {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return -1
+	}
+	for i, ep := range eps {
+		if strings.TrimSpace(ep.Name) == name {
+			return i
+		}
+	}
+	want := episodeNumberOf(name)
+	if want <= 0 {
+		return -1
+	}
+	for i, ep := range eps {
+		if episodeNumberOf(ep.Name) == want {
+			return i
+		}
+	}
+	return -1
+}
+
+// episodeNumberOf extracts the first number in an episode name
+// ("第03集" → 3, "EP12" → 12); 0 when there is none.
+func episodeNumberOf(name string) int {
+	n := 0
+	seen := false
+	for _, r := range name {
+		if r >= '0' && r <= '9' {
+			n = n*10 + int(r-'0')
+			seen = true
+			continue
+		}
+		if seen {
+			break
+		}
+	}
+	return n
+}
+
+// resumeSelection picks the line/episode a detail page opens on:
+// the saved history line+episode when they still exist, else the
+// first line's first episode.
+func resumeSelection(d catalog.Detail, h store.History, hasHistory bool) (lineIdx, epIdx int) {
+	if len(d.Sources) == 0 {
+		return 0, 0
+	}
+	if hasHistory {
+		if li := lineIndexByName(d, h.Line); li >= 0 {
+			if ei := episodeIndexByName(d.Sources[li].Episodes, h.Episode); ei >= 0 {
+				return li, ei
+			}
+			return li, 0
+		}
+		for li, src := range d.Sources {
+			if ei := episodeIndexByName(src.Episodes, h.Episode); ei >= 0 {
+				return li, ei
+			}
+		}
+	}
+	return 0, 0
+}
+
+// playButtonLabel is the detail page's main button: 继续播放 when
+// the selected episode is the resume point, else 播放 + episode.
+func playButtonLabel(episodeName string, isResume bool) string {
+	if isResume {
+		return "继续播放"
+	}
+	name := strings.TrimSpace(episodeName)
+	if name == "" {
+		return "播放"
+	}
+	if isAllDigits(name) {
+		return "播放第" + strings.TrimLeft(name, "0") + "集"
+	}
+	return "播放" + name
+}
+
+// detailErrorText is the detail page's load failure line.
+func detailErrorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	var failure *library.Failure
+	if errors.As(err, &failure) {
+		return failureText(failure)
+	}
+	return "详情没拉到，检查网络后重试"
+}
+
+// --- 播放页 ---
+
+// formatClock renders a playback position ("12:34", "1:02:03").
+func formatClock(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	total := int(d.Seconds())
+	h, m, s := total/3600, (total%3600)/60, total%60
+	if h > 0 {
+		return fmt.Sprintf("%d:%02d:%02d", h, m, s)
+	}
+	return fmt.Sprintf("%d:%02d", m, s)
+}
+
+// rateOptions are the fullscreen speed choices (prototype 倍速）.
+var rateOptions = []float64{0.5, 0.75, 1, 1.25, 1.5, 2}
+
+func rateLabel(rate float64) string {
+	if rate == 1 {
+		return "1.0×"
+	}
+	return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.2f", rate), "0"), ".") + "×"
+}
+
+// playerErrorText is the player page's open/play failure line.
+// Classified source failures reuse the six-class wording; anything
+// else (proxy, player engine) gets the plain network line — the
+// raw error stays in the log.
+func playerErrorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	var failure *library.Failure
+	if errors.As(err, &failure) {
+		return failureText(failure)
+	}
+	return "播放失败，检查网络后重试"
+}
+
+// danmakuPrefs is the player page's display-settings snapshot,
+// read from the danmaku.* settings keys (desktop defaults:
+// size 22, opacity 0.85, speed 0.5, area 0.5, merge repeat on).
+type danmakuPrefs struct {
+	Enabled         bool
+	Size            float64
+	Opacity         float64
+	Speed           float64
+	Area            float64
+	Density         string // "", "low", "high"
+	HideTop         bool
+	HideBottom      bool
+	HideColor       bool
+	MergeRepeat     bool
+	ProtectSubtitle bool
+	Blocked         string
+}
+
+func defaultDanmakuPrefs() danmakuPrefs {
+	return danmakuPrefs{Size: danmakuDefaultSize, Opacity: danmakuDefaultOpacity, Speed: 0.5, Area: 0.5, MergeRepeat: true}
+}
+
+// normalized clamps the prefs to the desktop's accepted ranges
+// (cmd/xiaomu danmakuPreferences.normalized).
+func (p danmakuPrefs) normalized() danmakuPrefs {
+	if p.Size < 14 || p.Size > 36 {
+		p.Size = danmakuDefaultSize
+	}
+	if p.Opacity < 0.1 || p.Opacity > 1 {
+		p.Opacity = danmakuDefaultOpacity
+	}
+	if p.Speed < 0.25 || p.Speed > 1.5 {
+		p.Speed = 0.5
+	}
+	if p.Area < 0.25 || p.Area > 1 {
+		p.Area = 0.5
+	}
+	switch p.Density {
+	case "", "low", "high":
+	default:
+		p.Density = ""
+	}
+	p.Blocked = strings.TrimSpace(p.Blocked)
+	return p
+}
+
+// filterDanmaku applies the display filters (blocked words, hidden
+// modes/colors, repeat merging) through the ported danmaku.Filter.
+func filterDanmaku(comments []danmaku.Comment, p danmakuPrefs) []danmaku.Comment {
+	return danmaku.Filter(comments, danmaku.FilterOptions{
+		HideTop:     p.HideTop,
+		HideBottom:  p.HideBottom,
+		HideColor:   p.HideColor,
+		MergeRepeat: p.MergeRepeat,
+		Blocked:     danmaku.ParseBlockedTerms(p.Blocked),
+	})
+}
+
+// danmakuDensityParams mirrors the desktop's lane mapping
+// (cmd/xiaomu danmakuDensityParams).
+func danmakuDensityParams(density string) (maxRows int, minGap float32) {
+	switch density {
+	case "low":
+		return 4, 48
+	case "high":
+		return 18, 8
+	default:
+		return 12, 12
+	}
+}
+
+// danmakuStatusText is the below-player status line for the
+// automatic match outcome （桌面状态：已加载/待选/无弹幕）.
+func danmakuStatusText(status app.DanmakuStatus, count int, err error) string {
+	if err != nil {
+		return "匹配失败，点这里手动搜"
+	}
+	switch status {
+	case app.DanmakuMatched:
+		return fmt.Sprintf("已加载 %d 条", count)
+	case app.DanmakuCandidates:
+		return "没自动对上，点这里手动选"
+	case app.DanmakuEmpty:
+		return "没找到弹幕，点这里手动搜"
+	default:
+		return "正在自动匹配…"
+	}
+}
+
+// clampDanmakuOffset bounds the session offset to the prototype's
+// ±10s slider range.
+func clampDanmakuOffset(d time.Duration) time.Duration {
+	return min(max(d, -10*time.Second), 10*time.Second)
+}
+
+func formatDanmakuOffset(d time.Duration) string {
+	if d == 0 {
+		return "0s"
+	}
+	return fmt.Sprintf("%+.1fs", d.Seconds())
 }

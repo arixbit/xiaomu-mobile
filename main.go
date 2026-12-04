@@ -74,7 +74,7 @@ func main() {
 	defer a.Close()
 	mygo.App.OnQuit(func() { a.Close() })
 
-	sh := newShell(a.Service)
+	sh := newShell(a.Service, a.Playback)
 	mygo.App.WhenReady(func() {
 		sh.win = mygo.NewWindow(mygo.WindowOptions{
 			Title:   "小幕",

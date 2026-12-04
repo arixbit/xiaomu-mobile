@@ -125,7 +125,7 @@ func (s *shell) liveChannelRow(c *ui.Context, ch liveChannelRow) {
 		}
 	})
 	if row.Clicked() {
-		s.live.notice = "播放还没接上，下一步接播放器"
+		s.openLivePlayer(ch)
 	}
 }
 

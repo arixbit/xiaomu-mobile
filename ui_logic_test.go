@@ -3,8 +3,11 @@ package main
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/arixbit/xiaomu-mobile/internal/app"
+	"github.com/arixbit/xiaomu-mobile/internal/catalog"
+	"github.com/arixbit/xiaomu-mobile/internal/danmaku"
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
 	"github.com/arixbit/xiaomu-mobile/internal/iptv"
 	"github.com/arixbit/xiaomu-mobile/internal/library"
@@ -206,5 +209,163 @@ func TestQualityAndDensityIndex(t *testing.T) {
 	}
 	if danmakuDensityIndex("") != 0 || danmakuDensityIndex("low") != 1 || danmakuDensityIndex("high") != 2 || danmakuDensityIndex("x") != 0 {
 		t.Error("density index mapping wrong")
+	}
+}
+
+// --- 详情/播放 ---
+
+func detailFixture() catalog.Detail {
+	return catalog.Detail{
+		Name: "示例剧", Year: "2024", Type: "电视剧",
+		Sources: []catalog.Source{
+			{Name: "线路一", Episodes: []catalog.Episode{{Name: "第1集", ID: "a1"}, {Name: "第2集", ID: "a2"}, {Name: "第3集", ID: "a3"}}},
+			{Name: "线路二", Episodes: []catalog.Episode{{Name: "01", ID: "b1"}, {Name: "02", ID: "b2"}}},
+		},
+	}
+}
+
+func TestDetailMetaAndTotals(t *testing.T) {
+	d := detailFixture()
+	if got := detailMetaLine(d); got != "2024 · 电视剧 · 3 集" {
+		t.Errorf("meta = %q", got)
+	}
+	if got := detailMetaLine(catalog.Detail{}); got != "" {
+		t.Errorf("empty meta = %q", got)
+	}
+	if episodeTotal(d) != 3 {
+		t.Error("episodeTotal wrong")
+	}
+}
+
+func TestEpisodeIndexByName(t *testing.T) {
+	eps := detailFixture().Sources[0].Episodes
+	if episodeIndexByName(eps, "第2集") != 1 {
+		t.Error("exact match failed")
+	}
+	if episodeIndexByName(eps, "02") != 1 {
+		t.Error("number match failed")
+	}
+	if episodeIndexByName(eps, "EP3") != 2 {
+		t.Error("EP match failed")
+	}
+	if episodeIndexByName(eps, "第9集") != -1 || episodeIndexByName(eps, "") != -1 {
+		t.Error("miss should be -1")
+	}
+	if episodeNumberOf("第03集") != 3 || episodeNumberOf("EP12") != 12 || episodeNumberOf("正片") != 0 {
+		t.Error("episodeNumberOf wrong")
+	}
+}
+
+func TestResumeSelection(t *testing.T) {
+	d := detailFixture()
+	li, ei := resumeSelection(d, store.History{Line: "线路二", Episode: "02"}, true)
+	if li != 1 || ei != 1 {
+		t.Errorf("resume = %d,%d want 1,1", li, ei)
+	}
+	li, ei = resumeSelection(d, store.History{Line: "没了", Episode: "第3集"}, true)
+	if li != 0 || ei != 2 {
+		t.Errorf("fallback line = %d,%d want 0,2", li, ei)
+	}
+	li, ei = resumeSelection(d, store.History{}, false)
+	if li != 0 || ei != 0 {
+		t.Errorf("fresh = %d,%d want 0,0", li, ei)
+	}
+}
+
+func TestPlayButtonLabel(t *testing.T) {
+	if playButtonLabel("第3集", true) != "继续播放" {
+		t.Error("resume label wrong")
+	}
+	if playButtonLabel("03", false) != "播放第3集" {
+		t.Error("numeric label wrong")
+	}
+	if playButtonLabel("第3集", false) != "播放第3集" || playButtonLabel("", false) != "播放" {
+		t.Error("plain label wrong")
+	}
+}
+
+func TestTitleGroupsOf(t *testing.T) {
+	groups := []searchGroup{
+		{Site: "慢站", Latency: 900 * time.Millisecond, Videos: []searchVideo{{Title: "示例剧", VideoID: "s1"}, {Title: "另一部", VideoID: "s2"}}},
+		{Site: "快站", Latency: 120 * time.Millisecond, Videos: []searchVideo{{Title: "示例剧", VideoID: "f1"}}},
+		{Site: "坏站", Failure: "连不上这个源，检查网络或换个源"},
+	}
+	titles := titleGroupsOf(groups)
+	if len(titles) != 2 {
+		t.Fatalf("titles = %d, want 2", len(titles))
+	}
+	if titles[0].Title != "示例剧" || len(titles[0].Sources) != 2 {
+		t.Fatalf("first group = %+v", titles[0])
+	}
+	if titles[0].Sources[0].Label != "快站" || !titles[0].Sources[0].Fastest || titles[0].Sources[1].Fastest {
+		t.Errorf("fastest marking wrong: %+v", titles[0].Sources)
+	}
+	if latencyText(120*time.Millisecond) != "120ms" || latencyText(0) != "" {
+		t.Error("latencyText wrong")
+	}
+}
+
+func TestFormatClockAndRate(t *testing.T) {
+	if formatClock(0) != "0:00" || formatClock(754*time.Second) != "12:34" || formatClock(3723*time.Second) != "1:02:03" {
+		t.Error("formatClock wrong")
+	}
+	if rateLabel(1) != "1.0×" || rateLabel(1.5) != "1.5×" || rateLabel(0.75) != "0.75×" {
+		t.Error("rateLabel wrong")
+	}
+}
+
+func TestDanmakuPrefsAndFilter(t *testing.T) {
+	p := danmakuPrefs{Size: 99, Opacity: 2, Speed: 9, Area: 0, Density: "x"}.normalized()
+	if p.Size != danmakuDefaultSize || p.Opacity != danmakuDefaultOpacity || p.Speed != 0.5 || p.Area != 0.5 || p.Density != "" {
+		t.Errorf("normalized = %+v", p)
+	}
+	comments := []danmaku.Comment{
+		{Time: time.Second, Mode: 1, Color: 0xffffff, Text: "前方高能"},
+		{Time: 2 * time.Second, Mode: 1, Color: 0xffffff, Text: "剧透警告"},
+		{Time: 3 * time.Second, Mode: 5, Color: 0xffffff, Text: "顶部弹幕"},
+	}
+	got := filterDanmaku(comments, danmakuPrefs{Blocked: "剧透", HideTop: true})
+	if len(got) != 1 || got[0].Text != "前方高能" {
+		t.Errorf("filtered = %+v", got)
+	}
+	if rows, gap := danmakuDensityParams("low"); rows != 4 || gap != 48 {
+		t.Error("low density params wrong")
+	}
+	if rows, gap := danmakuDensityParams("high"); rows != 18 || gap != 8 {
+		t.Error("high density params wrong")
+	}
+	if rows, gap := danmakuDensityParams(""); rows != 12 || gap != 12 {
+		t.Error("default density params wrong")
+	}
+	if clampDanmakuOffset(time.Minute) != 10*time.Second || clampDanmakuOffset(-time.Minute) != -10*time.Second {
+		t.Error("offset clamp wrong")
+	}
+	if formatDanmakuOffset(0) != "0s" || formatDanmakuOffset(1500*time.Millisecond) != "+1.5s" {
+		t.Error("offset format wrong")
+	}
+}
+
+func TestDanmakuStatusText(t *testing.T) {
+	if danmakuStatusText(app.DanmakuMatched, 42, nil) != "已加载 42 条" {
+		t.Error("matched text wrong")
+	}
+	if danmakuStatusText(app.DanmakuCandidates, 0, nil) == "" || danmakuStatusText(app.DanmakuEmpty, 0, nil) == "" {
+		t.Error("candidate/empty text missing")
+	}
+	if danmakuStatusText(app.DanmakuMatched, 0, errors.New("x")) != "匹配失败，点这里手动搜" {
+		t.Error("error text wrong")
+	}
+}
+
+func TestPlayerErrorText(t *testing.T) {
+	f := &library.Failure{Class: library.ClassNetwork, Err: errors.New("boom")}
+	if playerErrorText(f) != failureText(f) {
+		t.Error("classified error should reuse failure wording")
+	}
+	if playerErrorText(errors.New("raw")) != "播放失败，检查网络后重试" {
+		t.Error("raw error wording wrong")
+	}
+	if playerErrorText(nil) != "" || detailErrorText(nil) != "" {
+		t.Error("nil should be empty")
 	}
 }
