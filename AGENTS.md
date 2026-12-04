@@ -16,9 +16,10 @@
 - **播放**：MVP 用 MyGo 官方 videoplayer 插件（iOS AVPlayer、安卓
   MediaPlayer）保底；mygo-player 移动端移植 spike 并行推进，成了切换。
   网络流量走 127.0.0.1 本地代理（桌面 proxy 包移植）。
-- **脚本引擎**：桌面用的 `modernc.org/quickjs` 官方不支持 ios/android
-  目标（编译能过不等于运行时可用，阶段 0 要实测）；drpy2 放二期，
-  goja 已验证可跑通 fixture 链路（见 docs/phase0.md），选型以实测为准。
+- **脚本引擎**：goja（`github.com/dop251/goja`，纯 Go）。桌面用的
+  `modernc.org/quickjs` 官方不支持 ios/android 目标，移动端已换 goja
+  宿主（阶段 0 真实规则验证见 docs/phase0.md 第 7 项；`internal/drpy`
+  的公开接口与桌面一致，引擎实现可替换）。
 - **jar 蜘蛛**：安卓独有，Kotlin DexClassLoader 桥（native module 或
   JSON 插件桥），iOS 明确不支持、给明确提示。
 
