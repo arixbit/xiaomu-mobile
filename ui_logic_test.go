@@ -4,7 +4,9 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/arixbit/xiaomu-mobile/internal/app"
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
+	"github.com/arixbit/xiaomu-mobile/internal/iptv"
 	"github.com/arixbit/xiaomu-mobile/internal/library"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
@@ -94,5 +96,115 @@ func TestSearchEmptyText(t *testing.T) {
 	}
 	if got := searchEmptyText(errors.New("x")); got == "" {
 		t.Error("generic err must give a line")
+	}
+}
+
+func TestFavCards(t *testing.T) {
+	cards := favCards([]app.FavoriteView{
+		{Favorite: store.Favorite{Name: "甲剧", Pic: "https://example.com/a.jpg"}, HasNew: true, Progress: "看到第3集／更新到第5集"},
+		{Favorite: store.Favorite{Name: "乙剧"}, HasNew: false, Progress: "未开始"},
+	})
+	if len(cards) != 2 || cards[0].Badge != "有新集" || cards[1].Badge != "" {
+		t.Fatalf("cards = %+v", cards)
+	}
+	if cards[0].Title != "甲剧" || cards[0].Progress != "看到第3集／更新到第5集" {
+		t.Errorf("card0 = %+v", cards[0])
+	}
+	if got := favCards(nil); len(got) != 0 {
+		t.Errorf("nil favorites = %+v", got)
+	}
+}
+
+func TestChartKindsOrder(t *testing.T) {
+	if len(chartKinds) != 3 || len(chartLabels) != 3 {
+		t.Fatalf("kinds=%v labels=%v", chartKinds, chartLabels)
+	}
+	if chartKinds[0] != douban.Movie || chartKinds[1] != douban.TV || chartKinds[2] != douban.Show {
+		t.Errorf("kinds = %v", chartKinds)
+	}
+	if chartLabels[0] != "电影" || chartLabels[1] != "电视" || chartLabels[2] != "综艺" {
+		t.Errorf("labels = %v", chartLabels)
+	}
+}
+
+func TestLiveGroupsOf(t *testing.T) {
+	groups := liveGroupsOf(app.LiveResult{Groups: []app.LiveGroup{
+		{Name: "央视", Channels: []app.LiveChannel{
+			{SourceID: 1, SourceName: "示例源", Channel: iptv.Channel{Name: "CCTV-1", Logo: "https://example.com/l.png"}, Favorite: true},
+			{SourceID: 1, SourceName: "示例源", Channel: iptv.Channel{Name: "CCTV-5"}},
+		}},
+		{Name: "卫视", Channels: []app.LiveChannel{
+			{SourceID: 2, SourceName: "另一源", Channel: iptv.Channel{Name: "湖南卫视"}},
+		}},
+	}})
+	if len(groups) != 2 || liveChannelCount(groups) != 3 {
+		t.Fatalf("groups = %+v", groups)
+	}
+	row := groups[0].Channels[0]
+	if row.Name != "CCTV-1" || !row.Favorite || row.SourceID != 1 || row.Group != "央视" || row.SourceName != "示例源" {
+		t.Errorf("row = %+v", row)
+	}
+	if got := liveGroupsOf(app.LiveResult{}); len(got) != 0 || liveChannelCount(got) != 0 {
+		t.Errorf("empty result = %+v", got)
+	}
+}
+
+func TestLiveFailureText(t *testing.T) {
+	if got := liveFailureText("示例源"); got != "「示例源」没拉到，检查网络后重试" {
+		t.Errorf("got %q", got)
+	}
+	if got := liveFailureText(""); got != "「直播源」没拉到，检查网络后重试" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestConfigRowsOf(t *testing.T) {
+	rows := configRowsOf([]store.Config{
+		{ID: 1, Name: "主配置", IsCurrent: true},
+		{ID: 2, Name: "  ", LastError: "拉取失败"},
+	})
+	if rows[0].Name != "主配置" || !rows[0].IsCurrent || rows[0].LastError != "" {
+		t.Errorf("row0 = %+v", rows[0])
+	}
+	if rows[1].Name != "未命名配置" || rows[1].LastError != "拉取失败" {
+		t.Errorf("row1 = %+v", rows[1])
+	}
+}
+
+func TestImportErrorText(t *testing.T) {
+	if got := importErrorText(nil); got != "" {
+		t.Errorf("nil = %q", got)
+	}
+	const known = "这个地址里没有影视站点，也没有直播频道"
+	if got := importErrorText(errors.New(known)); got != known {
+		t.Errorf("known wording must pass through, got %q", got)
+	}
+	if got := importErrorText(errors.New("dial timeout")); got != "导入没成功：dial timeout" {
+		t.Errorf("generic = %q", got)
+	}
+}
+
+func TestPanRowsOf(t *testing.T) {
+	rows := panRowsOf([]app.PanProviderState{
+		{Label: "夸克网盘", LoggedIn: true},
+		{Label: "百度网盘", LoggedIn: false},
+	})
+	if rows[0].StatusText != "已登录" || rows[0].ActionText != "退出" || !rows[0].LoggedIn {
+		t.Errorf("row0 = %+v", rows[0])
+	}
+	if rows[1].StatusText != "未登录" || rows[1].ActionText != "登录" || rows[1].LoggedIn {
+		t.Errorf("row1 = %+v", rows[1])
+	}
+}
+
+func TestQualityAndDensityIndex(t *testing.T) {
+	if qualityIndex("") != 0 || qualityIndex("auto") != 0 || qualityIndex("1080P") != 3 || qualityIndex("original") != 4 || qualityIndex("720p") != 0 {
+		t.Error("quality index mapping wrong")
+	}
+	if len(qualityLabels) != len(qualityValues) {
+		t.Error("quality labels/values length mismatch")
+	}
+	if danmakuDensityIndex("") != 0 || danmakuDensityIndex("low") != 1 || danmakuDensityIndex("high") != 2 || danmakuDensityIndex("x") != 0 {
+		t.Error("density index mapping wrong")
 	}
 }

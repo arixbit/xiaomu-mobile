@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/arixbit/xiaomu-mobile/internal/app"
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
 	"github.com/arixbit/xiaomu-mobile/internal/library"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
@@ -181,4 +182,195 @@ func hotErrorText(err error) string {
 		return ""
 	}
 	return "热门列表没拉到，检查网络后重试"
+}
+
+// --- 片库 ---
+
+// favCard is one 我的追剧 strip cell: portrait poster, title, the
+// service-computed progress line, and a 有新集 badge when the
+// favorite has unwatched new episodes.
+type favCard struct {
+	Title    string
+	Pic      string
+	Progress string
+	Badge    string // "有新集" or ""
+}
+
+func favCards(favorites []app.FavoriteView) []favCard {
+	cards := make([]favCard, 0, len(favorites))
+	for _, f := range favorites {
+		badge := ""
+		if f.HasNew {
+			badge = "有新集"
+		}
+		cards = append(cards, favCard{Title: f.Name, Pic: f.Pic, Progress: f.Progress, Badge: badge})
+	}
+	return cards
+}
+
+// chartKinds are the 豆瓣榜单 tabs in prototype order （电影/电视/综艺）.
+var chartKinds = []douban.Kind{douban.Movie, douban.TV, douban.Show}
+
+var chartLabels = []string{"电影", "电视", "综艺"}
+
+// chartErrorText is the 豆瓣榜单 failure line (no cached feed).
+func chartErrorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return "榜单没拉到，检查网络后重试"
+}
+
+// --- 直播 ---
+
+// liveChannelRow is one channel line in a group.
+type liveChannelRow struct {
+	Name       string
+	Logo       string
+	SourceName string
+	SourceID   int64
+	Group      string
+	Favorite   bool
+}
+
+type liveGroupVM struct {
+	Name     string
+	Channels []liveChannelRow
+}
+
+func liveGroupsOf(result app.LiveResult) []liveGroupVM {
+	groups := make([]liveGroupVM, 0, len(result.Groups))
+	for _, g := range result.Groups {
+		vm := liveGroupVM{Name: g.Name}
+		for _, ch := range g.Channels {
+			vm.Channels = append(vm.Channels, liveChannelRow{
+				Name:       ch.Channel.Name,
+				Logo:       ch.Channel.Logo,
+				SourceName: ch.SourceName,
+				SourceID:   ch.SourceID,
+				Group:      g.Name,
+				Favorite:   ch.Favorite,
+			})
+		}
+		groups = append(groups, vm)
+	}
+	return groups
+}
+
+// liveFailureText is the per-source failure line on the live page.
+func liveFailureText(name string) string {
+	if strings.TrimSpace(name) == "" {
+		name = "直播源"
+	}
+	return fmt.Sprintf("「%s」没拉到，检查网络后重试", name)
+}
+
+// liveChannelCount totals the channels across groups (empty-state
+// decisions in the view).
+func liveChannelCount(groups []liveGroupVM) int {
+	n := 0
+	for _, g := range groups {
+		n += len(g.Channels)
+	}
+	return n
+}
+
+// --- 设置 ---
+
+// configRow is one 源管理 line: name, current mark, last failure.
+type configRow struct {
+	ID        int64
+	Name      string
+	IsCurrent bool
+	LastError string
+}
+
+func configRowsOf(configs []store.Config) []configRow {
+	rows := make([]configRow, 0, len(configs))
+	for _, cfg := range configs {
+		name := strings.TrimSpace(cfg.Name)
+		if name == "" {
+			name = "未命名配置"
+		}
+		rows = append(rows, configRow{ID: cfg.ID, Name: name, IsCurrent: cfg.IsCurrent, LastError: cfg.LastError})
+	}
+	return rows
+}
+
+// importErrorText is the config-import failure line. The importer's
+// own user-facing wording （这个地址里没有影视站点…） passes through
+// verbatim; anything else gets a plain prefix.
+func importErrorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "没有影视站点") || strings.Contains(msg, "没有直播频道") {
+		return msg
+	}
+	return fmt.Sprintf("导入没成功：%v", err)
+}
+
+// panRow is one 网盘账号 line.
+type panRow struct {
+	Label      string
+	StatusText string // 已登录 / 未登录
+	ActionText string // 退出 / 登录
+	LoggedIn   bool
+}
+
+func panRowsOf(states []app.PanProviderState) []panRow {
+	rows := make([]panRow, 0, len(states))
+	for _, st := range states {
+		status, action := "未登录", "登录"
+		if st.LoggedIn {
+			status, action = "已登录", "退出"
+		}
+		rows = append(rows, panRow{Label: st.Label, StatusText: status, ActionText: action, LoggedIn: st.LoggedIn})
+	}
+	return rows
+}
+
+// Quality preference values follow pan.Credentials.PreferredQuality
+// (auto, 4k, 2k, 1080p, original); "" is auto, matching
+// playback.New's empty-means-auto contract.
+var (
+	qualityLabels = []string{"自动", "4K", "2K", "1080p", "原画"}
+	qualityValues = []string{"", "4k", "2k", "1080p", "original"}
+)
+
+func qualityIndex(value string) int {
+	v := strings.ToLower(strings.TrimSpace(value))
+	if v == "auto" {
+		v = ""
+	}
+	for i, qv := range qualityValues {
+		if qv == v {
+			return i
+		}
+	}
+	return 0
+}
+
+// Danmaku display defaults mirror the desktop's
+// defaultDanmakuPreferences (cmd/xiaomu/danmaku.go).
+const (
+	danmakuDefaultSize    = 22.0
+	danmakuDefaultOpacity = 0.85
+)
+
+// danmakuDensityLabels/Values: the desktop stores density as
+// ""/low/high; labels are the plain-language rendering.
+var (
+	danmakuDensityLabels = []string{"适中", "稀疏", "密集"}
+	danmakuDensityValues = []string{"", "low", "high"}
+)
+
+func danmakuDensityIndex(value string) int {
+	for i, v := range danmakuDensityValues {
+		if v == value {
+			return i
+		}
+	}
+	return 0
 }

@@ -43,6 +43,13 @@ type homeState struct {
 // retry (hot only).
 func (s *shell) loadHome() {
 	s.home.started = true
+	s.loadContinueWatching()
+	s.loadHot()
+}
+
+// loadContinueWatching (re)loads the resume strip. Also called after
+// config changes in settings so the strip never shows stale rows.
+func (s *shell) loadContinueWatching() {
 	go func() {
 		items, err := s.svc.ContinueWatching(0)
 		s.update(func() {
@@ -52,7 +59,6 @@ func (s *shell) loadHome() {
 			}
 		})
 	}()
-	s.loadHot()
 }
 
 func (s *shell) loadHot() {
@@ -236,6 +242,15 @@ func progressBar(c *ui.Context, frac float64) {
 // background (prototype poster rules: no border/shadow/card backing,
 // no genre label).
 func (s *shell) hotCardView(c *ui.Context, card hotCard) {
+	if posterCell(c, card).Clicked() {
+		s.home.notice = "详情页还没做，下一步接详情"
+	}
+}
+
+// posterCell is the shared borderless poster cell （主页实时热门 /
+// 片库豆瓣榜单）: rounded poster only, title + meta below on the
+// background. The caller handles the tap.
+func posterCell(c *ui.Context, card hotCard) ui.Element {
 	col := ui.Column(c).Gap(4)
 	col.Children(func() {
 		poster := ui.Box(c).FillWidth().AspectRatio(3.0 / 4.2).Radius(9).Clip().Background(colPlaceholder)
@@ -249,9 +264,7 @@ func (s *shell) hotCardView(c *ui.Context, card hotCard) {
 			ui.Text(c, card.Meta).FontSize(11).TextColor(colMuted).SingleLine().MaxLines(1)
 		}
 	})
-	if col.Clicked() {
-		s.home.notice = "详情页还没做，下一步接详情"
-	}
+	return col
 }
 
 func (s *shell) searchResults(c *ui.Context) {
