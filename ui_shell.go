@@ -44,6 +44,7 @@ type shell struct {
 func newShell(svc *app.Service, pb *playback.Service) *shell {
 	sh := &shell{svc: svc, playback: pb}
 	posterRedraw = func() { sh.update(func() {}) }
+	pb.SetSniffer(sh.sniffPage)
 	return sh
 }
 
