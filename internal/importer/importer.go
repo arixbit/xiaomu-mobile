@@ -103,6 +103,11 @@ func importDoc(ctx context.Context, st *store.Store, rawURL, name string, fetch 
 	if len(doc.Sites) > 0 {
 		sites := make([]store.Site, 0, len(doc.Sites))
 		for i, site := range doc.Sites {
+			jar := site.Jar
+			if jar == "" {
+				// TVBox: a site without its own jar uses the config spider.
+				jar = doc.Spider
+			}
 			sites = append(sites, store.Site{
 				SiteKey:    site.Key,
 				Name:       site.Name,
@@ -110,7 +115,7 @@ func importDoc(ctx context.Context, st *store.Store, rawURL, name string, fetch 
 				Kind:       string(site.Kind),
 				API:        site.API,
 				Ext:        site.Ext,
-				Jar:        site.Jar,
+				Jar:        jar,
 				Searchable: site.SearchEnabled(),
 				Enabled:    true,
 				SortOrder:  i,

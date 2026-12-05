@@ -14,6 +14,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/config"
 	"github.com/arixbit/xiaomu-mobile/internal/drpy"
 	"github.com/arixbit/xiaomu-mobile/internal/fongmi"
+	"github.com/arixbit/xiaomu-mobile/internal/jarspider"
 	"github.com/arixbit/xiaomu-mobile/internal/pan"
 	"github.com/arixbit/xiaomu-mobile/internal/xbpq"
 )
@@ -70,6 +71,8 @@ func Open(ctx context.Context, site config.Site, assets string) (Session, []cata
 	switch site.Kind {
 	case config.KindXBPQ:
 		return xbpq.Open(ctx, site)
+	case config.KindCSP:
+		return jarspider.Open(ctx, site, assets)
 	case config.KindAList:
 		return alist.Open(ctx, site)
 	case config.KindPanShare:
