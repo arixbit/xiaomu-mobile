@@ -96,7 +96,7 @@ func (s *shell) libraryView(c *ui.Context) {
 func (s *shell) favoritesSection(c *ui.Context) {
 	switch {
 	case s.library.favsLoading && !s.library.favsLoaded:
-		ui.Text(c, "加载中…").FontSize(14).TextColor(colMuted).Padding(12, 16)
+		skelCWStrip(c)
 	case s.library.favsErr != "":
 		ui.Column(c).Padding(12, 16).Gap(10).Children(func() {
 			ui.Text(c, s.library.favsErr).FontSize(14).TextColor(colMuted)
@@ -179,7 +179,7 @@ func (s *shell) chartSection(c *ui.Context) {
 	tab := s.library.chartTab
 	switch {
 	case s.library.chartLoading[tab] && len(s.library.charts[tab]) == 0:
-		ui.Text(c, "加载中…").FontSize(14).TextColor(colMuted).Padding(12, 16)
+		skelPosterGrid(c)
 	case s.library.chartErr[tab] != "":
 		ui.Column(c).Padding(12, 16).Gap(10).Children(func() {
 			ui.Text(c, s.library.chartErr[tab]).FontSize(14).TextColor(colMuted)

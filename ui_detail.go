@@ -171,7 +171,7 @@ func (s *shell) detailView(c *ui.Context) {
 		s.detailHeader(c, d)
 		switch {
 		case d.loading && d.detail.Name == "":
-			ui.Text(c, "加载中…").FontSize(14).TextColor(colMuted).Padding(20, 16)
+			skelDetailBody(c)
 		case d.err != "":
 			ui.Column(c).Padding(20, 16).Gap(10).Children(func() {
 				ui.Text(c, d.err).FontSize(14).TextColor(colMuted)

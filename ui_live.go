@@ -128,7 +128,7 @@ func (s *shell) liveBody(c *ui.Context) {
 	}
 	switch {
 	case s.live.loading && liveChannelCount(s.live.groups) == 0:
-		ui.Text(c, "加载中…").FontSize(14).TextColor(colMuted).Padding(16, 16)
+		skelLiveRows(c)
 	case s.live.err != "":
 		ui.Column(c).Padding(16, 16).Gap(10).Children(func() {
 			ui.Text(c, s.live.err).FontSize(14).TextColor(colMuted)
