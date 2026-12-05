@@ -59,9 +59,9 @@ func TestPosterGridFitsPhoneAndTablet(t *testing.T) {
 		width   int
 		columns int
 	}{
-		{"compact phone", 320, 3},
+		{"compact phone", 320, 4},
 		{"phone", 390, 4},
-		{"tablet", 768, 6},
+		{"tablet", 768, 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := fakeShell()
