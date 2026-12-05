@@ -128,7 +128,7 @@ func KindFailure(platform string, kind config.Kind) *Failure {
 	switch kind {
 	case config.KindCSP:
 		if platform == "android" {
-			return &Failure{Class: ClassUnsupported, Err: fmt.Errorf("jar 源将在安卓二期支持")}
+			return nil
 		}
 		if platform == "ios" {
 			return &Failure{Class: ClassPlatform, Err: fmt.Errorf("iOS 不支持 jar 源")}

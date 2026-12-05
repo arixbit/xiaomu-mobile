@@ -62,7 +62,7 @@ func TestKindFailure(t *testing.T) {
 		want     Class
 	}{
 		{"ios", config.KindCSP, ClassPlatform},
-		{"android", config.KindCSP, ClassUnsupported},
+		{"android", config.KindCSP, ClassNone},
 		{"ios", config.KindPython, ClassUnsupported},
 		{"android", config.KindUnknown, ClassUnsupported},
 		{"ios", config.KindJSON, ClassNone},
@@ -92,12 +92,15 @@ func TestFactoryGate(t *testing.T) {
 			t.Fatalf("OpenSite ios jar: err = %v, want platform failure", err)
 		}
 	}
+	// Android passes the gate and reaches the jar bridge, which fails
+	// here (no jar configured, no bridge on this platform) — but not
+	// with the gate's unsupported failure.
 	if _, err := OpenSiteContent(ctx, "android", jar, ""); err == nil {
 		t.Fatal("OpenSiteContent android jar: want error")
 	} else {
 		var failure *Failure
-		if !errors.As(err, &failure) || failure.Class != ClassUnsupported {
-			t.Fatalf("OpenSiteContent android jar: err = %v, want unsupported failure", err)
+		if errors.As(err, &failure) && failure.Class == ClassUnsupported {
+			t.Fatalf("OpenSiteContent android jar: err = %v, want bridge error, not gate failure", err)
 		}
 	}
 	py := config.Site{Key: "py", Kind: config.KindPython, API: "https://example.com/spider.py"}
