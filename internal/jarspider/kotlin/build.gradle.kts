@@ -12,7 +12,9 @@ android {
 }
 
 dependencies {
-    // Spider jars link against OkHttp at runtime (the host provides it,
-    // as in TVBox). OkHttp is Apache-2.0.
+    // Spider jars link against OkHttp, Gson and Jsoup at runtime (the
+    // host provides them, as in TVBox). All Apache-2.0 / MIT.
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.google.code.gson:gson:2.15.0")
+    implementation("org.jsoup:jsoup:1.24.1")
 }
