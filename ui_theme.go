@@ -38,6 +38,7 @@ var (
 
 	// Floating-control tints (prototype --glass-*; blur pending).
 	colGlassPanel  = ui.RGBA(13, 17, 28, 0.84)
+	colTabGlass    = ui.RGBA(13, 17, 28, 0.55) // tab bar only: slimmer + more transparent (Threads-like)
 	colGlassSearch = ui.RGBA(9, 14, 28, 0.62)
 	colGlassBorder = ui.RGBA(255, 255, 255, 0.13)
 	colGlassBrd12  = ui.RGBA(255, 255, 255, 0.12) // --glass-brd (tabbar)
