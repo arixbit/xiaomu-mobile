@@ -121,24 +121,24 @@ func (s *shell) tabBar(c *ui.Context) {
 		(s.tab == tabLive && s.live.importOpen) {
 		return
 	}
-	bar := ui.Row(c).Absolute().Left(16).Right(16).Bottom(12).
+	bar := ui.Row(c).Absolute().Left(20).Right(20).Bottom(10).
 		Material(glass.Glass{}).Border(1, ui.Transparent).Radius(999).
 		Shadow(0, 18, 40, 0, colGlassShadow).
-		Padding(7, 7).Gap(4).Role(ui.RoleTabList)
+		Padding(5, 5).Gap(4).Role(ui.RoleTabList)
 	bar.Children(func() {
 		for i, t := range shellTabs {
 			on := i == s.tab
 			labelCol, iconCol := colMuted, colMuted
 			item := ui.Column(c.Key(i)).Grow(1).Basis(0).AlignItems(ui.Center).
-				Padding(6, 0, 5, 0).Gap(1).Radius(999).
+				Padding(4, 0, 3, 0).Gap(1).Radius(999).
 				Role(ui.RoleTab).Label(t.label).Checked(on)
 			if on {
 				labelCol, iconCol = colAccentLt, colAccent
 				item.Background(colAccentSft)
 			}
 			item.Children(func() {
-				iconBox(c, 22, iconCol, t.icon)
-				ui.Text(c, t.label).FontSize(11).TextColor(labelCol).
+				iconBox(c, 20, iconCol, t.icon)
+				ui.Text(c, t.label).FontSize(10).TextColor(labelCol).
 					TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.35)).NoWrap()
 			})
 			if item.Clicked() && !on {

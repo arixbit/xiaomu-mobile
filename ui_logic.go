@@ -107,7 +107,7 @@ func showContinueSection(cards []cwCard) bool { return len(cards) > 0 }
 // or shadow (prototype poster rules).
 type hotCard struct {
 	Title string
-	Meta  string // episode count or rating, "" when neither
+	Meta  string // episode count only, "" when none
 	Cover string
 }
 
@@ -119,16 +119,10 @@ func hotCards(subjects []douban.Subject) []hotCard {
 	return cards
 }
 
-// hotMeta prefers the episode count (prototype shows counts only);
-// movies without one fall back to the Douban rating.
+// hotMeta shows the episode count only (prototype rule: no ratings
+// or genre labels under posters); no count means no second line.
 func hotMeta(s douban.Subject) string {
-	if ep := strings.TrimSpace(s.Episodes); ep != "" {
-		return ep
-	}
-	if r := strings.TrimSpace(s.Rating); r != "" {
-		return r + " 分"
-	}
-	return ""
+	return strings.TrimSpace(s.Episodes)
 }
 
 // searchGroup is one site's slice of a SearchAll stream: either its

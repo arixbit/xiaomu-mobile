@@ -70,7 +70,7 @@ func TestHotCardsMeta(t *testing.T) {
 		{Title: "片", Rating: "7.5"},
 		{Title: "无"},
 	})
-	if cards[0].Meta != "更新至第5集" || cards[1].Meta != "7.5 分" || cards[2].Meta != "" {
+	if cards[0].Meta != "更新至第5集" || cards[1].Meta != "" || cards[2].Meta != "" {
 		t.Errorf("metas = %q %q %q", cards[0].Meta, cards[1].Meta, cards[2].Meta)
 	}
 }
