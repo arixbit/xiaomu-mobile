@@ -138,11 +138,8 @@ func (s *shell) homeSections(c *ui.Context) {
 }
 
 func posterGrid(c *ui.Context) ui.Element {
-	width, _ := c.Size()
-	_, right, _, left := c.SafeArea()
-	const gutter, gap, minPosterWidth = 16, 10, 72
-	columns := min(6, max(2, int((width-left-right-2*gutter+gap)/(minPosterWidth+gap))))
-	return ui.Grid(c).Columns(columns).Gap(gap).Padding(10, gutter).FillWidth()
+	const gutter, gap = 16, 10
+	return ui.Grid(c).Columns(4).Gap(gap).Padding(10, gutter).FillWidth()
 }
 
 func sectionTitle(c *ui.Context, title string) {
