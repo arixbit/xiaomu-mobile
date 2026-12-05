@@ -8,7 +8,13 @@
          android:theme="@style/` + theme + `">
          <activity
              android:name="dev.mygo.MyGoActivity"
-@@ -492,6 +493,21 @@
+@@ -436,2 +437,5 @@
+         <item name="android:windowBackground">@color/mygo_splash</item>
++        <item name="android:colorBackground">@color/mygo_splash</item>
++        <item name="android:windowLightStatusBar">false</item>
++        <item name="android:windowLightNavigationBar">false</item>
+ ` + items + `    </style>
+@@ -492,6 +496,21 @@
  func (t *androidToolchain) gradle(ctx context.Context, c, dc *Config, dir, work, jniLibs string, debug bool, tasks ...string) error {
  	res := filepath.Join(work, "res")
  	os.RemoveAll(res)

@@ -60,8 +60,8 @@ func (s *shell) update(fn func()) {
 }
 
 func (s *shell) view(c *ui.Context) {
-	ui.Themed(c.Key("shell"), appTheme(c)).Fill().Background(ui.Transparent).Children(func() {
-		ui.Box(c).Fill().LinearGradient(backdrop).TextColor(colText).Children(func() {
+	ui.Themed(c.Key("shell"), appTheme(c)).Fill().Background(colBG).Children(func() {
+		ui.Column(c).Fill().LinearGradient(backdrop).TextColor(colText).Children(func() {
 			// Overlay pages replace the tabs wholesale; the tab
 			// states underneath stay alive for the return.
 			if s.player != nil {
@@ -78,7 +78,7 @@ func (s *shell) view(c *ui.Context) {
 			}
 			// Keyed by tab: each page keeps its own scroll and
 			// element state across switches.
-			ui.Box(c.Key(s.tab)).Fill().Children(func() {
+			ui.Box(c.Key(s.tab)).FillWidth().Grow(1).Basis(0).MinHeight(0).Clip().Children(func() {
 				switch s.tab {
 				case tabLibrary:
 					s.libraryView(c)
@@ -95,22 +95,17 @@ func (s *shell) view(c *ui.Context) {
 	})
 }
 
-// tabBar is the prototype's floating glass capsule: 16px side
-// margins, 12px + safe-area from the bottom, pill radius, glass
-// panel tint with border, inset highlight and drop shadow (the
-// backdrop blur itself is a platform limit). Hidden while the
-// keyboard covers the bottom (as mobile.BottomBar did).
+// Keep the capsule below the page viewport so cards cannot scroll beneath its tap targets.
 func (s *shell) tabBar(c *ui.Context) {
 	_, _, bottom, _ := c.SafeArea()
 	if bottom > 120 { // keyboard up
 		return
 	}
-	// Sheets and subpages sit above the tab bar (prototype z-order:
-	// sheet 50 > tabbar 20).
-	if s.settings.sheet != setSheetNone || s.settings.panOpen || s.live.importOpen {
+	if (s.tab == tabSettings && (s.settings.sheet != setSheetNone || s.settings.panOpen)) ||
+		(s.tab == tabLive && s.live.importOpen) {
 		return
 	}
-	bar := ui.Row(c).Absolute().Left(16).Right(16).Bottom(12+bottom).
+	bar := ui.Row(c).Margin(4, 16, 12, 16).Shrink(0).
 		Background(colGlassPanel).Border(1, colGlassBrd12).Radius(999).
 		InsetShadow(0, 1, 0, 0, colGlassHi).Shadow(0, 18, 40, 0, colGlassShadow).
 		Padding(7, 7).Gap(4).Role(ui.RoleTabList)

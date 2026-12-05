@@ -167,9 +167,8 @@ func (s *shell) closeDetail() {
 
 func (s *shell) detailView(c *ui.Context) {
 	d := s.detail
-	top, _, _, _ := c.SafeArea()
 	ui.Column(c).Fill().Children(func() {
-		s.detailHeader(c, d, top)
+		s.detailHeader(c, d)
 		switch {
 		case d.loading && d.detail.Name == "":
 			ui.Text(c, "加载中…").FontSize(14).TextColor(colMuted).Padding(20, 16)
@@ -181,7 +180,7 @@ func (s *shell) detailView(c *ui.Context) {
 				}
 			})
 		default:
-			ui.Scroll(c).Fill().Children(func() {
+			pageScroll(c).Children(func() {
 				ui.Column(c).FillWidth().Padding(0, 0, 28, 0).Children(func() {
 					s.detailBody(c, d)
 				})
@@ -193,13 +192,16 @@ func (s *shell) detailView(c *ui.Context) {
 // detailHeader: backdrop still with back button and title over it
 // (prototype .dhead: 220 tall, image masked to fade at the bottom,
 // shade gradient masked likewise, 36px round glass back button).
-func (s *shell) detailHeader(c *ui.Context, d *detailState, top float32) {
+func (s *shell) detailHeader(c *ui.Context, d *detailState) {
 	pic := d.detail.Pic
 	title := d.detail.Name
 	if title == "" {
 		title = d.hint
 	}
-	head := ui.Box(c).FillWidth().Height(220 + top).Shrink(0).Clip().Background(colPlaceholder)
+	_, height := c.Size()
+	top, _, bottom, _ := c.SafeArea()
+	headerHeight := min(220, max(96, (height-top-bottom)*0.36))
+	head := ui.Box(c).FillWidth().Height(headerHeight).Shrink(0).Clip().Background(colPlaceholder)
 	head.Children(func() {
 		if pic != "" {
 			posterImage(c, pic, 900).
@@ -220,7 +222,7 @@ func (s *shell) detailHeader(c *ui.Context, d *detailState, top float32) {
 		back := ui.Text(c, "‹").FontSize(17).TextColor(colText).TextAlign(ui.Center).
 			Background(colBackBtnBG).Border(1, colBackBtnBd).Radius(18).
 			Size(36, 36).Padding(6, 0).
-			Absolute().Left(14).Top(top + 12)
+			Absolute().Left(14).Top(12)
 		if back.Clicked() {
 			s.closeDetail()
 		}
@@ -253,7 +255,7 @@ func (s *shell) detailBody(c *ui.Context, d *detailState) {
 	ui.Row(c).FillWidth().Padding(12, 16, 4, 16).Gap(10).AlignItems(ui.Center).Children(func() {
 		label := playButtonLabel(ep.Name, d.isResumeEpisode())
 		play := ui.Text(c, "▶ "+label).FontSize(16).Bold().TextColor(ui.RGB(255, 255, 255)).
-			Background(colAccent).Radius(12).Padding(12, 16).Grow(1).Basis(0)
+			Background(colAccent).Radius(12).Padding(12, 16).Grow(1).Basis(0).MinWidth(0).SingleLine().MaxLines(1)
 		if play.Clicked() && hasEp {
 			s.openPlayerFromDetail(d)
 		}
@@ -340,8 +342,13 @@ func (s *shell) episodeChip(c *ui.Context, d *detailState, i int, ep catalog.Epi
 		bg, fg, brd = colAccentSft, colAccentLt, colAccentBrd
 	}
 	chip := ui.Text(c, ep.Name).FontSize(14).TextColor(fg).Background(bg).
-		Border(1, brd).Radius(14).Width(52).Padding(11, 0).Shrink(0).
+		Border(1, brd).Radius(14).Padding(11, 4).Shrink(0).
 		TextAlign(ui.Center).SingleLine().MaxLines(1)
+	if d.epsOpen {
+		chip.FillWidth()
+	} else {
+		chip.Width(52)
+	}
 	if chip.Clicked() {
 		d.epIdx = i
 		if inPlayer {

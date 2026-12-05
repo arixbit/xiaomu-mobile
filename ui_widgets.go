@@ -21,7 +21,12 @@ func chip(c *ui.Context, label string, on bool) ui.Element {
 		bg, fg, brd = colAccentSft, colAccentLt, colAccentBrd
 	}
 	return ui.Text(c, label).FontSize(12).TextColor(fg).Background(bg).
-		Border(1, brd).Radius(999).Padding(5, 12).Shrink(0).SingleLine().MaxLines(1)
+		Border(1, brd).Radius(999).Padding(5, 12).MaxWidthPercent(100).Shrink(0).SingleLine().MaxLines(1)
+}
+
+// pageScroll takes the space left by the page header or other fixed controls.
+func pageScroll(c *ui.Context) ui.Element {
+	return ui.Scroll(c).FillWidth().Grow(1).Basis(0).MinHeight(0)
 }
 
 // optRow is the prototype .opt: a full-width option line with a
@@ -54,7 +59,6 @@ func divider(c *ui.Context, col ui.Color) {
 // drag handle and a title row with ✕. body fills the scroll area.
 // Tapping the mask or ✕ calls onClose.
 func sheetShell(c *ui.Context, title string, onClose func(), body func()) {
-	_, _, bottom, _ := c.SafeArea()
 	mask := ui.Box(c).Absolute().Left(0).Right(0).Top(0).Bottom(0).Background(colMask)
 	if mask.Clicked() {
 		onClose()
@@ -63,18 +67,18 @@ func sheetShell(c *ui.Context, title string, onClose func(), body func()) {
 		LinearGradient(sheetGradient).Radius(32, 32, 0, 0).
 		BorderWidth(1, 0, 0, 0).BorderColor(colSheetBrd).
 		InsetShadow(0, 1, 0, 0, colSheetHi).Shadow(0, -18, 44, 0, colSheetSh).
-		Padding(24, 16, 18+bottom, 16).Gap(10)
+		Padding(16, 16, 16, 16).Gap(10)
 	sheet.Children(func() {
-		ui.Row(c).FillWidth().Justify(ui.Center).Children(func() {
+		ui.Row(c).FillWidth().Shrink(0).Justify(ui.Center).Children(func() {
 			ui.Box(c).Width(40).Height(5).Radius(3).Background(colHandle)
 		})
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+		ui.Row(c).FillWidth().Shrink(0).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, title).FontSize(16).Bold().TextColor(colText).Grow(1).Basis(0)
 			if ui.Text(c, "✕").FontSize(18).TextColor(colMuted).Padding(2, 6).Clicked() {
 				onClose()
 			}
 		})
-		ui.Scroll(c).FillWidth().Children(func() {
+		ui.Scroll(c).FillWidth().Shrink(1).MinHeight(0).Children(func() {
 			ui.Column(c).FillWidth().Gap(8).Children(body)
 		})
 	})
