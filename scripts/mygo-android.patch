@@ -1,0 +1,32 @@
+--- android.go
++++ android.go
+@@ -285,6 +285,7 @@
+         android:icon="${mygoIcon}"
+         android:supportsRtl="true"
+         android:enableOnBackInvokedCallback="true"
++        android:networkSecurityConfig="@xml/xiaomu_network_security_config"
+         android:theme="@style/` + theme + `">
+         <activity
+             android:name="dev.mygo.MyGoActivity"
+@@ -492,6 +493,21 @@
+ func (t *androidToolchain) gradle(ctx context.Context, c, dc *Config, dir, work, jniLibs string, debug bool, tasks ...string) error {
+ 	res := filepath.Join(work, "res")
+ 	os.RemoveAll(res)
++	// The native player reads streams from Xiaomu's on-device HTTP proxy.
++	const networkSecurityConfig = `<network-security-config>
++    <base-config cleartextTrafficPermitted="false" />
++    <domain-config cleartextTrafficPermitted="true">
++        <domain includeSubdomains="false">127.0.0.1</domain>
++    </domain-config>
++</network-security-config>
++`
++	xmlDir := filepath.Join(res, "xml")
++	if err := os.MkdirAll(xmlDir, 0o755); err != nil {
++		return err
++	}
++	if err := os.WriteFile(filepath.Join(xmlDir, "xiaomu_network_security_config.xml"), []byte(networkSecurityConfig), 0o644); err != nil {
++		return err
++	}
+ 	hasIcon, err := androidIcons(dc, res)
+ 	if err != nil {
+ 		return err

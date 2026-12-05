@@ -109,7 +109,7 @@ jobs:
         env:
           MYGO_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           MYGO_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: mygo build -platform android
+        run: sh scripts/mygo-android.sh build -platform android
 
       - name: Show artifacts
         run: find dist -type f | sort

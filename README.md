@@ -37,11 +37,13 @@
 ```sh
 go install github.com/egoist/mygo/cmd/mygo@latest
 mygo doctor            # 查本机构建环境
-mygo dev -platform android   # 安卓真机/模拟器（需 Android SDK）
+sh scripts/mygo-android.sh dev -platform android   # 安卓真机/模拟器（需 Android SDK）
 mygo dev -platform ios       # iOS 模拟器（需 Mac + Xcode）
-mygo build -platform android # 出 APK/AAB 到 dist/
+sh scripts/mygo-android.sh build -platform android # 出 APK/AAB 到 dist/
 mygo build -platform ios     # 出 IPA 到 dist/（需 Mac + Xcode）
 ```
+
+Android 构建入口使用 `patch` 给当前 MyGo CLI 加上本机播放代理的 HTTP 放行规则。
 
 桌面 GOOS 下 `go build ./...` 可做编译检查。
 
