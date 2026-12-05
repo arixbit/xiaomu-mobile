@@ -349,7 +349,7 @@ func (s *shell) closePlayer() {
 	}
 	s.teardownEngine(p)
 	if p.fullscreen {
-		mygo.SetOrientations(mygo.OrientationAny)
+		s.exitFullscreen(p)
 	}
 	s.player = nil
 	s.loadContinueWatching()
@@ -437,11 +437,9 @@ func (s *shell) playerView(c *ui.Context) {
 		s.playerStage(c, p, true)
 		return
 	}
-	top, _, _, _ := c.SafeArea()
 	ui.Column(c).Fill().Children(func() {
-		ui.Box(c).FillWidth().Height(top).Shrink(0)
 		s.playerStage(c, p, false)
-		ui.Scroll(c).Fill().Children(func() {
+		pageScroll(c).Children(func() {
 			ui.Column(c).FillWidth().Padding(0, 0, 28, 0).Children(func() {
 				s.playerBelow(c, p)
 			})
@@ -462,8 +460,12 @@ func (s *shell) playerStage(c *ui.Context, p *playerState, fullscreen bool) {
 		stage.AspectRatio(16.0 / 9.0).Shrink(0)
 	}
 	stage.Children(func() {
+		if p.opening || p.openErr != "" || p.vp.Error != "" {
+			s.playerStageNotice(c, p, fullscreen)
+			return
+		}
 		if p.player != nil {
-			ui.WebView(c, p.player).Fill()
+			playerVideo(c, p, fullscreen)
 		}
 		if p.dmPrefs.Enabled && !p.live {
 			s.danmakuOverlay(c, p)
@@ -476,28 +478,6 @@ func (s *shell) playerStage(c *ui.Context, p *playerState, fullscreen bool) {
 			} else {
 				p.controlsUntil = time.Now().Add(4 * time.Second)
 			}
-		}
-		switch {
-		case p.opening:
-			ui.Text(c, "正在打开…").FontSize(15).TextColor(colText).
-				Absolute().Left(0).Right(0).Top(0).Bottom(0).Padding(60, 16)
-		case p.openErr != "":
-			ui.Column(c).Absolute().Left(0).Right(0).Top(0).Bottom(0).
-				Padding(48, 20).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, p.openErr).FontSize(15).TextColor(colText)
-				if ui.Button(c, "重试").Clicked() {
-					s.openCurrentEpisode(p)
-				}
-			})
-		case p.vp.Error != "":
-			ui.Column(c).Absolute().Left(0).Right(0).Top(0).Bottom(0).
-				Padding(48, 20).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "播放失败，检查网络后重试").FontSize(15).TextColor(colText)
-				if ui.Button(c, "重试").Clicked() {
-					s.teardownEngine(p)
-					s.openCurrentEpisode(p)
-				}
-			})
 		}
 		if p.locked {
 			unlock := ui.Text(c, "🔒").FontSize(20).TextColor(colText).
@@ -514,18 +494,61 @@ func (s *shell) playerStage(c *ui.Context, p *playerState, fullscreen bool) {
 		}
 		s.playerTopBar(c, p, fullscreen)
 		s.playerBottomBar(c, p, fullscreen)
-		if !p.vp.Playing && !p.opening && p.openErr == "" {
-			center := ui.Text(c, "▶").FontSize(30).TextColor(colText).
-				Background(ui.RGBA(0, 0, 0, 0.45)).Radius(30).Padding(14, 20).
-				Absolute().Left(0).Right(0).Top(0).Bottom(0).Padding(70, 160)
-			if center.Clicked() {
-				s.togglePlay(p)
-			}
+		if p.vp.Ready && !p.vp.Playing {
+			stageCenter(c).Children(func() {
+				play := ui.Row(c).Size(56, 56).AlignItems(ui.Center).Justify(ui.Center).
+					Background(colBarShade).Radius(28).Role(ui.RoleButton).Label("继续播放")
+				play.Children(func() { ui.Text(c, "▶").FontSize(24).TextColor(colText) })
+				if play.Clicked() {
+					s.togglePlay(p)
+				}
+			})
 		}
 		if fullscreen && p.panel != panelNone {
 			s.fullscreenPanel(c, p)
 		}
 	})
+}
+
+func playerVideo(c *ui.Context, p *playerState, fullscreen bool) {
+	video := ui.WebView(c, p.player).PassThrough()
+	if p.vp.Width <= 0 || p.vp.Height <= 0 {
+		video.Fill()
+		return
+	}
+	// Native video is composited through its view. Keep the letterbox in the
+	// painted stage so it uses the player's black background.
+	width, height := c.Size()
+	top, right, bottom, left := c.SafeArea()
+	width, height = width-left-right, height-top-bottom
+	if !fullscreen {
+		height = width * 9 / 16
+	}
+	ratio := float32(p.vp.Width) / float32(p.vp.Height)
+	w, h := min(width, height*ratio), min(height, width/ratio)
+	video.Size(w, h).Absolute().Left((width - w) / 2).Top((height - h) / 2)
+}
+
+func stageCenter(c *ui.Context) ui.Element {
+	return ui.Column(c).Absolute().Left(16).Right(16).Top(0).Bottom(0).
+		AlignItems(ui.Center).Justify(ui.Center).Gap(8).PassThrough()
+}
+
+func (s *shell) playerStageNotice(c *ui.Context, p *playerState, fullscreen bool) {
+	stageCenter(c).Children(func() {
+		message := p.openErr
+		if p.opening {
+			message = "正在打开…"
+		} else if message == "" {
+			message = "播放失败，检查网络后重试"
+		}
+		ui.Text(c, message).FontSize(15).TextColor(colText).TextAlign(ui.Center).MaxLines(2)
+		if !p.opening && ui.Button(c, "重试").Clicked() {
+			s.teardownEngine(p)
+			s.openCurrentEpisode(p)
+		}
+	})
+	s.playerTopBar(c, p, fullscreen)
 }
 
 func (s *shell) controlsVisible(p *playerState) bool {
@@ -562,7 +585,7 @@ func (s *shell) playerTopBar(c *ui.Context, p *playerState, fullscreen bool) {
 	if fullscreen {
 		ui.Row(c).Absolute().Left(0).Right(0).Top(0).Padding(14, 18).
 			Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(8).Shrink(0).
+			ui.Row(c).AlignItems(ui.Center).Gap(8).MaxWidthPercent(75).MinWidth(0).
 				Background(colGlassPanel).Border(1, colGlassBrd12).Radius(999).
 				InsetShadow(0, 1, 0, 0, colGlassHi).Shadow(0, 12, 32, 0, ui.RGBA(2, 6, 24, 0.35)).
 				Padding(6, 16, 6, 10).Children(func() {
@@ -571,7 +594,7 @@ func (s *shell) playerTopBar(c *ui.Context, p *playerState, fullscreen bool) {
 				}
 				ui.Text(c, p.displayTitle()).FontSize(15).FontWeight(600).TextColor(colText).
 					TextShadow(0, 1, 3, ui.RGBA(0, 0, 0, 0.6)).
-					SingleLine().MaxLines(1).MaxWidth(340)
+					SingleLine().MaxLines(1).MaxWidth(340).MinWidth(0)
 			})
 			ui.Text(c, "投屏").FontSize(13).TextColor(colText).Shrink(0).
 				Background(colGlassPanel).Border(1, colGlassBrd12).Radius(999).
@@ -733,12 +756,14 @@ func (s *shell) fsPlayBtn(c *ui.Context, text string) ui.Element {
 func (s *shell) enterFullscreen(p *playerState) {
 	p.fullscreen = true
 	p.controlsUntil = time.Now().Add(4 * time.Second)
+	mygo.SystemBars.SetHidden(true)
 	mygo.SetOrientations(mygo.OrientationLandscape)
 }
 
 func (s *shell) exitFullscreen(p *playerState) {
 	p.fullscreen = false
 	p.panel = panelNone
+	mygo.SystemBars.SetHidden(false)
 	mygo.SetOrientations(mygo.OrientationAny)
 }
 
@@ -869,11 +894,11 @@ func (s *shell) fullscreenPanel(c *ui.Context, p *playerState) {
 	if mask.Clicked() {
 		p.panel = panelNone
 	}
-	panel := ui.Column(c).Absolute().Right(0).Top(0).Bottom(0).Width(340).
+	panel := ui.Column(c).Absolute().Right(0).Top(0).Bottom(0).Width(340).MaxWidthPercent(88).
 		Background(colGlassPanel).Padding(14, 16).Gap(10)
 	panel.Children(func() {
 		s.panelHeader(c, p)
-		ui.Scroll(c).Fill().Children(func() {
+		pageScroll(c).Children(func() {
 			ui.Column(c).FillWidth().Gap(8).Children(func() {
 				s.panelBody(c, p)
 			})

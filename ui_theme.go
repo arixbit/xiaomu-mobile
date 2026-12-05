@@ -12,9 +12,11 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+const appBackground = "#0b1530"
+
 // Palette (prototype :root + desktop darkBackdrop, verbatim values).
 var (
-	colBG          = ui.Hex("#0b1530")
+	colBG          = ui.Hex(appBackground)
 	colText        = ui.Hex("#f4f6fb")
 	colMuted       = ui.RGBA(206, 212, 228, 0.74)
 	colFaint       = ui.RGBA(168, 176, 198, 0.56)
@@ -44,8 +46,8 @@ var (
 
 	// Sheet / mask / detail-header tints (prototype .sheet/.mask/.dhead).
 	colMask      = ui.RGBA(4, 4, 12, 0.38)
-	colSheetTop  = ui.RGBA(24, 30, 48, 0.88)
-	colSheetBot  = ui.RGBA(13, 17, 28, 0.92)
+	colSheetTop  = ui.RGB(24, 30, 48)
+	colSheetBot  = ui.RGB(13, 17, 28)
 	colSheetBrd  = ui.RGBA(255, 255, 255, 0.16)
 	colSheetHi   = ui.RGBA(255, 255, 255, 0.30)
 	colSheetSh   = ui.RGBA(2, 6, 24, 0.40)
@@ -90,18 +92,10 @@ var (
 	}}
 )
 
-// tabBarClearance is the scroll bottom padding that keeps content
-// clear of the floating tab bar (prototype .screen 116px; settings
-// overrides to 92px).
-const (
-	tabBarClearance         = 116
-	tabBarClearanceSettings = 92
-)
-
 // backdrop is the ambient page gradient (prototype --ambient's linear
 // part; desktop darkBackdrop stops verbatim).
 var backdrop = ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
-	{Color: ui.Hex("#0b1530"), At: 0},
+	{Color: colBG, At: 0},
 	{Color: ui.Hex("#1e2846"), At: 0.42},
 	{Color: ui.Hex("#4d3047"), At: 0.76},
 	{Color: ui.Hex("#1b1422"), At: 1},

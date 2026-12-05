@@ -76,14 +76,13 @@ func (s *shell) libraryView(c *ui.Context) {
 		s.library.started = true
 		s.loadLibrary()
 	}
-	top, _, _, _ := c.SafeArea()
 	ui.Column(c).Fill().Children(func() {
 		if s.library.notice != "" {
 			ui.Text(c, s.library.notice).FontSize(13).TextColor(colAccentLt).
-				Background(colAccentSft).Radius(8).Padding(8, 12).Margin(top+8, 16, 0, 16)
+				Background(colAccentSft).Radius(8).Padding(8, 12).Margin(8, 16, 0, 16)
 		}
-		ui.Scroll(c).Fill().Children(func() {
-			ui.Column(c).FillWidth().Padding(0, 0, tabBarClearance, 0).Children(func() {
+		pageScroll(c).Children(func() {
+			ui.Column(c).FillWidth().Padding(0, 0, 16, 0).Children(func() {
 				sectionTitle(c, "我的追剧")
 				s.favoritesSection(c)
 				sectionTitle(c, "豆瓣榜单")
@@ -190,7 +189,7 @@ func (s *shell) chartSection(c *ui.Context) {
 	case len(s.library.charts[tab]) == 0:
 		ui.Text(c, "暂时没有榜单内容").FontSize(14).TextColor(colMuted).Padding(12, 16)
 	default:
-		ui.Grid(c).Columns(4).Gap(10).Padding(10, 16).FillWidth().Children(func() {
+		posterGrid(c).Children(func() {
 			for i, card := range s.library.charts[tab] {
 				if posterCell(c.Key(i), card).Clicked() {
 					s.searchTitle(card.Title)

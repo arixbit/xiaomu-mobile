@@ -129,10 +129,9 @@ func (s *shell) searchTitle(title string) {
 }
 
 func (s *shell) searchView(c *ui.Context) {
-	top, _, bottom, _ := c.SafeArea()
 	ui.Column(c).Fill().Children(func() {
 		// Header: ‹ + capsule search box (prototype s-search).
-		ui.Row(c).FillWidth().Padding(top+2, 16, 0, 6).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.Row(c).FillWidth().Padding(8, 16, 4, 6).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
 			if ui.Text(c, "‹").FontSize(22).TextColor(colText).Padding(6, 8).Shrink(0).Clicked() {
 				s.closeSearch()
 			}
@@ -142,9 +141,9 @@ func (s *shell) searchView(c *ui.Context) {
 				Padding(0, 14)
 			box.Children(func() {
 				iconBox(c, 20, colMuted, iconSearch)
-				in := ui.TextInput(c, &s.search.query).Placeholder("搜片名，跨站一起搜").
+				in := ui.TextInputBase(c, &s.search.query).Placeholder("搜片名，跨站一起搜").
 					FontSize(15).Keyboard(ui.KeyboardSearch).ReturnKey(ui.ReturnSearch).
-					Background(ui.Transparent).Grow(1).Basis(0)
+					TextColor(colText).Grow(1).Basis(0).MinWidth(0)
 				if s.search.pendingFocus {
 					in.Focus()
 					s.search.pendingFocus = false
@@ -162,8 +161,8 @@ func (s *shell) searchView(c *ui.Context) {
 				}
 			})
 		})
-		ui.Scroll(c).Fill().Children(func() {
-			ui.Column(c).FillWidth().Padding(0, 0, 24+bottom, 0).Children(func() {
+		pageScroll(c).Children(func() {
+			ui.Column(c).FillWidth().Padding(0, 0, 16, 0).Children(func() {
 				if s.search.searching {
 					s.searchResults(c)
 				} else {
@@ -220,16 +219,15 @@ func (s *shell) searchResults(c *ui.Context) {
 			timeouts++
 		}
 	}
-	ui.Row(c).FillWidth().Padding(4, 16, 0, 16).Gap(8).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).FillWidth().Wrap().Padding(4, 16, 0, 16).Gap(8).AlignItems(ui.Center).Children(func() {
 		if chip(c, "按片聚合", s.search.mode == searchModeAgg).Clicked() {
 			s.search.mode = searchModeAgg
 		}
 		if chip(c, "按源分组", s.search.mode == searchModeSrc).Clicked() {
 			s.search.mode = searchModeSrc
 		}
-		ui.Box(c).Grow(1).Basis(0)
 		ui.Text(c, searchStatusText(s.search.total, len(s.search.groups), timeouts, s.search.searchDone)).
-			FontSize(11).TextColor(colMuted).Shrink(0)
+			FontSize(11).TextColor(colMuted).TextAlign(ui.End).MaxLines(2).MaxWidthPercent(100).Grow(1).Shrink(0)
 	})
 	// Filter chips (prototype示意； real filtering not wired yet).
 	ui.Row(c).FillWidth().Padding(10, 16, 0, 16).Gap(8).Children(func() {
@@ -269,10 +267,11 @@ func (s *shell) searchAggregated(c *ui.Context) {
 		}
 		return
 	}
-	ui.Row(c).FillWidth().Padding(16, 16, 4, 16).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).FillWidth().Padding(16, 16, 4, 16).Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, fmt.Sprintf("找到 %d 部", len(titles))).FontSize(16).Bold().TextColor(colText).
-			TextShadow(0, 1, 4, colTextSh).Grow(1).Basis(0)
-		ui.Text(c, "同名已合并 · 点源直接进，里面可换源").FontSize(12).TextColor(colMuted).Shrink(0)
+			TextShadow(0, 1, 4, colTextSh).Shrink(0)
+		ui.Text(c, "同名已合并 · 点源直接进，里面可换源").FontSize(12).TextColor(colMuted).
+			TextAlign(ui.End).MaxLines(2).Grow(1).Basis(0).MinWidth(0)
 	})
 	for ti, tg := range titles {
 		tg := tg
@@ -322,10 +321,12 @@ func (s *shell) searchSourceRowOpen(tg titleGroup, idx int) {
 func (s *shell) searchSourceRow(c *ui.Context, tg titleGroup, idx int, src titleSource) {
 	row := ui.Row(c).FillWidth().Padding(9, 16, 9, 88).Gap(10).AlignItems(ui.Center)
 	row.Children(func() {
-		ui.Text(c, src.Label).FontSize(13).TextColor(colText).SingleLine().MaxLines(1).Grow(1).Basis(0)
-		if src.Remarks != "" {
-			ui.Text(c, src.Remarks).FontSize(11).TextColor(colMuted).SingleLine().MaxLines(1).Shrink(0)
-		}
+		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
+			ui.Text(c, src.Label).FontSize(13).TextColor(colText).SingleLine().MaxLines(1)
+			if src.Remarks != "" {
+				ui.Text(c, src.Remarks).FontSize(11).TextColor(colMuted).SingleLine().MaxLines(1)
+			}
+		})
 		ms := latencyText(src.Latency)
 		if ms != "" {
 			col := colMuted
@@ -363,10 +364,10 @@ func (s *shell) searchGrouped(c *ui.Context) {
 			}
 			ui.Row(c).FillWidth().Padding(14, 16, 4, 16).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, g.Site).FontSize(14).Bold().TextColor(colText).Grow(1).Basis(0).SingleLine().MaxLines(1)
-				ui.Text(c, status).FontSize(12).TextColor(colMuted).Shrink(0).SingleLine().MaxLines(1)
+				ui.Text(c, status).FontSize(12).TextColor(colMuted).MaxWidthPercent(50).Shrink(0).SingleLine().MaxLines(1)
 			})
 			for vi, v := range g.Videos {
-				row := ui.Row(c.Key(vi)).FillWidth().Margin(0, 16).Padding(12, 0).Gap(12).AlignItems(ui.Center).
+				row := ui.Row(c.Key(vi)).Margin(0, 16).Padding(12, 0).Gap(12).AlignItems(ui.Center).
 					BorderWidth(0, 0, 1, 0).BorderColor(colLineSoft)
 				row.Children(func() {
 					poster := ui.Box(c).Width(54).AspectRatio(3.0 / 4.2).Radius(8).Clip().Background(colPlaceholder).Shrink(0)

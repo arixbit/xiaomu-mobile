@@ -197,12 +197,11 @@ func (s *shell) settingsView(c *ui.Context) {
 		s.settings.started = true
 		s.loadSettings()
 	}
-	top, _, _, _ := c.SafeArea()
 	ui.Box(c).Fill().Children(func() {
 		if s.settings.panOpen {
-			s.panPage(c, top)
+			s.panPage(c)
 		} else {
-			s.settingsMain(c, top)
+			s.settingsMain(c)
 		}
 		switch s.settings.sheet {
 		case setSheetSources:
@@ -221,15 +220,15 @@ func (s *shell) settingsView(c *ui.Context) {
 	})
 }
 
-func (s *shell) settingsMain(c *ui.Context, top float32) {
+func (s *shell) settingsMain(c *ui.Context) {
 	ui.Column(c).Fill().Children(func() {
 		if s.settings.notice != "" {
 			ui.Text(c, s.settings.notice).FontSize(13).TextColor(colAccentLt).
-				Background(colAccentSft).Radius(8).Padding(8, 12).Margin(top+8, 16, 0, 16)
+				Background(colAccentSft).Radius(8).Padding(8, 12).Margin(8, 16, 0, 16)
 		}
-		ui.Scroll(c).Fill().Children(func() {
-			ui.Column(c).FillWidth().Padding(0, 0, tabBarClearanceSettings, 0).Children(func() {
-				s.brandBlock(c, top)
+		pageScroll(c).Children(func() {
+			ui.Column(c).FillWidth().Padding(0, 0, 16, 0).Children(func() {
+				s.brandBlock(c)
 				if s.settings.loading && len(s.settings.configs) == 0 {
 					ui.Text(c, "加载中…").FontSize(14).TextColor(colMuted).Padding(16, 16)
 				} else {
@@ -241,8 +240,8 @@ func (s *shell) settingsMain(c *ui.Context, top float32) {
 	})
 }
 
-func (s *shell) brandBlock(c *ui.Context, top float32) {
-	ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(top+30, 16, 16, 16).Gap(10).Children(func() {
+func (s *shell) brandBlock(c *ui.Context) {
+	ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(30, 16, 16, 16).Gap(10).Children(func() {
 		if src := logoImage(); src != nil {
 			ui.Image(c, src).Size(64, 64).Radius(14)
 		}
@@ -252,7 +251,7 @@ func (s *shell) brandBlock(c *ui.Context, top float32) {
 
 // menuCard is one prototype .menu group.
 func menuCard(c *ui.Context, body func()) {
-	ui.Column(c).FillWidth().Margin(10, 16, 0, 16).
+	ui.Column(c).Margin(10, 16, 0, 16).
 		Background(colFlat).Border(1, colLineSoft).Radius(20).Clip().Children(body)
 }
 
@@ -264,7 +263,7 @@ func menuRow(c *ui.Context, icon iconDraw, label, right string) ui.Element {
 		iconBox(c, 20, colText, icon)
 		ui.Text(c, label).FontSize(15).TextColor(colText).Grow(1).Basis(0).SingleLine().MaxLines(1)
 		if right != "" {
-			ui.Text(c, right).FontSize(12).TextColor(colMuted).Shrink(0)
+			ui.Text(c, right).FontSize(12).TextColor(colMuted).MaxWidthPercent(45).SingleLine().MaxLines(1).Shrink(0)
 		}
 		ui.Text(c, "›").FontSize(16).TextColor(colFaint).Shrink(0)
 	})
@@ -632,9 +631,9 @@ func (s *shell) sitesList(c *ui.Context, configID int64) {
 
 // --- 网盘账号子页 ---
 
-func (s *shell) panPage(c *ui.Context, top float32) {
+func (s *shell) panPage(c *ui.Context) {
 	ui.Column(c).Fill().Children(func() {
-		ui.Row(c).FillWidth().Padding(top+10, 16, 4, 6).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.Row(c).FillWidth().Padding(10, 16, 4, 6).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
 			if ui.Text(c, "‹").FontSize(22).TextColor(colText).Padding(6, 8).Shrink(0).Clicked() {
 				s.settings.panOpen = false
 			}
@@ -645,8 +644,8 @@ func (s *shell) panPage(c *ui.Context, top float32) {
 			ui.Text(c, s.settings.notice).FontSize(13).TextColor(colAccentLt).
 				Background(colAccentSft).Radius(8).Padding(8, 12).Margin(0, 16, 8, 16)
 		}
-		ui.Scroll(c).Fill().Children(func() {
-			ui.Column(c).FillWidth().Padding(0, 0, tabBarClearanceSettings, 0).Children(func() {
+		pageScroll(c).Children(func() {
+			ui.Column(c).FillWidth().Padding(0, 0, 16, 0).Children(func() {
 				menuCard(c, func() {
 					rows := panRowsOf(s.settings.pan)
 					for i, row := range rows {

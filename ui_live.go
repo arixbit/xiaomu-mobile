@@ -50,10 +50,9 @@ func (s *shell) liveView(c *ui.Context) {
 		s.live.started = true
 		s.loadLive()
 	}
-	top, _, _, _ := c.SafeArea()
 	ui.Box(c).Fill().Children(func() {
 		ui.Column(c).Fill().Children(func() {
-			ui.Row(c).FillWidth().Padding(top+10, 16, 6, 16).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Row(c).FillWidth().Padding(10, 16, 6, 16).AlignItems(ui.Center).Shrink(0).Children(func() {
 				ui.Text(c, "直播频道").FontSize(18).Bold().TextColor(colText)
 				ui.Box(c).Grow(1).Basis(0)
 				if chip(c, "导入频道表", false).Clicked() {
@@ -64,8 +63,8 @@ func (s *shell) liveView(c *ui.Context) {
 				ui.Text(c, s.live.notice).FontSize(13).TextColor(colAccentLt).
 					Background(colAccentSft).Radius(8).Padding(8, 12).Margin(0, 16, 8, 16)
 			}
-			ui.Scroll(c).Fill().Children(func() {
-				ui.Column(c).FillWidth().Padding(0, 0, tabBarClearance, 0).Children(func() {
+			pageScroll(c).Children(func() {
+				ui.Column(c).FillWidth().Padding(0, 0, 16, 0).Children(func() {
 					s.liveBody(c)
 				})
 			})
@@ -158,7 +157,7 @@ func (s *shell) liveBody(c *ui.Context) {
 // The favorite star (real feature, no prototype slot) stays small
 // at the right edge.
 func (s *shell) liveChannelRow(c *ui.Context, ch liveChannelRow) {
-	row := ui.Row(c).FillWidth().Margin(8, 16, 0, 16).Padding(12, 14).Gap(12).AlignItems(ui.Center).
+	row := ui.Row(c).Margin(8, 16, 0, 16).Padding(12, 12).Gap(10).AlignItems(ui.Center).
 		Background(colFlat).Border(1, colLineSoft).Radius(18)
 	row.Children(func() {
 		logo := ui.Box(c).Size(44, 44).Radius(14).Clip().Background(colFlat2).Border(1, colLine).Shrink(0)

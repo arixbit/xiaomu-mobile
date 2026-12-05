@@ -76,11 +76,13 @@ func main() {
 
 	sh := newShell(a.Service, a.Playback)
 	mygo.App.WhenReady(func() {
+		mygo.SystemBars.SetStyle(mygo.BarStyleLight)
 		sh.win = mygo.NewWindow(mygo.WindowOptions{
-			Title:   "小幕",
-			Width:   420,
-			Height:  800,
-			Content: ui.View(sh.view),
+			Title:           "小幕",
+			Width:           420,
+			Height:          800,
+			BackgroundColor: appBackground,
+			Content:         ui.View(sh.view),
 		})
 		sh.loadHome()
 	})

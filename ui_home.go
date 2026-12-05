@@ -67,15 +67,14 @@ func (s *shell) loadHot() {
 }
 
 func (s *shell) homeView(c *ui.Context) {
-	top, _, _, _ := c.SafeArea()
 	ui.Column(c).Fill().Children(func() {
-		s.homeHeader(c, top)
+		s.homeHeader(c)
 		if s.home.notice != "" {
 			ui.Text(c, s.home.notice).FontSize(13).TextColor(colAccentLt).
 				Background(colAccentSft).Radius(8).Padding(8, 12).Margin(8, 16, 0, 16)
 		}
-		ui.Scroll(c).Fill().Children(func() {
-			ui.Column(c).FillWidth().Padding(0, 0, tabBarClearance, 0).Children(func() {
+		pageScroll(c).Children(func() {
+			ui.Column(c).FillWidth().Padding(0, 0, 16, 0).Children(func() {
 				s.homeSections(c)
 			})
 		})
@@ -85,8 +84,8 @@ func (s *shell) homeView(c *ui.Context) {
 // homeHeader: logo + 小幕 on the left, search capsule on the right,
 // side by side (prototype home top bar). The capsule is a button
 // into the search page, not an input.
-func (s *shell) homeHeader(c *ui.Context, top float32) {
-	ui.Row(c).FillWidth().Padding(top+10, 16, 6, 16).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
+func (s *shell) homeHeader(c *ui.Context) {
+	ui.Row(c).FillWidth().Padding(10, 16, 6, 16).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
 		ui.Row(c).Gap(7).AlignItems(ui.Center).Shrink(0).Children(func() {
 			if src := logoImage(); src != nil {
 				ui.Image(c, src).Size(26, 26).Radius(6).Shrink(0)
@@ -130,12 +129,20 @@ func (s *shell) homeSections(c *ui.Context) {
 	case len(s.home.hot) == 0:
 		ui.Text(c, "暂时没有热门内容").FontSize(14).TextColor(colMuted).Padding(12, 16)
 	default:
-		ui.Grid(c).Columns(4).Gap(10).Padding(10, 16).FillWidth().Children(func() {
+		posterGrid(c).Children(func() {
 			for i, card := range s.home.hot {
 				s.hotCardView(c.Key(i), card)
 			}
 		})
 	}
+}
+
+func posterGrid(c *ui.Context) ui.Element {
+	width, _ := c.Size()
+	_, right, _, left := c.SafeArea()
+	const gutter, gap, minPosterWidth = 16, 10, 72
+	columns := min(6, max(2, int((width-left-right-2*gutter+gap)/(minPosterWidth+gap))))
+	return ui.Grid(c).Columns(columns).Gap(gap).Padding(10, gutter).FillWidth()
 }
 
 func sectionTitle(c *ui.Context, title string) {
@@ -253,7 +260,7 @@ func posterCell(c *ui.Context, card hotCard) ui.Element {
 				posterImage(c, card.Cover, 300).Fill()
 			}
 		})
-		ui.Text(c, card.Title).FontSize(12).TextColor(colText).MaxLines(2)
+		ui.Text(c, card.Title).FontSize(12).TextColor(colText).LineHeight(1.3).MinHeight(32).MaxLines(2)
 		if card.Meta != "" {
 			ui.Text(c, card.Meta).FontSize(11).TextColor(colMuted).SingleLine().MaxLines(1)
 		}
