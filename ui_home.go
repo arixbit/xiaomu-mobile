@@ -119,7 +119,7 @@ func (s *shell) homeSections(c *ui.Context) {
 	sectionTitle(c, "实时热门")
 	switch {
 	case s.home.hotLoading && len(s.home.hot) == 0:
-		ui.Text(c, "加载中…").FontSize(14).TextColor(colMuted).Padding(12, 16)
+		skelPosterGrid(c)
 	case s.home.hotErr != "":
 		ui.Column(c).Padding(12, 16).Gap(10).Children(func() {
 			ui.Text(c, s.home.hotErr).FontSize(14).TextColor(colMuted)
