@@ -82,8 +82,7 @@ func (s *shell) libraryView(c *ui.Context) {
 				Background(colAccentSft).Radius(8).Padding(8, 12).Margin(8, 16, 0, 16)
 		}
 		pageScroll(c).Children(func() {
-			top, _, _, _ := c.SafeArea()
-			ui.Column(c).FillWidth().Padding(top, 0, 16, 0).Children(func() {
+			ui.Column(c).FillWidth().Padding(0, 0, 16, 0).Children(func() {
 				sectionTitle(c, "我的追剧")
 				s.favoritesSection(c)
 				sectionTitle(c, "豆瓣榜单")

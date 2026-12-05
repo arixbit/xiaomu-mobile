@@ -67,7 +67,9 @@ func (s *shell) view(c *ui.Context) {
 	if s.canGoBack() && (c.Shortcut(0, ui.KeyBack) || c.Shortcut(0, ui.KeyEscape)) {
 		s.goBack()
 	}
-	ui.Themed(c.Key("shell"), appTheme(c)).Fill().Background(colBG).Children(func() {
+	// The root paints the safe area too, including above native video and camera views.
+	c.SetTheme(appTheme(c))
+	ui.Column(c.Key("shell")).Fill().Children(func() {
 		ui.Column(c).Fill().LinearGradient(backdrop).TextColor(colText).Children(func() {
 			// Overlay pages replace the tabs wholesale; the tab
 			// states underneath stay alive for the return.

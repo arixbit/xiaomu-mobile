@@ -6,6 +6,47 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestPageHeadersUseTopInsetOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		label string
+		open  func(*shell)
+	}{
+		{"home", "搜索影片、演员…", func(s *shell) { s.tab = tabHome }},
+		{"library", "我的追剧", func(s *shell) { s.tab = tabLibrary }},
+		{"live", "直播频道", func(s *shell) { s.tab = tabLive }},
+		{"settings", "小幕", func(s *shell) { s.tab = tabSettings }},
+		{"cloud accounts", "网盘账号", func(s *shell) { s.tab, s.settings.panOpen = tabSettings, true }},
+		{"search", "‹", func(s *shell) { s.search.open = true }},
+		{"detail", "‹", func(s *shell) { s.detail = &detailState{hint: "示例", loading: true} }},
+		{"QR scanner", "扫码导入", func(s *shell) { s.scan = &scanState{} }},
+		{"portrait player", "‹", func(s *shell) { s.player = &playerState{opening: true} }},
+		{"fullscreen player", "‹", func(s *shell) { s.player = &playerState{opening: true, fullscreen: true} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const topInset = 24
+			s := fakeShell()
+			tc.open(s)
+			tt := ui.NewTester(s.view, 320, 700)
+			base, ok := tt.Find(tc.label)
+			if !ok {
+				t.Fatalf("header control %q is missing", tc.label)
+			}
+
+			tt.SetInsets(topInset, 0, 16, 0)
+			inset, ok := tt.Find(tc.label)
+			if !ok || inset.Y-base.Y != topInset {
+				t.Fatalf("%q should move down by one top inset: base %+v, with inset %+v", tc.label, base, inset)
+			}
+
+			bg := tt.Image().RGBAAt(160, topInset/4)
+			if bg.R != colBG.R || bg.G != colBG.G || bg.B != colBG.B || bg.A != colBG.A {
+				t.Errorf("top inset background = %v, want %v", bg, colBG)
+			}
+		})
+	}
+}
+
 func TestNarrowPageRowsStayInsideTheirMargins(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
