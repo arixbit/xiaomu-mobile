@@ -10,6 +10,7 @@ import (
 	"context"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/app"
@@ -22,6 +23,9 @@ const (
 	tabLive
 	tabSettings
 )
+
+// Bottom padding lets the last item scroll clear of the floating tab bar.
+const tabPageBottomPadding = 96
 
 type shell struct {
 	win      *mygo.Window
@@ -108,7 +112,6 @@ func (s *shell) view(c *ui.Context) {
 	})
 }
 
-// Keep the capsule below the page viewport so cards cannot scroll beneath its tap targets.
 func (s *shell) tabBar(c *ui.Context) {
 	_, _, bottom, _ := c.SafeArea()
 	if bottom > 120 { // keyboard up
@@ -118,9 +121,9 @@ func (s *shell) tabBar(c *ui.Context) {
 		(s.tab == tabLive && s.live.importOpen) {
 		return
 	}
-	bar := ui.Row(c).Margin(2, 20, 10, 20).Shrink(0).
-		Background(colTabGlass).Border(1, colGlassBrd12).Radius(999).
-		InsetShadow(0, 1, 0, 0, colGlassHi).Shadow(0, 18, 40, 0, colGlassShadow).
+	bar := ui.Row(c).Absolute().Left(20).Right(20).Bottom(10).
+		Material(glass.Glass{}).Border(1, ui.Transparent).Radius(999).
+		Shadow(0, 18, 40, 0, colGlassShadow).
 		Padding(5, 5).Gap(4).Role(ui.RoleTabList)
 	bar.Children(func() {
 		for i, t := range shellTabs {

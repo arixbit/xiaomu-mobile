@@ -7,6 +7,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
@@ -74,7 +75,7 @@ func (s *shell) homeView(c *ui.Context) {
 				Background(colAccentSft).Radius(8).Padding(8, 12).Margin(8, 16, 0, 16)
 		}
 		pageScroll(c).Children(func() {
-			ui.Column(c).FillWidth().Padding(0, 0, 16, 0).Children(func() {
+			ui.Column(c).FillWidth().Padding(0, 0, tabPageBottomPadding, 0).Children(func() {
 				s.homeSections(c)
 			})
 		})
@@ -93,8 +94,8 @@ func (s *shell) homeHeader(c *ui.Context) {
 			ui.Text(c, "小幕").FontSize(19).Bold().LetterSpacing(1.1).TextColor(colText).Shrink(0)
 		})
 		box := ui.Row(c).Grow(1).Basis(0).Height(38).AlignItems(ui.Center).Gap(8).
-			Background(colGlassSearch).Border(1, colGlassBrd12).Radius(999).
-			InsetShadow(0, 1, 0, 0, colGlassHi).Shadow(0, 12, 32, 0, ui.RGBA(2, 6, 24, 0.35)).
+			Material(glass.Glass{}).Border(1, ui.Transparent).Radius(999).
+			Shadow(0, 12, 32, 0, ui.RGBA(2, 6, 24, 0.35)).
 			Padding(0, 13)
 		box.Children(func() {
 			iconBox(c, 20, colMuted, iconSearch)

@@ -1,10 +1,7 @@
 // Shared prototype components: chips, option rows, the bottom
 // sheet shell, the custom switch, form fields and the stroked SVG
 // icons — one implementation per prototype class (.chip, .opt,
-// .sheet, .switch, .field, .svgi) reused across pages. Liquid
-// Glass blur is a platform limit (no backdrop-filter API); glass
-// surfaces use the prototype tints + border + inset highlight +
-// shadow instead.
+// .sheet, .switch, .field, .svgi) reused across pages.
 package main
 
 import (

@@ -307,10 +307,16 @@ func favCards(favorites []app.FavoriteView) []favCard {
 	return cards
 }
 
-// chartKinds are the 豆瓣榜单 tabs in prototype order （电影/电视/综艺）.
-var chartKinds = []douban.Kind{douban.Movie, douban.TV, douban.Show}
-
-var chartLabels = []string{"电影", "电视", "综艺"}
+var chartTabs = [...]struct {
+	label string
+	kind  douban.Kind
+}{
+	{"电影", douban.Movie},
+	{"电视", douban.TV},
+	{"综艺", douban.Show},
+	{"动画", douban.Animation},
+	{"纪录片", douban.Documentary},
+}
 
 // chartErrorText is the 豆瓣榜单 failure line (no cached feed).
 func chartErrorText(err error) string {

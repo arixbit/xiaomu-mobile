@@ -119,14 +119,15 @@ func TestFavCards(t *testing.T) {
 }
 
 func TestChartKindsOrder(t *testing.T) {
-	if len(chartKinds) != 3 || len(chartLabels) != 3 {
-		t.Fatalf("kinds=%v labels=%v", chartKinds, chartLabels)
+	kinds := [...]douban.Kind{douban.Movie, douban.TV, douban.Show, douban.Animation, douban.Documentary}
+	labels := [...]string{"电影", "电视", "综艺", "动画", "纪录片"}
+	if len(chartTabs) != len(kinds) {
+		t.Fatalf("tabs = %v", chartTabs)
 	}
-	if chartKinds[0] != douban.Movie || chartKinds[1] != douban.TV || chartKinds[2] != douban.Show {
-		t.Errorf("kinds = %v", chartKinds)
-	}
-	if chartLabels[0] != "电影" || chartLabels[1] != "电视" || chartLabels[2] != "综艺" {
-		t.Errorf("labels = %v", chartLabels)
+	for i, tab := range chartTabs {
+		if tab.kind != kinds[i] || tab.label != labels[i] {
+			t.Errorf("tab %d = %v, want %q / %q", i, tab, labels[i], kinds[i])
+		}
 	}
 }
 

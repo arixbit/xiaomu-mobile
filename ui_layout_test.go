@@ -1,6 +1,10 @@
 package main
 
 import (
+	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -143,6 +147,132 @@ func TestTabsCanBeTappedWithSystemInsets(t *testing.T) {
 		tt.Frame()
 		if s.tab != target.tab {
 			t.Fatalf("tap on %q left tab index at %d", target.label, s.tab)
+		}
+	}
+}
+
+func TestHomePostersScrollBehindTabBar(t *testing.T) {
+	const cover = "https://example.com/overlay-test.png"
+	bitmap := image.NewRGBA(image.Rect(0, 0, 30, 42))
+	draw.Draw(bitmap, bitmap.Bounds(), image.NewUniform(color.RGBA{R: 240, A: 255}), image.Point{}, draw.Src)
+	posters.mu.Lock()
+	posters.entries[cover] = &posterEntry{src: ui.NewBitmap(bitmap)}
+	posters.mu.Unlock()
+	t.Cleanup(func() {
+		posters.mu.Lock()
+		delete(posters.entries, cover)
+		posters.mu.Unlock()
+	})
+
+	s := fakeShell()
+	s.home.hot = nil
+	for i := 1; i <= 24; i++ {
+		s.home.hot = append(s.home.hot, hotCard{Title: fmt.Sprintf("示例 %d", i), Cover: cover, Meta: "样本"})
+	}
+	s.home.hot[len(s.home.hot)-1].Meta = "最后一条简介"
+	tt := ui.NewTester(s.view, 390, 844)
+	tt.SetInsets(54, 0, 34, 0)
+	tab, ok := tt.Find("片库")
+	if !ok {
+		t.Fatal("missing tab bar")
+	}
+	tt.Scroll(190, 500, 0, 100)
+	x, y := int(tab.X+tab.W/4), int(tab.Y+tab.H*0.75)
+	withPoster := tt.Image().RGBAAt(x, y)
+
+	tt.Scroll(190, 500, 0, 2000)
+	last, ok := tt.Find("最后一条简介")
+	if !ok || last.Y+last.H > tab.Y-8 {
+		t.Fatalf("last poster must scroll fully above the tab bar: %+v, tab %+v", last, tab)
+	}
+	withoutPoster := tt.Image().RGBAAt(x, y)
+	if int(withPoster.R)-int(withoutPoster.R) < 25 {
+		t.Fatalf("red poster should show through the glass: with poster %v, at scroll end %v", withPoster, withoutPoster)
+	}
+
+	tt.Scroll(190, 500, 0, -2000)
+	tt.Scroll(190, 500, 0, 100)
+	tt.FingerDown(float32(x), float32(y))
+	tt.FingerUp(float32(x), float32(y))
+	tt.Frame()
+	if s.tab != tabLibrary || s.search.open {
+		t.Fatal("tap on the glass should open the tab above the poster")
+	}
+}
+
+func TestOtherTabPagesScrollBehindTabBar(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		tab  int
+		last string
+	}{
+		{"片库", tabLibrary, "榜单片尾"},
+		{"直播", tabLive, "最后一个频道"},
+		{"设置", tabSettings, disclaimerText},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := fakeShell()
+			s.tab = tc.tab
+			s.settings.aboutOpen = true
+			for range 4 {
+				s.library.charts[0] = append(s.library.charts[0], hotCard{Title: "示例电影"})
+				s.live.groups[0].Channels = append(s.live.groups[0].Channels, liveChannelRow{Name: "示例频道"})
+			}
+			s.library.charts[0] = append(s.library.charts[0], hotCard{Title: "榜单片尾"})
+			s.live.groups[0].Channels = append(s.live.groups[0].Channels, liveChannelRow{Name: "最后一个频道"})
+
+			tt := ui.NewTester(s.view, 320, 480)
+			tt.SetInsets(24, 0, 24, 0)
+			tab, ok := tt.Find("主页")
+			if !ok {
+				t.Fatal("missing tab bar")
+			}
+			before := tt.Image()
+			tt.Scroll(160, 210, 0, 2000)
+			last, ok := tt.Find(tc.last)
+			if !ok || last.Y < 24 || last.Y+last.H > tab.Y-8 {
+				t.Fatalf("last item should be fully visible above the tab bar: %+v, tab %+v", last, tab)
+			}
+			after := tt.Image()
+			for y := int(tab.Y + tab.H/2); y < int(tab.Y+tab.H-3); y++ {
+				for x := 40; x < 280; x++ {
+					if before.RGBAAt(x, y) != after.RGBAAt(x, y) {
+						return
+					}
+				}
+			}
+			t.Fatal("the content visible through the tab bar should change when scrolling")
+		})
+	}
+}
+
+func TestLibraryChartTabsFillOneRowAndSwitchCharts(t *testing.T) {
+	s := fakeShell()
+	s.tab = tabLibrary
+	titles := [...]string{"电影榜样本", "电视榜样本", "综艺榜样本", "动画榜样本", "纪录片榜样本"}
+	for i, title := range titles {
+		s.library.chartLoaded[i] = true
+		s.library.charts[i] = []hotCard{{Title: title}}
+	}
+	tt := ui.NewTester(s.view, 320, 700)
+	first, ok := tt.Find("电影")
+	if !ok || first.X != 16 {
+		t.Fatalf("first chart chip should start at the left margin: %+v", first)
+	}
+	for i, label := range []string{"电影", "电视", "综艺", "动画", "纪录片"} {
+		r, ok := tt.Find(label)
+		if !ok || r.Y != first.Y || r.W != first.W {
+			t.Fatalf("chart chip %q should have the same width and row as the first: %+v, first %+v", label, r, first)
+		}
+		if i == len(titles)-1 && r.X+r.W != 304 {
+			t.Fatalf("last chart chip should reach the right margin: %+v", r)
+		}
+		x, y := r.X+r.W/2, r.Y+r.H/2
+		tt.FingerDown(x, y)
+		tt.FingerUp(x, y)
+		tt.Frame()
+		if !tt.HasText(titles[i]) {
+			t.Fatalf("tapping %q should show %q", label, titles[i])
 		}
 	}
 }

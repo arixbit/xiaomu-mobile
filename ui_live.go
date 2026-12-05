@@ -64,7 +64,7 @@ func (s *shell) liveView(c *ui.Context) {
 					Background(colAccentSft).Radius(8).Padding(8, 12).Margin(0, 16, 8, 16)
 			}
 			pageScroll(c).Children(func() {
-				ui.Column(c).FillWidth().Padding(0, 0, 16, 0).Children(func() {
+				ui.Column(c).FillWidth().Padding(0, 0, tabPageBottomPadding, 0).Children(func() {
 					s.liveBody(c)
 				})
 			})
