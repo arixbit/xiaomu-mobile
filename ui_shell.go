@@ -167,7 +167,8 @@ func background(fn func(ctx context.Context)) context.CancelFunc {
 // canGoBack reports whether the system back key has somewhere to go.
 func (s *shell) canGoBack() bool {
 	return s.player != nil || s.scan != nil || s.detail != nil ||
-		s.search.open || s.settings.sheet != setSheetNone || s.tab != tabHome
+		s.search.open || s.settings.sheet != setSheetNone ||
+		s.settings.panOpen || s.live.importOpen || s.tab != tabHome
 }
 
 // goBack unwinds one level of UI, innermost first.
@@ -188,10 +189,16 @@ func (s *shell) goBack() {
 		}
 	case s.scan != nil:
 		s.closeScan()
+	case s.detail != nil && s.detail.epsOpen:
+		s.detail.epsOpen = false
 	case s.detail != nil:
 		s.detail = nil
 	case s.search.open:
 		s.search.open = false
+	case s.settings.panOpen:
+		s.settings.panOpen = false
+	case s.live.importOpen:
+		s.live.importOpen = false
 	case s.settings.sheet != setSheetNone:
 		s.settings.sheet = setSheetNone
 	case s.tab != tabHome:
