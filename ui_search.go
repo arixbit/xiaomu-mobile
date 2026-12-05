@@ -131,8 +131,7 @@ func (s *shell) searchTitle(title string) {
 func (s *shell) searchView(c *ui.Context) {
 	ui.Column(c).Fill().Children(func() {
 		// Header: ‹ + capsule search box (prototype s-search).
-		top, _, _, _ := c.SafeArea()
-		ui.Row(c).FillWidth().Padding(8+top, 16, 4, 6).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.Row(c).FillWidth().Padding(8, 16, 4, 6).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
 			if ui.Text(c, "‹").FontSize(22).TextColor(colText).Padding(6, 8).Shrink(0).Clicked() {
 				s.closeSearch()
 			}
