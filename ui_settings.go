@@ -429,8 +429,8 @@ func (s *shell) importSheet(c *ui.Context) {
 		if ghostButton(c, "📋 从剪贴板粘贴").Clicked() {
 			s.pasteInto(&s.settings.importURL)
 		}
-		if ghostButton(c, "📷 扫码导入（二期）").Clicked() {
-			s.settings.notice = "扫码导入排在二期，先粘贴地址导入"
+		if ghostButton(c, "📷 扫码导入").Clicked() {
+			s.openScan(false)
 		}
 		label := "导入"
 		if s.settings.importing {
@@ -451,6 +451,9 @@ func (s *shell) importLiveSheetSettings(c *ui.Context) {
 		in.Keyboard(ui.KeyboardURL).ReturnKey(ui.ReturnGo)
 		if ghostButton(c, "📋 从剪贴板粘贴").Clicked() {
 			s.pasteInto(&s.settings.importLiveURL)
+		}
+		if ghostButton(c, "📷 扫码导入").Clicked() {
+			s.openScan(true)
 		}
 		label := "导入"
 		if s.settings.importingLive {
