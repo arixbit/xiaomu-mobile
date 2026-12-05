@@ -227,7 +227,7 @@ func (s *shell) settingsMain(c *ui.Context) {
 				Background(colAccentSft).Radius(8).Padding(8, 12).Margin(8, 16, 0, 16)
 		}
 		pageScroll(c).Children(func() {
-			ui.Column(c).FillWidth().Padding(0, 0, 16, 0).Children(func() {
+			ui.Column(c).FillWidth().Padding(0, 0, tabPageBottomPadding, 0).Children(func() {
 				s.brandBlock(c)
 				if s.settings.loading && len(s.settings.configs) == 0 {
 					ui.Text(c, "加载中…").FontSize(14).TextColor(colMuted).Padding(16, 16)

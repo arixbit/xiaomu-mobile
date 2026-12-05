@@ -1,9 +1,8 @@
 // Design tokens from the finalized mobile prototype
 // (~/workspace/xiaomu/mobile-prototype/index.html + MOTION.md) and the
 // desktop palette (xiaomu-desktop cmd/xiaomu/theme.go). Style A:
-// Apple-native, Liquid Glass only on floating controls (tab bar,
-// search, panels), content flat. The glass blur itself is not landed
-// yet — floating surfaces use the prototype's translucent tints.
+// Apple-native, Liquid Glass on the home search and floating tab bar,
+// with translucent tints on the other floating surfaces.
 package main
 
 import (
@@ -36,7 +35,7 @@ var (
 	colPlaceholder = ui.Hex("#1a2138")
 	colSyn         = ui.Hex("#d6dbe8") // .dsyn
 
-	// Floating-control tints (prototype --glass-*; blur pending).
+	// Floating-control tints (prototype --glass-*).
 	colGlassPanel  = ui.RGBA(13, 17, 28, 0.84)
 	colGlassSearch = ui.RGBA(9, 14, 28, 0.62)
 	colGlassBorder = ui.RGBA(255, 255, 255, 0.13)

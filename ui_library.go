@@ -1,5 +1,5 @@
 // The library page （片库）: 我的追剧 horizontal strip + 豆瓣榜单
-// with 电影/电视/综艺 tabs over a 4-column poster grid — wired to
+// with category tabs over a 4-column poster grid — wired to
 // app.Service with async loads, same pattern as the home page.
 // Poster taps show the not-yet notice: the detail page is a later
 // task.
@@ -20,10 +20,10 @@ type libraryState struct {
 	favsErr     string
 
 	chartTab     int
-	charts       [3][]hotCard
-	chartLoaded  [3]bool
-	chartLoading [3]bool
-	chartErr     [3]string
+	charts       [len(chartTabs)][]hotCard
+	chartLoaded  [len(chartTabs)]bool
+	chartLoading [len(chartTabs)]bool
+	chartErr     [len(chartTabs)]string
 
 	notice string
 }
@@ -52,12 +52,12 @@ func (s *shell) loadFavorites() {
 }
 
 func (s *shell) loadChart(tab int) {
-	if tab < 0 || tab >= len(chartKinds) || s.library.chartLoading[tab] {
+	if tab < 0 || tab >= len(chartTabs) || s.library.chartLoading[tab] {
 		return
 	}
 	s.library.chartLoading[tab] = true
 	s.library.chartErr[tab] = ""
-	kind := chartKinds[tab]
+	kind := chartTabs[tab].kind
 	go func() {
 		feed, err := s.svc.DoubanFeed(context.Background(), kind, false)
 		s.update(func() {
@@ -82,7 +82,7 @@ func (s *shell) libraryView(c *ui.Context) {
 				Background(colAccentSft).Radius(8).Padding(8, 12).Margin(8, 16, 0, 16)
 		}
 		pageScroll(c).Children(func() {
-			ui.Column(c).FillWidth().Padding(0, 0, 16, 0).Children(func() {
+			ui.Column(c).FillWidth().Padding(0, 0, tabPageBottomPadding, 0).Children(func() {
 				sectionTitle(c, "我的追剧")
 				s.favoritesSection(c)
 				sectionTitle(c, "豆瓣榜单")
@@ -164,10 +164,11 @@ func (s *shell) openFavorite(card favCard) {
 }
 
 func (s *shell) chartSection(c *ui.Context) {
-	// Prototype .charttabs: three chips （电影/电视/综艺）.
 	ui.Row(c).FillWidth().Padding(10, 16, 0, 16).Gap(8).Children(func() {
-		for i, label := range chartLabels {
-			if chip(c.Key(i), label, s.library.chartTab == i).Clicked() && s.library.chartTab != i {
+		for i, tab := range chartTabs {
+			item := chip(c.Key(i), tab.label, s.library.chartTab == i).
+				Grow(1).Basis(0).MinWidth(0).Padding(5, 4).TextAlign(ui.Center)
+			if item.Clicked() && s.library.chartTab != i {
 				s.library.chartTab = i
 				if !s.library.chartLoaded[i] {
 					s.loadChart(i)
