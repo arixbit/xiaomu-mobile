@@ -12,4 +12,7 @@ android {
 }
 
 dependencies {
+    // Spider jars link against OkHttp at runtime (the host provides it,
+    // as in TVBox). OkHttp is Apache-2.0.
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }
