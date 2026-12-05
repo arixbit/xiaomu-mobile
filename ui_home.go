@@ -149,13 +149,21 @@ func sectionTitle(c *ui.Context, title string) {
 	ui.Text(c, title).FontSize(16).Bold().TextColor(colText).Padding(16, 16, 4, 16)
 }
 
-// cwCardView: 148pt top-bottom card — 16:9 still, title, episode,
-// progress bar below (prototype final continue-watching rules).
+// cwCardView: top-bottom card sized so 2.5 show per row — 16:9 still,
+// title, episode, progress bar below (prototype final rules).
 func (s *shell) cwCardView(c *ui.Context, card cwCard) {
-	const w = 148
+	width, _ := c.Size()
+	_, right, _, left := c.SafeArea()
+	w := (width-left-right-16)/2.5 - 10
+	if w < 110 {
+		w = 110
+	}
+	if w > 200 {
+		w = 200
+	}
 	col := ui.Column(c).Width(w).Shrink(0).Gap(4)
 	col.Children(func() {
-		thumb := ui.Box(c).Width(w).Height(83).Radius(9).Clip().Background(colPlaceholder)
+		thumb := ui.Box(c).Width(w).Height(w * 9 / 16).Radius(9).Clip().Background(colPlaceholder)
 		thumb.Children(func() {
 			if card.Pic != "" {
 				posterImage(c, card.Pic, 450).Fill()
