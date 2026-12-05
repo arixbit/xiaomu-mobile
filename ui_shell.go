@@ -39,6 +39,7 @@ type shell struct {
 	// origin tab, whose state is untouched) and the player.
 	detail *detailState
 	player *playerState
+	scan   *scanState
 }
 
 func newShell(svc *app.Service, pb *playback.Service) *shell {
@@ -66,6 +67,10 @@ func (s *shell) view(c *ui.Context) {
 			// states underneath stay alive for the return.
 			if s.player != nil {
 				s.playerView(c)
+				return
+			}
+			if s.scan != nil {
+				s.scanView(c)
 				return
 			}
 			if s.detail != nil {
