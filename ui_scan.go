@@ -71,7 +71,8 @@ func (s *shell) closeScan() {
 func (s *shell) scanView(c *ui.Context) {
 	st := s.scan
 	ui.Column(c).Fill().Children(func() {
-		ui.Row(c).FillWidth().Padding(10, 16, 6, 16).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
+		top, _, _, _ := c.SafeArea()
+		ui.Row(c).FillWidth().Padding(10+top, 16, 6, 16).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
 			if ui.Text(c, "‹ 返回").FontSize(16).TextColor(colText).Clicked() {
 				s.closeScan()
 			}
