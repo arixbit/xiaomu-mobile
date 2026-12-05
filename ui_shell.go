@@ -61,6 +61,12 @@ func (s *shell) update(fn func()) {
 }
 
 func (s *shell) view(c *ui.Context) {
+	// Android's system back arrives as KeyEscape then KeyBack; take it
+	// only when there is somewhere to go back to, so at the root the
+	// system still exits the app.
+	if s.canGoBack() && (c.Shortcut(0, ui.KeyBack) || c.Shortcut(0, ui.KeyEscape)) {
+		s.goBack()
+	}
 	ui.Themed(c.Key("shell"), appTheme(c)).Fill().Background(colBG).Children(func() {
 		ui.Column(c).Fill().LinearGradient(backdrop).TextColor(colText).Children(func() {
 			// Overlay pages replace the tabs wholesale; the tab
@@ -156,4 +162,39 @@ func background(fn func(ctx context.Context)) context.CancelFunc {
 	ctx, cancel := context.WithCancel(context.Background())
 	go fn(ctx)
 	return cancel
+}
+
+// canGoBack reports whether the system back key has somewhere to go.
+func (s *shell) canGoBack() bool {
+	return s.player != nil || s.scan != nil || s.detail != nil ||
+		s.search.open || s.settings.sheet != setSheetNone || s.tab != tabHome
+}
+
+// goBack unwinds one level of UI, innermost first.
+func (s *shell) goBack() {
+	switch {
+	case s.player != nil:
+		p := s.player
+		switch {
+		case p.locked:
+			// Locked: back does nothing; the floating unlock button
+			// is the way out.
+		case p.panel != panelNone:
+			p.panel = panelNone
+		case p.fullscreen:
+			s.exitFullscreen(p)
+		default:
+			s.closePlayer()
+		}
+	case s.scan != nil:
+		s.closeScan()
+	case s.detail != nil:
+		s.detail = nil
+	case s.search.open:
+		s.search.open = false
+	case s.settings.sheet != setSheetNone:
+		s.settings.sheet = setSheetNone
+	case s.tab != tabHome:
+		s.tab = tabHome
+	}
 }
