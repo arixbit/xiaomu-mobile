@@ -85,7 +85,8 @@ func (s *shell) homeView(c *ui.Context) {
 // side by side (prototype home top bar). The capsule is a button
 // into the search page, not an input.
 func (s *shell) homeHeader(c *ui.Context) {
-	ui.Row(c).FillWidth().Padding(10, 16, 6, 16).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
+	top, _, _, _ := c.SafeArea()
+	ui.Row(c).FillWidth().Padding(10+top, 16, 6, 16).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
 		ui.Row(c).Gap(7).AlignItems(ui.Center).Shrink(0).Children(func() {
 			if src := logoImage(); src != nil {
 				ui.Image(c, src).Size(26, 26).Radius(6).Shrink(0)

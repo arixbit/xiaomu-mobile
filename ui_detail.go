@@ -222,7 +222,7 @@ func (s *shell) detailHeader(c *ui.Context, d *detailState) {
 		back := ui.Text(c, "‹").FontSize(17).TextColor(colText).TextAlign(ui.Center).
 			Background(colBackBtnBG).Border(1, colBackBtnBd).Radius(18).
 			Size(36, 36).Padding(6, 0).
-			Absolute().Left(14).Top(12)
+			Absolute().Left(14).Top(12 + top)
 		if back.Clicked() {
 			s.closeDetail()
 		}

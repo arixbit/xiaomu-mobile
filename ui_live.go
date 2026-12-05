@@ -52,7 +52,8 @@ func (s *shell) liveView(c *ui.Context) {
 	}
 	ui.Box(c).Fill().Children(func() {
 		ui.Column(c).Fill().Children(func() {
-			ui.Row(c).FillWidth().Padding(10, 16, 6, 16).AlignItems(ui.Center).Shrink(0).Children(func() {
+			top, _, _, _ := c.SafeArea()
+			ui.Row(c).FillWidth().Padding(10+top, 16, 6, 16).AlignItems(ui.Center).Shrink(0).Children(func() {
 				ui.Text(c, "直播频道").FontSize(18).Bold().TextColor(colText)
 				ui.Box(c).Grow(1).Basis(0)
 				if chip(c, "导入频道表", false).Clicked() {

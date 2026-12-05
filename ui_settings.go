@@ -227,7 +227,8 @@ func (s *shell) settingsMain(c *ui.Context) {
 				Background(colAccentSft).Radius(8).Padding(8, 12).Margin(8, 16, 0, 16)
 		}
 		pageScroll(c).Children(func() {
-			ui.Column(c).FillWidth().Padding(0, 0, 16, 0).Children(func() {
+			top, _, _, _ := c.SafeArea()
+			ui.Column(c).FillWidth().Padding(top, 0, 16, 0).Children(func() {
 				s.brandBlock(c)
 				if s.settings.loading && len(s.settings.configs) == 0 {
 					ui.Text(c, "加载中…").FontSize(14).TextColor(colMuted).Padding(16, 16)
@@ -636,7 +637,8 @@ func (s *shell) sitesList(c *ui.Context, configID int64) {
 
 func (s *shell) panPage(c *ui.Context) {
 	ui.Column(c).Fill().Children(func() {
-		ui.Row(c).FillWidth().Padding(10, 16, 4, 6).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
+		top, _, _, _ := c.SafeArea()
+		ui.Row(c).FillWidth().Padding(10+top, 16, 4, 6).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
 			if ui.Text(c, "‹").FontSize(22).TextColor(colText).Padding(6, 8).Shrink(0).Clicked() {
 				s.settings.panOpen = false
 			}
