@@ -15,17 +15,14 @@ func skelLineFill(c *ui.Context, h float32) {
 	ui.Box(c).FillWidth().Height(h).Radius(4).Background(colPlaceholder)
 }
 
-// skelPosterGrid mirrors posterCell: 3/4.2 poster + two title lines
-// (MinHeight 32) + one meta line, in the shared 4-column grid.
+// skelPosterGrid mirrors posterCell: 3/4.2 poster + one title line
+// + one meta line, in the shared 4-column grid.
 func skelPosterGrid(c *ui.Context) {
 	posterGrid(c).Children(func() {
 		for i := 0; i < 8; i++ {
 			ui.Column(c.Key(i)).Gap(4).Children(func() {
 				ui.Box(c).FillWidth().AspectRatio(3.0 / 4.2).Radius(9).Background(colPlaceholder)
-				ui.Column(c).Height(32).Gap(6).Children(func() {
-					skelLineFill(c, 11)
-					ui.Box(c).WidthPercent(60).Height(11).Radius(4).Background(colPlaceholder)
-				})
+				skelLineFill(c, 11)
 				skelLine(c, 36, 10)
 			})
 		}

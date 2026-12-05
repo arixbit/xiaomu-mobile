@@ -265,9 +265,9 @@ func posterCell(c *ui.Context, card hotCard) ui.Element {
 				posterImage(c, card.Cover, 300).Fill()
 			}
 		})
-		ui.Text(c, card.Title).FontSize(12).TextColor(colText).LineHeight(1.3).MinHeight(32).MaxLines(2)
+		ui.Text(c, card.Title).FontSize(12).TextColor(colText).SingleLine().MaxLines(1)
 		if card.Meta != "" {
-			ui.Text(c, card.Meta).FontSize(11).TextColor(colMuted).SingleLine().MaxLines(1)
+			ui.Text(c, card.Meta).FontSize(10).TextColor(colMuted).SingleLine().MaxLines(1)
 		}
 	})
 	return col
