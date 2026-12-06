@@ -1269,19 +1269,20 @@ func landscapeFrameBottom(bottom float32) float32 {
 
 func (s *shell) landscapeDrawer(c *ui.Context, p *playerState, pictureWidth float32) {
 	_, right, bottom, _ := c.SafeArea()
+	const gutter = 8
 	title := "弹幕匹配"
 	if p.panel == panelEpisodes {
 		title = "选集"
 	}
 	ui.Row(c).Absolute().Left(pictureWidth).Right(0).Top(0).Height(landscapeHeaderBand).
-		Padding(landscapeHeaderTop, 16+right, 0, 16).AlignItems(ui.Start).Children(func() {
+		Padding(landscapeHeaderTop, gutter+right, 0, gutter).AlignItems(ui.Start).Children(func() {
 		s.panelHeader(c, p, title, landscapeHeaderSize)
 	})
 	// The body lines up with the picture. Its black is only a light veil;
 	// the header band above stays solid black with the title row.
 	ui.Column(c.Key(p.panel)).Absolute().Left(pictureWidth).Right(0).
 		Top(landscapeHeaderBand).Bottom(landscapeFrameBottom(bottom)).
-		Padding(8, 16+right, 4, 16).
+		Padding(8, gutter+right, 4, gutter).
 		Background(ui.RGBA(0, 0, 0, 0.10)).Clip().
 		Role(ui.RoleGroup).Label(title).Children(func() {
 		pageScroll(c).Scrollbars(false).Children(func() {
@@ -1449,12 +1450,13 @@ func (s *shell) danmakuMatchBody(c *ui.Context, p *playerState, landscape bool) 
 		ui.Row(c.Key(i)).FillWidth().AlignItems(ui.Center).Gap(8).Padding(6, 10).
 			Background(ui.RGBA(255, 255, 255, 0.05)).Border(1, ui.RGBA(255, 255, 255, 0.08)).
 			Radius(12).Margin(0, 0, 5, 0).Children(func() {
-			ui.Text(c, plat).FontSize(11).TextColor(colAccentLt).Background(colAccentSft).
-				Radius(999).Padding(3, 9).Shrink(0)
-			ui.Text(c, title).FontSize(12.5).TextColor(colText).Grow(1).Basis(0).MinWidth(0).SingleLine().MaxLines(1)
-			if landscape && p.dmSourceID != "" && cand.ID == p.dmSourceID {
-				ui.Text(c, fmt.Sprintf("弹幕 %d", len(p.dmRaw))).FontSize(11).TextColor(colMuted).Shrink(0)
-			}
+			danmakuPlatformMark(c, plat)
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
+				danmakuScrollingTitle(c, title)
+				if p.dmSourceID != "" && cand.ID == p.dmSourceID {
+					ui.Text(c, fmt.Sprintf("弹幕 %d", len(p.dmRaw))).FontSize(11).TextColor(colMuted)
+				}
+			})
 			if danmakuUseButton(c, "使用 "+plat+" "+title, p.dmPicking).Clicked() {
 				s.pickDanmakuCandidate(p, cand)
 			}

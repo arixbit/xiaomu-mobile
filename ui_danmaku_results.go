@@ -1,0 +1,73 @@
+package main
+
+import (
+	"embed"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+//go:embed resources/icons/danmaku/*.jpg resources/icons/danmaku/*.png
+var danmakuMarkFiles embed.FS
+
+var danmakuPlatformMarks = map[string]ui.ImageSource{
+	"B站":   danmakuMark("bilibili.jpg"),
+	"爱奇艺":  danmakuMark("iqiyi.jpg"),
+	"芒果TV": danmakuMark("mango.png"),
+	"腾讯视频": danmakuMark("tencent.png"),
+	"优酷":   danmakuMark("youku.jpg"),
+}
+
+func danmakuMark(name string) ui.ImageSource {
+	data, _ := danmakuMarkFiles.ReadFile("resources/icons/danmaku/" + name)
+	image, _ := ui.DecodeImage(data)
+	return image
+}
+
+func danmakuPlatformMark(c *ui.Context, name string) {
+	if mark := danmakuPlatformMarks[name]; mark != nil {
+		ui.Image(c, mark).Size(24, 24).Radius(5).Shrink(0).Role(ui.RoleImage).Label(name)
+		return
+	}
+	ui.Text(c, name).FontSize(11).TextColor(colAccentLt).MaxWidth(44).SingleLine().Shrink(0)
+}
+
+func danmakuScrollingTitle(c *ui.Context, title string) {
+	const fontSize = 12.5
+	if c.Preferences().ReduceMotion {
+		ui.Text(c, title).FillWidth().FontSize(fontSize).TextColor(colText)
+		return
+	}
+	const pause = time.Second
+	const speed = 32 // DIPs per second
+	box := ui.Box(c).FillWidth().Height(18).Role(ui.RoleGroup).Label(title)
+	start := ui.Local(box, title, func() time.Time { return time.Time{} })
+	span := ui.Span{Text: title, Size: fontSize, Color: colText}
+	box.Draw(func(p *ui.Painter, r ui.Rect) {
+		w, h := p.MeasureText(0, span)
+		overflow := w - r.W
+		var offset float32
+		if overflow > 0 && r.W > 0 {
+			now := p.Now()
+			if start.IsZero() {
+				*start = now
+			}
+			travel := time.Duration(float64(overflow) / speed * float64(time.Second))
+			period := travel + 2*pause
+			elapsed := now.Sub(*start) % period
+			switch {
+			case elapsed < pause:
+				p.After(pause - elapsed)
+			case elapsed < pause+travel:
+				offset = float32((elapsed - pause).Seconds() * speed)
+				p.AnimationFrameRate(30)
+			default:
+				offset = overflow
+				p.After(period - elapsed)
+			}
+		}
+		p.Clip(r, 0, func() {
+			p.RichText(r.X-offset, r.Y+(r.H-h)/2, 0, span)
+		})
+	})
+}
