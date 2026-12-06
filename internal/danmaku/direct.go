@@ -167,6 +167,15 @@ func (p *directProvider) Search(ctx context.Context, title, episode string) ([]E
 		return nil, nil
 	}
 	targetEp, _ := strconv.Atoi(strings.TrimSpace(episode))
+	episodes, err := p.search(ctx, title, targetEp)
+	if err == nil && len(episodes) == 0 && targetEp > 0 && ctx.Err() == nil {
+		// 360 can return different series metadata for a title plus an episode number.
+		return p.search(ctx, title+" "+strconv.Itoa(targetEp), targetEp)
+	}
+	return episodes, err
+}
+
+func (p *directProvider) search(ctx context.Context, title string, targetEp int) ([]Episode, error) {
 	searchURL := fmt.Sprintf("%s/index?force_v=1&kw=%s&from=&pageno=1&v_ap=1&tab=all",
 		strings.TrimRight(p.endpoints.so360, "/"), url.QueryEscape(title))
 	data, err := p.get(ctx, searchURL, nil)
@@ -1166,11 +1175,11 @@ func (p *directProvider) youkuComments(ctx context.Context, vid string) ([]Comme
 
 func (p *directProvider) youkuProbeComments(ctx context.Context, vid, tk, tkEnc string) ([]Comment, error) {
 	var (
-		all        []Comment
-		firstErr   error
-		succeeded  int
-		emptyRun   int
-		foundAny   bool
+		all       []Comment
+		firstErr  error
+		succeeded int
+		emptyRun  int
+		foundAny  bool
 	)
 	for i := range youkuFallbackWindows {
 		if ctx.Err() != nil {

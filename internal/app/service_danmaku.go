@@ -110,19 +110,28 @@ func (s *Service) DanmakuMatch(ctx context.Context, title, episode string) (Danm
 	}, nil
 }
 
-// DanmakuSearch is the manual search: candidates for a keyword,
-// all episodes (the desktop's 修改片名/集数后搜索， episode left
-// blank lists everything).
-func (s *Service) DanmakuSearch(ctx context.Context, keyword string) ([]danmaku.Episode, error) {
-	keyword = strings.TrimSpace(keyword)
-	if keyword == "" {
+// DanmakuSearch looks up the title and narrows numbered results when
+// the user supplies an episode. A blank episode lists all candidates.
+func (s *Service) DanmakuSearch(ctx context.Context, title, episode string) ([]danmaku.Episode, error) {
+	title = strings.TrimSpace(title)
+	if title == "" {
 		return nil, fmt.Errorf("请输入要查找弹幕的片名")
 	}
 	client, err := s.danmakuClient()
 	if err != nil {
 		return nil, err
 	}
-	return client.Search(ctx, keyword, "")
+	number := danmakuNumber(episode)
+	episodeArg := ""
+	if number > 0 {
+		episodeArg = strconv.Itoa(number)
+	}
+	candidates, err := client.Search(ctx, title, episodeArg)
+	if err != nil {
+		return nil, err
+	}
+	candidates, _ = filterDanmakuEpisodes(candidates, number)
+	return candidates, nil
 }
 
 // DanmakuComments loads one candidate episode's comments (the

@@ -1,9 +1,8 @@
 // The player page （播放页）follows index-v2.html scheme B.
-// Portrait: the 16:9 stage runs to the physical top, with the title
-// and a slim bar (play, progress, danmaku, fullscreen) over the
-// picture; below it are the title, a danmaku capsule, episodes and
-// sources. Fullscreen is landscape: a center play+lock pair and one
-// bottom row, no glass bar. Danmaku on the stage only toggles once
+// Portrait: a back button and a slim bar (play, progress, danmaku,
+// fullscreen) sit over the 16:9 stage. Below it are the title, a danmaku
+// capsule, episodes and sources. Fullscreen is landscape: a center
+// play+lock pair and one bottom row. Danmaku on the stage only toggles once
 // comments are loaded; matching lives in the capsule (portrait
 // sheet) and the more drawer (landscape). Video goes through the
 // official videoplayer plugin fed by playback.Open. Live channels
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/plugins/videoplayer"
 	"github.com/egoist/mygo/ui"
 
@@ -60,17 +60,19 @@ type playerState struct {
 	liveHdrs map[string]string
 
 	// Engine wiring.
-	opened   *playback.Opened
-	player   *videoplayer.Player
-	vp       videoplayer.State
-	opening  bool
-	openErr  string
-	recorder *playback.Recorder
-	startPos float64
-	seeked   bool
-	rate     float64
-	seekPos  float64
-	cancel   context.CancelFunc
+	opened       *playback.Opened
+	player       *videoplayer.Player
+	vp           videoplayer.State
+	opening      bool
+	openErr      string
+	recorder     *playback.Recorder
+	startPos     float64
+	seeked       bool
+	rate         float64
+	seekPos      float64
+	episodeCtx   context.Context
+	cancel       context.CancelFunc
+	releaseAwake func()
 
 	// Chrome.
 	fullscreen    bool
@@ -83,11 +85,15 @@ type playerState struct {
 	dmRaw        []danmaku.Comment
 	dmScreen     danmaku.Screen
 	dmStatus     string
+	dmSource     string
+	dmSourceID   string
+	dmSuggested  *danmaku.Episode
 	dmCandidates []danmaku.Episode
 	dmQuery      string
 	dmEp         string
 	dmQueryKey   string
 	dmSearching  bool
+	dmPicking    bool
 	dmOffset     float64 // seconds, session-only
 	// anchorPos was vp.Position at anchorAt. Between the player's
 	// few-times-a-second reports, danmaku keeps moving from this.
@@ -172,12 +178,16 @@ func (s *shell) openCurrentEpisode(p *playerState) {
 		p.cancel()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	p.episodeCtx = ctx
 	p.cancel = cancel
 	p.opening = true
 	p.openErr = ""
 	p.seeked = false
 	p.vp = videoplayer.State{}
 	p.dmStatus = danmakuStatusText("", 0, nil)
+	p.dmSource, p.dmSourceID, p.dmSuggested, p.dmCandidates = "", "", nil, nil
+	p.dmSearching, p.dmPicking = false, false
+	s.setDanmakuComments(p, nil)
 	go func() {
 		var opened *playback.Opened
 		var err error
@@ -197,7 +207,7 @@ func (s *shell) openCurrentEpisode(p *playerState) {
 			opened, err = s.playback.OpenEpisode(ctx, req)
 		}
 		s.update(func() {
-			if s.player != p {
+			if s.player != p || p.episodeCtx != ctx {
 				if opened != nil {
 					opened.Close()
 				}
@@ -252,6 +262,7 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 			return
 		}
 		p.vp = st
+		p.updateScreenAwake(st, mygo.Power.KeepAwake)
 		p.anchorPos = st.Position
 		p.anchorAt = time.Now()
 		p.seekPos = st.Position.Seconds()
@@ -343,6 +354,7 @@ func (s *shell) switchPlayerSource(idx int) {
 // teardownEngine stops the engine, flushes history and unmounts
 // the proxy session (player first, per playback.Opened's contract).
 func (s *shell) teardownEngine(p *playerState) {
+	p.updateScreenAwake(videoplayer.State{}, mygo.Power.KeepAwake)
 	if p.recorder != nil {
 		p.recorder.Finish(p.vp.Position.Seconds(), p.vp.Duration.Seconds(), p.vp.Ended)
 		p.recorder = nil
@@ -354,6 +366,17 @@ func (s *shell) teardownEngine(p *playerState) {
 	if p.opened != nil {
 		p.opened.Close()
 		p.opened = nil
+	}
+}
+
+func (p *playerState) updateScreenAwake(st videoplayer.State, keepAwake func(string, bool) func()) {
+	if st.Playing && !st.Ended && st.Error == "" {
+		if p.releaseAwake == nil {
+			p.releaseAwake = keepAwake("小幕正在播放", true)
+		}
+	} else if p.releaseAwake != nil {
+		p.releaseAwake()
+		p.releaseAwake = nil
 	}
 }
 
@@ -404,14 +427,14 @@ func (s *shell) loadDanmaku(p *playerState, opened *playback.Opened) {
 	}
 	ep, _ := p.currentEpisode()
 	title, epName := p.title, ep.Name
+	ctx := p.episodeCtx
 	go func() {
-		ctx := context.Background()
 		if opened.Danmaku != "" {
 			if comments, err := s.svc.DanmakuLoadSource(ctx, opened.Danmaku); err == nil && len(comments) > 0 {
 				s.update(func() {
-					if s.player == p {
+					if s.player == p && p.opened == opened && p.dmSource == "" {
 						s.setDanmakuComments(p, comments)
-						p.dmStatus = danmakuStatusText(app.DanmakuMatched, len(comments), nil)
+						p.dmSource, p.dmStatus = "片源弹幕", ""
 					}
 				})
 				return
@@ -419,14 +442,17 @@ func (s *shell) loadDanmaku(p *playerState, opened *playback.Opened) {
 		}
 		result, err := s.svc.DanmakuMatch(ctx, title, epName)
 		s.update(func() {
-			if s.player != p {
+			if s.player != p || p.opened != opened || p.dmSource != "" {
 				return
 			}
 			p.dmCandidates = result.Candidates
-			if err == nil && result.Status == app.DanmakuMatched {
-				s.setDanmakuComments(p, result.Comments)
-			}
+			p.dmSuggested = result.Episode
 			p.dmStatus = danmakuStatusText(result.Status, len(result.Comments), err)
+			if err == nil && result.Status == app.DanmakuMatched && len(result.Comments) > 0 {
+				s.setDanmakuComments(p, result.Comments)
+				p.dmSource, p.dmStatus, p.dmSuggested = danmakuSourceLabel(*result.Episode), "", nil
+				p.dmSourceID = result.Episode.ID
+			}
 		})
 	}()
 }
@@ -480,55 +506,83 @@ func (s *shell) playerView(c *ui.Context) {
 // playerStage is the video area with danmaku overlay and controls.
 // Portrait: 16:9 at the top of the page. Fullscreen: the landscape window.
 func (s *shell) playerStage(c *ui.Context, p *playerState, fullscreen bool) {
+	width, height := c.Size()
+	top, right, bottom, left := c.SafeArea()
+	blocked := p.opening || p.openErr != "" || p.vp.Error != ""
+	split := fullscreen && !blocked && p.hasLandscapeDrawer()
+	pictureWidth := width
+	if split {
+		pictureWidth = landscapePictureWidth(width, left, right)
+	}
 	stage := ui.Box(c).FillWidth().Background(colVideoBG).Clip()
 	if fullscreen {
 		stage.Fill()
+		height -= top
 	} else {
 		stage.AspectRatio(16.0 / 9.0).Shrink(0)
+		height = width * 9 / 16
 	}
 	stage.Children(func() {
-		blocked := p.opening || p.openErr != "" || p.vp.Error != ""
-		if blocked {
-			s.playerStageNotice(c, p)
-		} else if p.player != nil {
-			playerVideo(c, p, fullscreen)
-			if p.dmPrefs.Enabled && !p.live {
-				s.danmakuOverlay(c, p)
-			}
+		frameTop, frameBottom := float32(0), float32(0)
+		if split {
+			frameTop = landscapeHeaderBand
+			frameBottom = landscapeFrameBottom(bottom)
 		}
-		playerScrims(c)
-		if !blocked && !p.locked {
-			tap := ui.Box(c).Absolute().Left(0).Right(0).Top(0).Bottom(0)
-			if tap.Clicked() {
-				if time.Now().Before(p.controlsUntil) && p.vp.Playing {
-					p.controlsUntil = time.Time{}
-				} else {
-					p.controlsUntil = time.Now().Add(4 * time.Second)
+		picture := ui.Box(c.Key("player-picture")).Absolute().Left(0).Top(frameTop).Bottom(frameBottom).Width(pictureWidth).Clip()
+		picture.Children(func() {
+			if blocked {
+				s.playerStageNotice(c, p)
+			} else if p.player != nil {
+				playerVideo(c, p, pictureWidth, max(0, height-frameTop-frameBottom))
+				if p.dmPrefs.Enabled && !p.live {
+					s.danmakuOverlay(c, p)
 				}
 			}
-		}
-		if p.locked {
-			s.playerUnlock(c, p)
+			playerScrims(c)
+			if !blocked && !p.locked {
+				tap := ui.Box(c).Absolute().Left(0).Right(0).Top(0).Bottom(0)
+				if tap.Clicked() {
+					if split {
+						p.panel = panelNone
+						p.controlsUntil = time.Now().Add(4 * time.Second)
+					} else if time.Now().Before(p.controlsUntil) && p.vp.Playing {
+						p.controlsUntil = time.Time{}
+					} else {
+						p.controlsUntil = time.Now().Add(4 * time.Second)
+					}
+				}
+			}
+			if p.locked {
+				s.playerUnlock(c, p)
+				return
+			}
+			if !blocked && !s.controlsVisible(p) {
+				return
+			}
+			if !split {
+				s.playerTitleRow(c, p, fullscreen, right)
+			}
+			if p.panel == panelNone {
+				s.playerQualityBadge(c, p)
+			}
+			if fullscreen && !blocked {
+				s.playerCenterControls(c, p)
+			}
+		})
+		if s.player != p || blocked || p.locked || !s.controlsVisible(p) {
 			return
 		}
-		show := blocked || s.controlsVisible(p)
-		if !show {
-			return
-		}
-		s.playerTitleRow(c, p, fullscreen)
-		// The badge sits on the picture's top-right, not inside the
-		// title row, and hides while a drawer covers that corner.
-		if p.panel == panelNone {
-			s.playerQualityBadge(c, p)
-		}
-		if blocked {
-			return
-		}
-		if fullscreen {
-			s.playerCenterControls(c, p)
+		if split && p.hasLandscapeDrawer() {
+			ui.Box(c).Absolute().Left(0).Right(0).Top(0).Height(landscapeHeaderBand).
+				Background(colVideoBG).PassThrough()
+			s.playerTitleRow(c, p, true, width-pictureWidth)
+			s.landscapeDrawer(c, p, pictureWidth)
+			if bottom > 120 {
+				return // Keep the transport row clear of the drawer while typing.
+			}
 		}
 		s.playerBottomBar(c, p, fullscreen)
-		if fullscreen && p.panel != panelNone {
+		if fullscreen && p.panel == panelSpeed {
 			s.fullscreenPanel(c, p)
 		}
 	})
@@ -539,28 +593,12 @@ func playerScrims(c *ui.Context) {
 	ui.Box(c).Absolute().Left(0).Right(0).Bottom(0).Height(72).LinearGradient(botBarGradient).PassThrough()
 }
 
-func playerVideo(c *ui.Context, p *playerState, fullscreen bool) {
+func playerVideo(c *ui.Context, p *playerState, width, height float32) {
 	video := ui.WebView(c, p.player).PassThrough()
-	if p.vp.Width <= 0 || p.vp.Height <= 0 {
-		video.Fill()
-		return
-	}
 	// Native video is composited through its view. Keep the letterbox in the
 	// painted stage so it uses the player's black background.
-	// The stage is already the edge-to-edge picture. Fit the
-	// native view inside it; do not inset it by the safe area again.
-	width, height := c.Size()
-	top, _, _, _ := c.SafeArea()
-	if fullscreen {
-		// The stage already starts below the status inset and still
-		// reaches the physical bottom. Fit the picture to that stage.
-		height -= top
-	} else {
-		height = width * 9 / 16
-	}
-	ratio := float32(p.vp.Width) / float32(p.vp.Height)
-	w, h := min(width, height*ratio), min(height, width/ratio)
-	video.Size(w, h).Absolute().Left((width - w) / 2).Top((height - h) / 2)
+	rect := fitRect(ui.Rect{W: width, H: height}, p.vp.Width, p.vp.Height)
+	video.Absolute().Left(rect.X).Top(rect.Y).Size(rect.W, rect.H)
 }
 
 func stageCenter(c *ui.Context) ui.Element {
@@ -610,25 +648,39 @@ func (p *playerState) displayTitle() string {
 	return p.title
 }
 
-func (s *shell) playerTitleRow(c *ui.Context, p *playerState, fullscreen bool) {
-	_, right, _, left := c.SafeArea()
-	backLabel := "返回"
-	if fullscreen {
-		backLabel = "退出全屏"
-	}
+const (
+	landscapeHeaderTop  = 12
+	landscapeHeaderSize = 34
+	landscapeHeaderBand = landscapeHeaderTop + landscapeHeaderSize
+	// landscapeTransportBar matches the fullscreen transport row:
+	// 10px top padding, 36px controls, 12px bottom padding.
+	landscapeTransportBar = 58
+)
+
+func (s *shell) playerTitleRow(c *ui.Context, p *playerState, fullscreen bool, right float32) {
+	_, _, _, left := c.SafeArea()
 	// The stage itself begins below the status inset, so this row
 	// only keeps the notch clear on the sides.
-	ui.Row(c).Absolute().Left(left).Right(right).Top(0).Padding(8, 14, 8, 14).
-		Gap(10).AlignItems(ui.Center).PassThrough().Children(func() {
-		if backControl(c, backLabel).Clicked() {
-			if fullscreen {
+	row := ui.Row(c).Absolute().Left(left).Right(right).Top(0).Padding(8, 14, 8, 14).
+		Gap(10).AlignItems(ui.Center).PassThrough()
+	if fullscreen {
+		row.Top(landscapeHeaderTop).Padding(0, 14)
+	}
+	row.Children(func() {
+		if fullscreen {
+			back := playerCircleButton(c, landscapeHeaderSize, "退出全屏", func() {
+				ui.Text(c, "‹").FontSize(22).TextColor(colText)
+			})
+			if back.Clicked() {
 				s.exitFullscreen(p)
-			} else {
-				s.closePlayer()
 			}
+		} else if backControl(c, "返回").Clicked() {
+			s.closePlayer()
 		}
-		ui.Text(c, p.displayTitle()).FontSize(14).Bold().TextColor(colText).
-			TextShadow(0, 1, 4, colTextSh).Grow(1).Basis(0).MinWidth(0).SingleLine().MaxLines(1)
+		if fullscreen || p.live {
+			ui.Text(c, p.displayTitle()).FontSize(14).Bold().TextColor(colText).
+				TextShadow(0, 1, 4, colTextSh).Grow(1).Basis(0).MinWidth(0).SingleLine().MaxLines(1)
+		}
 	})
 }
 
@@ -773,10 +825,18 @@ func (s *shell) playerBottomBar(c *ui.Context, p *playerState, fullscreen bool) 
 			}
 			if ui.Text(c, "选集").FontSize(13).Bold().TextColor(colText).Padding(8, 4).Shrink(0).
 				Role(ui.RoleButton).Clicked() {
-				p.panel = panelEpisodes
+				if p.panel == panelEpisodes {
+					p.panel = panelNone
+				} else {
+					p.panel = panelEpisodes
+				}
 			}
 			if playerGlyphButton(c, "更多", iconMore, true).Clicked() {
-				p.panel = panelMore
+				if p.panel == panelMore {
+					p.panel = panelNone
+				} else {
+					p.panel = panelMore
+				}
 			}
 			if playerGlyphButton(c, "退出全屏", iconFullscreen, false).Clicked() {
 				s.exitFullscreen(p)
@@ -976,7 +1036,7 @@ func (s *shell) playerDanmakuCapsule(c *ui.Context, p *playerState) {
 	}
 	chip := ui.Column(c).Size(30, 30).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).
 		Background(ui.RGBA(255, 255, 255, 0.08)).Border(1, border).Radius(15).
-		Role(ui.RoleButton).Label("弹幕")
+		Role(ui.RoleButton).Label("弹幕设置")
 	if ready && !on {
 		chip.Opacity(0.55)
 	}
@@ -1117,20 +1177,59 @@ func (s *shell) selectPlayerLine(p *playerState, idx int) {
 
 // --- panels ---
 
-// fullscreenPanel is the landscape drawer from index-v2.html:
-// both 选集 and 弹幕匹配 sit directly on the picture (no glass
-// card), under the title and above the bottom row. A tap outside
-// closes it.
+func (p *playerState) hasLandscapeDrawer() bool {
+	return p.panel == panelEpisodes || p.panel == panelDanmaku || p.panel == panelMore
+}
+
+func landscapePictureWidth(width, left, right float32) float32 {
+	usable := max(0, width-left-right)
+	// Give the search fields and segmented settings room on compact phones.
+	panel := max(usable*0.35, min(224, usable*0.45))
+	return left + usable - panel
+}
+
+func landscapeFrameBottom(bottom float32) float32 {
+	if bottom > 120 {
+		return bottom + 8
+	}
+	return bottom + 12 + landscapeTransportBar
+}
+
+func (s *shell) landscapeDrawer(c *ui.Context, p *playerState, pictureWidth float32) {
+	_, right, bottom, _ := c.SafeArea()
+	title := "弹幕匹配"
+	if p.panel == panelEpisodes {
+		title = "选集"
+	}
+	ui.Row(c).Absolute().Left(pictureWidth).Right(0).Top(0).Height(landscapeHeaderBand).
+		Padding(landscapeHeaderTop, 16+right, 0, 16).AlignItems(ui.Start).Children(func() {
+		s.panelHeader(c, p, title, landscapeHeaderSize)
+	})
+	// The body lines up with the picture. Its black is only a light veil;
+	// the header band above stays solid black with the title row.
+	ui.Column(c.Key(p.panel)).Absolute().Left(pictureWidth).Right(0).
+		Top(landscapeHeaderBand).Bottom(landscapeFrameBottom(bottom)).
+		Padding(8, 16+right, 4, 16).
+		Background(ui.RGBA(0, 0, 0, 0.10)).Clip().
+		Role(ui.RoleGroup).Label(title).Children(func() {
+		pageScroll(c).Scrollbars(false).Children(func() {
+			ui.Column(c).FillWidth().Children(func() { s.panelBody(c, p) })
+		})
+	})
+}
+
+// fullscreenPanel keeps the standalone speed selector over the picture.
 func (s *shell) fullscreenPanel(c *ui.Context, p *playerState) {
+	_, right, bottom, _ := c.SafeArea()
 	catch := ui.Box(c).Absolute().Left(0).Right(0).Top(0).Bottom(0)
 	if catch.Clicked() {
 		p.panel = panelNone
+		return
 	}
-	_, right, bottom, _ := c.SafeArea()
 	panel := ui.Column(c).Absolute().Right(right+14).Top(64).Bottom(bottom+78).
 		Width(340).MaxWidthPercent(86).Padding(8, 12, 12, 12).Gap(8).Clip()
 	panel.Children(func() {
-		s.panelHeader(c, p)
+		s.panelHeader(c, p, "倍速", 30)
 		pageScroll(c).Scrollbars(false).Children(func() {
 			ui.Column(c).FillWidth().Gap(8).Children(func() {
 				s.panelBody(c, p)
@@ -1141,20 +1240,58 @@ func (s *shell) fullscreenPanel(c *ui.Context, p *playerState) {
 
 // danmakuSheet is the portrait bottom sheet opened from the title capsule.
 func (s *shell) danmakuSheet(c *ui.Context, p *playerState) {
-	sheetShell(c, "弹幕", func() { p.panel = panelNone }, func() {
-		s.danmakuMatchBody(c, p, false)
+	top, right, bottom, left := c.SafeArea()
+	_, height := c.Size()
+	var keyboard float32
+	if bottom > 120 {
+		keyboard, bottom = bottom, 0
+	}
+	layer := ui.Column(c.Key("portrait-danmaku")).Absolute().Left(0).Right(0).Top(0).Bottom(0).
+		Padding(top+8, 0, keyboard, 0).Justify(ui.End).Background(ui.RGBA(0, 0, 0, 0.45)).Modal()
+	if layer.Clicked() || layer.OverlayShortcut(0, ui.KeyBack) || layer.OverlayShortcut(0, ui.KeyEscape) {
+		p.panel = panelNone
+		return
+	}
+	layer.Children(func() {
+		sheet := ui.Column(c).FillWidth().MaxHeight(max(0, height-top-keyboard-8)).Radius(20, 20, 0, 0).Clip().
+			Padding(16, 16+right, 22+bottom, 16+left).Gap(10).
+			BorderWidth(1, 0, 0, 0).BorderColor(colGlassBrd12).
+			Role(ui.RoleDialog).Label("弹幕").
+			Transition(ui.ElementTransition{Duration: durLarge, Enter: &ui.Motion{Y: 10}})
+		sheet.Clicked() // Keep taps on the sheet from reaching the mask.
+		bg := ui.RGBA(13, 17, 28, 0.94)
+		if c.Preferences().ReduceTransparency {
+			sheet.Background(ui.RGB(13, 17, 28))
+		} else {
+			sheet.Material(glass.Blur{Radius: 26}).Draw(func(paint *ui.Painter, box ui.Rect) {
+				paint.FillRadii(box, [4]float32{20, 20, 0, 0}, bg)
+			})
+		}
+		sheet.Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Shrink(0).Children(func() {
+				ui.Text(c, "弹幕").FontSize(14).Bold().TextColor(colText).Grow(1).Basis(0)
+				close := ui.Column(c).Size(30, 30).AlignItems(ui.Center).Justify(ui.Center).
+					Background(ui.RGBA(10, 14, 26, 0.56)).Border(1, colGlassBrd12).Radius(15).
+					Role(ui.RoleButton).Label("关闭弹幕").Focusable()
+				close.Children(func() { ui.Text(c, "✕").FontSize(13).TextColor(colMuted) })
+				if close.Clicked() {
+					p.panel = panelNone
+				}
+			})
+			ui.Scroll(c).FillWidth().MinHeight(0).Shrink(1).Scrollbars(false).Children(func() {
+				ui.Column(c).FillWidth().Children(func() { s.danmakuMatchBody(c, p, false) })
+			})
+		})
 	})
 }
 
-func (s *shell) panelHeader(c *ui.Context, p *playerState) {
-	title := map[int]string{
-		panelDanmaku: "弹幕匹配", panelEpisodes: "选集", panelSpeed: "倍速", panelMore: "弹幕匹配",
-	}[p.panel]
-	ui.Row(c).FillWidth().Height(34).Shrink(0).AlignItems(ui.Center).Children(func() {
+func (s *shell) panelHeader(c *ui.Context, p *playerState, title string, buttonSize float32) {
+	ui.Row(c).FillWidth().Height(landscapeHeaderSize).Shrink(0).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, title).FontSize(14).Bold().TextColor(colText).Grow(1).Basis(0)
-		if ui.Text(c, "✕").FontSize(14).TextColor(colMuted).Size(30, 30).TextAlign(ui.Center).
-			Padding(4, 0).Background(colBackBtnBG).Border(1, colBackBtnBd).Radius(15).
-			Role(ui.RoleButton).Label("关闭面板").Clicked() {
+		close := playerCircleButton(c, buttonSize, "关闭面板", func() {
+			ui.Text(c, "✕").FontSize(14).TextColor(colText)
+		})
+		if close.Clicked() {
 			p.panel = panelNone
 		}
 	})
@@ -1189,10 +1326,6 @@ func (s *shell) panelBody(c *ui.Context, p *playerState) {
 	}
 }
 
-// danmakuMatchBody follows index-v2.html: a match line, a title
-// and episode search, one row per result, then compact setting
-// rows. Landscape (the ··· drawer) adds the 弹幕设置 heading and
-// the empty subtitle/audio lines; portrait is the bottom sheet.
 func (p *playerState) syncDanmakuQuery() {
 	if p.live {
 		return
@@ -1224,19 +1357,40 @@ func (s *shell) danmakuMatchBody(c *ui.Context, p *playerState, landscape bool) 
 	status := strings.TrimSpace(p.dmStatus)
 	if status == "" {
 		status = "自动匹配中…"
+		if len(p.dmRaw) > 0 {
+			status = danmakuStatusText(app.DanmakuMatched, len(p.dmRaw), nil)
+			if p.dmSource != "" {
+				status = "当前弹幕：" + p.dmSource
+			}
+		}
 	}
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Padding(7, 10).
-		Background(ui.RGBA(255, 255, 255, 0.06)).Border(1, ui.RGBA(255, 255, 255, 0.09)).Radius(12).Children(func() {
-		ui.Text(c, status).FontSize(12.5).TextColor(colText).Grow(1).Basis(0).MinWidth(0).MaxLines(2)
-	})
-	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-		ui.TextInput(c, &p.dmQuery).Placeholder("片名").Background(ui.RGBA(255, 255, 255, 0.07)).
+	suggested := p.dmSuggested != nil && len(p.dmRaw) == 0
+	if suggested {
+		status = "已自动匹配 " + danmakuSourceLabel(*p.dmSuggested)
+	}
+	if status != danmakuStatusText(app.DanmakuCandidates, 0, nil) {
+		ui.Row(c.Key("danmaku-match-status")).FillWidth().AlignItems(ui.Center).Gap(8).Padding(7, 10).
+			Background(ui.RGBA(255, 255, 255, 0.06)).Border(1, ui.RGBA(255, 255, 255, 0.09)).
+			Radius(12).Margin(0, 0, 6, 0).Children(func() {
+			iconBox(c, 22, colText, iconDanmaku)
+			ui.Text(c, status).FontSize(12.5).TextColor(colText).Grow(1).Basis(0).MinWidth(0).MaxLines(2)
+			if suggested && danmakuUseButton(c, "使用自动匹配", p.dmPicking).Clicked() {
+				s.pickDanmakuCandidate(p, *p.dmSuggested)
+			}
+		})
+	}
+	ui.Row(c.Key("danmaku-search")).FillWidth().Gap(6).AlignItems(ui.Center).Margin(0, 0, 4, 0).Children(func() {
+		title := ui.TextInput(c, &p.dmQuery).FontSize(12.5).Label("片名").
+			Keyboard(ui.KeyboardSearch).ReturnKey(ui.ReturnSearch).
+			Placeholder("片名").Background(ui.RGBA(255, 255, 255, 0.07)).
 			Border(1, ui.RGBA(255, 255, 255, 0.12)).Radius(999).Padding(8, 14).Grow(1).Basis(0).MinWidth(0)
-		ui.TextInput(c, &p.dmEp).Placeholder("集").Background(ui.RGBA(255, 255, 255, 0.07)).
+		episode := ui.TextInput(c, &p.dmEp).FontSize(12.5).Label("集数").Keyboard(ui.KeyboardNumber).
+			Placeholder("集").Background(ui.RGBA(255, 255, 255, 0.07)).
 			Border(1, ui.RGBA(255, 255, 255, 0.12)).Radius(999).Padding(8, 8).Width(52).Shrink(0).TextAlign(ui.Center)
-		if ui.Text(c, "搜索").FontSize(12.5).TextColor(colText).TextAlign(ui.Center).
+		search := ui.Text(c, "搜索").FontSize(12.5).TextColor(colText).TextAlign(ui.Center).
 			Background(ui.RGBA(255, 255, 255, 0.12)).Radius(999).Padding(8, 16).Shrink(0).
-			Role(ui.RoleButton).Clicked() {
+			Role(ui.RoleButton)
+		if search.Clicked() || title.Submitted() || episode.Submitted() {
 			s.searchDanmaku(p)
 		}
 	})
@@ -1244,15 +1398,17 @@ func (s *shell) danmakuMatchBody(c *ui.Context, p *playerState, landscape bool) 
 		ui.Text(c, "搜索中…").FontSize(12.5).TextColor(colMuted)
 	}
 	for i, cand := range p.dmCandidates {
-		cand := cand
 		plat, title := danmakuCandidateLabel(cand)
 		ui.Row(c.Key(i)).FillWidth().AlignItems(ui.Center).Gap(8).Padding(6, 10).
-			Background(ui.RGBA(255, 255, 255, 0.05)).Border(1, ui.RGBA(255, 255, 255, 0.08)).Radius(12).Children(func() {
+			Background(ui.RGBA(255, 255, 255, 0.05)).Border(1, ui.RGBA(255, 255, 255, 0.08)).
+			Radius(12).Margin(0, 0, 5, 0).Children(func() {
 			ui.Text(c, plat).FontSize(11).TextColor(colAccentLt).Background(colAccentSft).
 				Radius(999).Padding(3, 9).Shrink(0)
 			ui.Text(c, title).FontSize(12.5).TextColor(colText).Grow(1).Basis(0).MinWidth(0).SingleLine().MaxLines(1)
-			if ui.Text(c, "使用").FontSize(12).TextColor(ui.RGB(255, 255, 255)).TextAlign(ui.Center).
-				Background(colAccent).Radius(999).Padding(6, 14).Shrink(0).Role(ui.RoleButton).Clicked() {
+			if landscape && p.dmSourceID != "" && cand.ID == p.dmSourceID {
+				ui.Text(c, fmt.Sprintf("弹幕 %d", len(p.dmRaw))).FontSize(11).TextColor(colMuted).Shrink(0)
+			}
+			if danmakuUseButton(c, "使用 "+plat+" "+title, p.dmPicking).Clicked() {
 				s.pickDanmakuCandidate(p, cand)
 			}
 		})
@@ -1264,21 +1420,40 @@ func (s *shell) danmakuMatchBody(c *ui.Context, p *playerState, landscape bool) 
 	s.danmakuSizeRow(c, p)
 	if !landscape {
 		danmakuValueRow(c, "不透明度", fmt.Sprintf("%d%%", int(p.dmPrefs.Opacity*100+0.5)))
-		danmakuValueRow(c, "延迟偏移", formatDanmakuOffset(clampDanmakuOffset(time.Duration(p.dmOffset*float64(time.Second)))))
+		offset := clampDanmakuOffset(time.Duration(p.dmOffset * float64(time.Second)))
+		danmakuValueRow(c, "延迟偏移", fmt.Sprintf("%.1fs", offset.Seconds()))
 	}
 	protect := "关"
 	if p.dmPrefs.ProtectSubtitle {
 		protect = "开"
 	}
 	row := danmakuValueRow(c, "防挡字幕", protect)
+	row.Role(ui.RoleCheckBox).Label("防挡字幕").Checked(p.dmPrefs.ProtectSubtitle)
+	if !landscape {
+		row.BorderWidth(0)
+	}
 	if row.Clicked() {
 		p.dmPrefs.ProtectSubtitle = !p.dmPrefs.ProtectSubtitle
 		s.saveDanmakuSetting(app.SettingDanmakuProtectSubtitle, p.dmPrefs.ProtectSubtitle)
 	}
 	if landscape {
 		danmakuValueRow(c, "字幕", "暂无")
-		danmakuValueRow(c, "音轨", "暂无")
+		danmakuValueRow(c, "音轨", "暂无").BorderWidth(0)
 	}
+}
+
+func danmakuUseButton(c *ui.Context, label string, busy bool) ui.Element {
+	return ui.Text(c, "使用").FontSize(12).TextColor(ui.RGB(255, 255, 255)).TextAlign(ui.Center).
+		Background(colAccent).Radius(999).Padding(6, 14).Shrink(0).
+		Role(ui.RoleButton).Label(label).Disabled(busy)
+}
+
+func danmakuSourceLabel(ep danmaku.Episode) string {
+	plat, title := danmakuCandidateLabel(ep)
+	if plat == title || plat == "弹幕" {
+		return title
+	}
+	return plat + " · " + title
 }
 
 func danmakuCandidateLabel(ep danmaku.Episode) (plat, title string) {
@@ -1290,7 +1465,17 @@ func danmakuCandidateLabel(ep danmaku.Episode) (plat, title string) {
 			name = strings.TrimSpace(name[end+len("】"):])
 		}
 	}
-	title = strings.TrimSpace(strings.TrimSpace(ep.Anime) + " " + name)
+	switch plat {
+	case "腾讯":
+		plat = "腾讯视频"
+	case "芒果":
+		plat = "芒果TV"
+	}
+	anime := strings.TrimSpace(ep.Anime)
+	if metadata := strings.LastIndex(anime, " 【"); metadata >= 0 && strings.Contains(anime[metadata:], "】 from ") {
+		anime = anime[:metadata]
+	}
+	title = strings.TrimSpace(anime + " " + name)
 	if title == "" {
 		title = plat
 	}
@@ -1321,7 +1506,7 @@ func (s *shell) danmakuDensityRow(c *ui.Context, p *playerState) {
 		BorderWidth(0, 0, 1, 0).BorderColor(ui.RGBA(255, 255, 255, 0.06)).Children(func() {
 		ui.Text(c, "密度").FontSize(12.5).TextColor(colMuted)
 		ui.Box(c).Grow(1).Basis(0)
-		seg := ui.Segmented(c, &idx, labels...).Shrink(0)
+		seg := danmakuSegments(c, "密度", &idx, labels)
 		if seg.Changed() && idx >= 0 && idx < len(values) {
 			p.dmPrefs.Density = values[idx]
 			s.saveDanmakuSetting(app.SettingDanmakuDensity, p.dmPrefs.Density)
@@ -1344,7 +1529,7 @@ func (s *shell) danmakuSizeRow(c *ui.Context, p *playerState) {
 		BorderWidth(0, 0, 1, 0).BorderColor(ui.RGBA(255, 255, 255, 0.06)).Children(func() {
 		ui.Text(c, "字号").FontSize(12.5).TextColor(colMuted)
 		ui.Box(c).Grow(1).Basis(0)
-		seg := ui.Segmented(c, &idx, labels...).Shrink(0)
+		seg := danmakuSegments(c, "字号", &idx, labels)
 		if seg.Changed() && idx >= 0 && idx < len(sizes) {
 			p.dmPrefs.Size = sizes[idx]
 			s.saveDanmakuSetting(app.SettingDanmakuSize, p.dmPrefs.Size)
@@ -1352,22 +1537,40 @@ func (s *shell) danmakuSizeRow(c *ui.Context, p *playerState) {
 	})
 }
 
+func danmakuSegments(c *ui.Context, label string, selected *int, labels []string) ui.Element {
+	parts := ui.SegmentedBase(c, selected, len(labels))
+	return parts.Track.Label(label).Background(ui.RGBA(255, 255, 255, 0.08)).Radius(999).Padding(2).Children(func() {
+		for i, label := range labels {
+			segment := parts.Segment(i).Radius(999).Padding(4, 10)
+			fg := colMuted
+			if i == *selected {
+				segment.Background(ui.RGBA(255, 255, 255, 0.18))
+				fg = ui.RGB(255, 255, 255)
+			}
+			segment.Children(func() { ui.Text(c, label).FontSize(11).TextColor(fg).NoWrap() })
+		}
+	})
+}
+
 func (s *shell) searchDanmaku(p *playerState) {
-	keyword := strings.TrimSpace(p.dmQuery)
-	if keyword == "" {
-		keyword = p.title
+	if p.dmSearching {
+		return
 	}
-	if ep := strings.TrimSpace(p.dmEp); ep != "" {
-		keyword = keyword + " " + ep
+	title := strings.TrimSpace(p.dmQuery)
+	if title == "" {
+		title = p.title
 	}
+	episode := p.dmEp
 	p.dmSearching = true
+	ctx := p.episodeCtx
 	go func() {
-		candidates, err := s.svc.DanmakuSearch(context.Background(), keyword)
+		candidates, err := s.svc.DanmakuSearch(ctx, title, episode)
 		s.update(func() {
-			if s.player != p {
+			if s.player != p || p.episodeCtx != ctx {
 				return
 			}
 			p.dmSearching = false
+			p.dmSuggested = nil
 			if err != nil {
 				p.dmStatus = "搜索失败，检查网络后重试"
 				return
@@ -1381,18 +1584,35 @@ func (s *shell) searchDanmaku(p *playerState) {
 }
 
 func (s *shell) pickDanmakuCandidate(p *playerState, cand danmaku.Episode) {
+	if p.dmPicking {
+		return
+	}
+	p.dmPicking = true
+	ctx := p.episodeCtx
+	panel := p.panel
 	go func() {
-		comments, err := s.svc.DanmakuComments(context.Background(), cand.ID)
+		comments, err := s.svc.DanmakuComments(ctx, cand.ID)
 		s.update(func() {
-			if s.player != p {
+			if s.player != p || p.episodeCtx != ctx {
 				return
 			}
-			if err != nil {
+			p.dmPicking = false
+			p.dmSuggested = nil
+			if err != nil || len(comments) == 0 {
 				p.dmStatus = "弹幕没拉到，检查网络后重试"
 				return
 			}
 			s.setDanmakuComments(p, comments)
-			p.dmStatus = danmakuStatusText(app.DanmakuMatched, len(comments), nil)
+			p.dmSource, p.dmStatus = danmakuSourceLabel(cand), ""
+			p.dmSourceID = cand.ID
+			if !p.dmPrefs.Enabled {
+				p.dmPrefs.Enabled = true
+				s.saveDanmakuSetting(app.SettingDanmakuEnabled, true)
+			}
+			if p.panel == panel {
+				p.panel = panelNone
+				p.controlsUntil = time.Now().Add(4 * time.Second)
+			}
 		})
 	}()
 }

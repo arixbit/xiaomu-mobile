@@ -9,6 +9,7 @@ import (
 	"image/color"
 	"time"
 
+	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -72,6 +73,15 @@ func floatingChrome(c *ui.Context) (bg, border ui.Color) {
 		border = colGlassHi
 	}
 	return bg, border
+}
+
+func liquidGlassChrome(c *ui.Context, e ui.Element) ui.Element {
+	bg, border := floatingChrome(c)
+	e = e.Border(1, border)
+	if c.Preferences().ReduceTransparency {
+		return e.Background(bg)
+	}
+	return e.Material(glass.Glass{})
 }
 
 // sheetGradient is the bottom-sheet background (prototype .sheet).
