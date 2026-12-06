@@ -61,6 +61,8 @@ type Service struct {
 	panMu    sync.Mutex
 	panCreds pan.Credentials
 
+	doubanOnce sync.Once
+
 	// Injectable seams; nil means the production wiring. Tests in
 	// this package set them to fakes.
 	fetch      config.Fetcher
@@ -175,11 +177,25 @@ func (s *Service) DoubanFeed(ctx context.Context, kind douban.Kind, force bool) 
 	return feed, nil
 }
 
-func (s *Service) doubanClient() *douban.Client {
-	if s.douban == nil {
-		// Desktop layout: <data>/cache/discovery.
-		s.douban = douban.New(filepath.Join(s.dir, "cache", "discovery"))
+// DoubanNextPage extends the current list without changing its first-page cache.
+func (s *Service) DoubanNextPage(ctx context.Context, feed douban.Feed) (douban.Feed, error) {
+	if !feed.HasMore() {
+		return feed, nil
 	}
+	page, err := s.doubanClient().FetchPage(ctx, feed.Kind, feed.Next)
+	if err != nil {
+		return feed, err
+	}
+	return douban.MergePage(feed, page), nil
+}
+
+func (s *Service) doubanClient() *douban.Client {
+	s.doubanOnce.Do(func() {
+		if s.douban == nil {
+			// Desktop layout: <data>/cache/discovery.
+			s.douban = douban.New(filepath.Join(s.dir, "cache", "discovery"))
+		}
+	})
 	return s.douban
 }
 

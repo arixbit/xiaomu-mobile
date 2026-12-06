@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -449,6 +450,54 @@ func TestDoubanFeedCacheSemantics(t *testing.T) {
 	got, err = svc.DoubanFeed(context.Background(), douban.Movie, false)
 	if err == nil || len(got.Subjects) != 1 || got.Subjects[0].Title != "旧片" {
 		t.Fatalf("stale feed = %+v, %v; want stale cache plus error", got, err)
+	}
+}
+
+type doubanPageTransport func(*http.Request) (*http.Response, error)
+
+func (f doubanPageTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestDoubanNextPageUsesOffsetAndPreservesFirstPageCache(t *testing.T) {
+	_, svc := newTestService(t)
+	client := douban.New(t.TempDir())
+	svc.douban = client
+	first := douban.Feed{
+		Kind: douban.Movie, Updated: time.Now(), Next: 2, Total: 4,
+		Subjects: []douban.Subject{{ID: "1", Title: "第一部"}, {ID: "2", Title: "第二部"}},
+	}
+	if err := client.Save(first); err != nil {
+		t.Fatal(err)
+	}
+
+	attempts := 0
+	client.HTTP = &http.Client{Transport: doubanPageTransport(func(r *http.Request) (*http.Response, error) {
+		attempts++
+		if start := r.URL.Query().Get("start"); start != "2" {
+			t.Errorf("start = %q, want 2", start)
+		}
+		if attempts == 1 {
+			return nil, errors.New("offline")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(
+			`{"total":4,"subject_collection_items":[{"id":"2","title":"重复","type":"movie"},{"id":"3","title":"第三部","type":"movie"}]}`,
+		))}, nil
+	})}
+
+	kept, err := svc.DoubanNextPage(context.Background(), first)
+	if err == nil || kept.Next != first.Next || len(kept.Subjects) != 2 {
+		t.Fatalf("failed load = %+v, %v; want first page and retryable offset", kept, err)
+	}
+	merged, err := svc.DoubanNextPage(context.Background(), kept)
+	if err != nil || merged.Next != 4 || merged.HasMore() || len(merged.Subjects) != 3 || merged.Subjects[2].ID != "3" {
+		t.Fatalf("retry = %+v, %v; want deduplicated final page", merged, err)
+	}
+	if _, err := svc.DoubanNextPage(context.Background(), merged); err != nil || attempts != 2 {
+		t.Fatalf("exhausted feed made a request: attempts=%d, error=%v", attempts, err)
+	}
+	if cached := client.Cached(douban.Movie); cached.Next != 2 || len(cached.Subjects) != 2 {
+		t.Fatalf("first-page cache changed: %+v", cached)
 	}
 }
 

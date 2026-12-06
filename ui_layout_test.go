@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/arixbit/xiaomu-mobile/internal/douban"
 )
 
 func TestPageHeadersUseTopInsetOnce(t *testing.T) {
@@ -362,6 +364,32 @@ func TestLibraryChartTabsFillOneRowAndSwitchCharts(t *testing.T) {
 		if !tt.HasText(titles[i]) {
 			t.Fatalf("tapping %q should show %q", label, titles[i])
 		}
+	}
+}
+
+func TestLibraryChartScrollTriggersOnlyNearEnd(t *testing.T) {
+	state := libraryState{scroll: ui.ScrollState{MaxY: 500}}
+	state.scroll.Y = 300
+	if state.scrolledNearEnd() {
+		t.Fatal("should not load more while far from the bottom")
+	}
+	state.scroll.Y = 480
+	if !state.scrolledNearEnd() {
+		t.Fatal("scrolling near the bottom should load the next page")
+	}
+	if state.scrolledNearEnd() {
+		t.Fatal("redrawing at the same offset should not load another page")
+	}
+}
+
+func TestLibraryChartNextPageErrorKeepsCardsAndRetry(t *testing.T) {
+	s := fakeShell()
+	s.tab = tabLibrary
+	s.library.chartFeeds[0] = douban.Feed{Kind: douban.Movie, Next: 24, Total: 48}
+	s.library.chartErr[0] = "下一页没拉到，稍后再试"
+	tt := ui.NewTester(s.view, 390, 844)
+	if !tt.HasText("流浪地球2") || !tt.HasText("重试") {
+		t.Fatal("next-page error should keep the poster grid and show a retry action")
 	}
 }
 
