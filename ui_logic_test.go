@@ -11,6 +11,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
 	"github.com/arixbit/xiaomu-mobile/internal/iptv"
 	"github.com/arixbit/xiaomu-mobile/internal/library"
+	"github.com/arixbit/xiaomu-mobile/internal/playback"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
 
@@ -201,6 +202,36 @@ func TestPanRowsOf(t *testing.T) {
 	}
 }
 
+func TestPixelQualityTextUsesTheRealFrame(t *testing.T) {
+	for _, tc := range []struct {
+		w, h int
+		want string
+	}{
+		{0, 0, ""},
+		{1920, 1080, "1080P"},
+		{1080, 1920, "1080P"},
+		{1280, 720, "720P"},
+		{1920, 800, "800P"},
+		{2560, 1440, "2K"},
+		{3840, 2160, "4K"},
+		{854, 480, "480P"},
+	} {
+		if got := pixelQualityText(tc.w, tc.h); got != tc.want {
+			t.Errorf("pixelQualityText(%d,%d) = %q, want %q", tc.w, tc.h, got, tc.want)
+		}
+	}
+	p := &playerState{}
+	p.vp.Width, p.vp.Height = 1280, 720
+	p.opened = &playback.Opened{Stream: 0, Streams: []catalog.Stream{{Quality: "1080p", Label: "高清"}}}
+	if p.qualityBadge() != "720P" {
+		t.Fatalf("measured frame should beat the source label, got %q", p.qualityBadge())
+	}
+	p.vp.Width, p.vp.Height = 0, 0
+	if p.qualityBadge() != "1080P" {
+		t.Fatalf("before a frame, the source quality should show, got %q", p.qualityBadge())
+	}
+}
+
 func TestQualityAndDensityIndex(t *testing.T) {
 	if qualityIndex("") != 0 || qualityIndex("auto") != 0 || qualityIndex("1080P") != 3 || qualityIndex("original") != 4 || qualityIndex("720p") != 0 {
 		t.Error("quality index mapping wrong")
@@ -227,7 +258,7 @@ func detailFixture() catalog.Detail {
 
 func TestDetailMetaAndTotals(t *testing.T) {
 	d := detailFixture()
-	if got := detailMetaLine(d); got != "2024 · 电视剧 · 3 集" {
+	if got := detailMetaLine(d); got != "2024 · 3 集" {
 		t.Errorf("meta = %q", got)
 	}
 	if got := detailMetaLine(catalog.Detail{}); got != "" {
@@ -257,6 +288,21 @@ func TestEpisodeIndexByName(t *testing.T) {
 	}
 }
 
+func TestEpisodeChipLabel(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"第2集", "2"},
+		{"第 03 集", "03"},
+		{"第十二集", "十二"},
+		{"第2集（加长版）", "第2集（加长版）"},
+		{"第一部花絮合集", "第一部花絮合集"},
+		{"正片", "正片"},
+	} {
+		if got := episodeChipLabel(tc.input); got != tc.want {
+			t.Errorf("episodeChipLabel(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+}
+
 func TestResumeSelection(t *testing.T) {
 	d := detailFixture()
 	li, ei := resumeSelection(d, store.History{Line: "线路二", Episode: "02"}, true)
@@ -274,13 +320,13 @@ func TestResumeSelection(t *testing.T) {
 }
 
 func TestPlayButtonLabel(t *testing.T) {
-	if playButtonLabel("第3集", true) != "继续播放" {
-		t.Error("resume label wrong")
+	if playButtonLabel("第12集", 11, true) != "继续播放 第12集" {
+		t.Error("resume label should name the saved episode")
 	}
-	if playButtonLabel("03", false) != "播放第3集" {
+	if playButtonLabel("03", 2, false) != "播放第3集" {
 		t.Error("numeric label wrong")
 	}
-	if playButtonLabel("第3集", false) != "播放第3集" || playButtonLabel("", false) != "播放" {
+	if playButtonLabel("第3集", 2, false) != "播放第3集" || playButtonLabel("", 0, false) != "播放第1集" || playButtonLabel("正片", 0, false) != "播放第1集" {
 		t.Error("plain label wrong")
 	}
 }
@@ -312,6 +358,32 @@ func TestFormatClockAndRate(t *testing.T) {
 	}
 	if rateLabel(1) != "1.0×" || rateLabel(1.5) != "1.5×" || rateLabel(0.75) != "0.75×" {
 		t.Error("rateLabel wrong")
+	}
+}
+
+func TestEstimatedMediaPosition(t *testing.T) {
+	now := time.Now()
+	p := &playerState{rate: 2}
+	p.vp.Playing = true
+	p.vp.Position = time.Second
+	p.anchorPos = time.Second
+	p.anchorAt = now
+	if got, want := p.estimatedMediaPosition(now.Add(100*time.Millisecond)), time.Second+200*time.Millisecond; got != want {
+		t.Fatalf("playing clock = %v, want %v", got, want)
+	}
+	if got := p.estimatedMediaPosition(now.Add(5 * time.Second)); got != time.Second+danmakuClockLead {
+		t.Fatalf("lead cap = %v, want %v", got, time.Second+danmakuClockLead)
+	}
+	p.vp.Playing = false
+	if got := p.estimatedMediaPosition(now.Add(time.Second)); got != time.Second {
+		t.Fatalf("paused clock = %v", got)
+	}
+	p.vp.Playing = true
+	p.anchorPos = time.Second
+	p.anchorAt = time.Now()
+	p.setPlaybackRate(1)
+	if p.rate != 1 || p.anchorPos < time.Second || p.anchorPos > time.Second+20*time.Millisecond {
+		t.Fatalf("rate change anchor = %v at %v", p.anchorPos, p.rate)
 	}
 }
 

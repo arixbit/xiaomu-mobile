@@ -19,10 +19,31 @@ type liveState struct {
 	failed  []string // human failure lines, one per failed source
 	err     string   // whole-load failure
 	notice  string
+	rows    []liveDisplayRow
 
 	importOpen bool
 	importURL  string
 	importing  bool
+}
+
+type liveDisplayRow struct {
+	heading string
+	channel *liveChannelRow
+}
+
+func (l *liveState) channelRows() []liveDisplayRow {
+	if l.rows == nil {
+		l.rows = make([]liveDisplayRow, 0, liveChannelCount(l.groups)+len(l.groups))
+		for _, group := range l.groups {
+			if group.Name != "" {
+				l.rows = append(l.rows, liveDisplayRow{heading: group.Name})
+			}
+			for i := range group.Channels {
+				l.rows = append(l.rows, liveDisplayRow{channel: &group.Channels[i]})
+			}
+		}
+	}
+	return l.rows
 }
 
 func (s *shell) loadLive() {
@@ -37,6 +58,7 @@ func (s *shell) loadLive() {
 				return
 			}
 			s.live.groups = liveGroupsOf(result)
+			s.live.rows = nil
 			s.live.failed = s.live.failed[:0]
 			for _, f := range result.Failed {
 				s.live.failed = append(s.live.failed, liveFailureText(f.SourceName))
@@ -63,11 +85,7 @@ func (s *shell) liveView(c *ui.Context) {
 				ui.Text(c, s.live.notice).FontSize(13).TextColor(colAccentLt).
 					Background(colAccentSft).Radius(8).Padding(8, 12).Margin(0, 16, 8, 16)
 			}
-			pageScroll(c).Children(func() {
-				ui.Column(c).FillWidth().Padding(0, 0, tabPageBottomPadding, 0).Children(func() {
-					s.liveBody(c)
-				})
-			})
+			s.liveList(c)
 		})
 		if s.live.importOpen {
 			s.importLiveSheet(c)
@@ -121,12 +139,40 @@ func (s *shell) startLiveImport() {
 	}()
 }
 
-func (s *shell) liveBody(c *ui.Context) {
-	for i, line := range s.live.failed {
-		ui.Text(c.Key(i), line).FontSize(13).TextColor(colAccentLt).Padding(6, 16, 0, 16)
+func (s *shell) liveList(c *ui.Context) {
+	empty := s.live.err != "" || liveChannelCount(s.live.groups) == 0
+	var channels []liveDisplayRow
+	if !empty {
+		channels = s.live.channelRows()
 	}
+	failures := len(s.live.failed)
+	count := failures + len(channels) + 1
+	if empty {
+		count++
+	}
+	ui.List(c, nil, count).FillWidth().Grow(1).Basis(0).MinHeight(0).Rows(func(row ui.ListRow) {
+		c, i := row.Context, row.Index
+		switch {
+		case i < failures:
+			ui.Text(c, s.live.failed[i]).FontSize(13).TextColor(colAccentLt).Padding(6, 16, 0, 16)
+		case i == count-1:
+			ui.Box(c).Height(tabPageBottomPadding)
+		case empty:
+			s.liveEmpty(c)
+		default:
+			item := channels[i-failures]
+			if item.channel == nil {
+				ui.Text(c, item.heading).FontSize(15).Bold().TextColor(colText).Padding(16, 16, 4, 16)
+			} else {
+				s.liveChannelRow(c, *item.channel)
+			}
+		}
+	})
+}
+
+func (s *shell) liveEmpty(c *ui.Context) {
 	switch {
-	case s.live.loading && liveChannelCount(s.live.groups) == 0:
+	case s.live.loading:
 		skelLiveRows(c)
 	case s.live.err != "":
 		ui.Column(c).Padding(16, 16).Gap(10).Children(func() {
@@ -135,20 +181,8 @@ func (s *shell) liveBody(c *ui.Context) {
 				s.loadLive()
 			}
 		})
-	case liveChannelCount(s.live.groups) == 0:
-		ui.Text(c, "还没有直播频道，点右上导入频道表").FontSize(14).TextColor(colMuted).Padding(16, 16)
 	default:
-		for gi, g := range s.live.groups {
-			g := g
-			ui.Column(c.Key(gi)).FillWidth().Children(func() {
-				if g.Name != "" {
-					ui.Text(c, g.Name).FontSize(15).Bold().TextColor(colText).Padding(16, 16, 4, 16)
-				}
-				for ci, ch := range g.Channels {
-					s.liveChannelRow(c.Key(ci), ch)
-				}
-			})
-		}
+		ui.Text(c, "还没有直播频道，点右上导入频道表").FontSize(14).TextColor(colMuted).Padding(16, 16)
 	}
 }
 

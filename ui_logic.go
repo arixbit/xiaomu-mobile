@@ -527,15 +527,11 @@ func searchStatusText(total, arrived, timeouts int, done bool) string {
 
 // --- 详情页 ---
 
-// detailMetaLine is the detail page's meta line ("2023 · 电视剧 ·
-// 30 集"), skipping whatever the source did not provide.
+// detailMetaLine shows the release year and episode count when available.
 func detailMetaLine(d catalog.Detail) string {
 	parts := []string{}
 	if y := strings.TrimSpace(d.Year); y != "" {
 		parts = append(parts, y)
-	}
-	if t := strings.TrimSpace(d.Type); t != "" {
-		parts = append(parts, t)
 	}
 	if n := episodeTotal(d); n > 0 {
 		parts = append(parts, fmt.Sprintf("%d 集", n))
@@ -608,6 +604,19 @@ func episodeNumberOf(name string) int {
 	return n
 }
 
+func episodeChipLabel(name string) string {
+	label := strings.TrimSpace(name)
+	if middle, ok := strings.CutPrefix(label, "第"); ok {
+		if number, ok := strings.CutSuffix(middle, "集"); ok {
+			number = strings.TrimSpace(number)
+			if number != "" && strings.Trim(number, "0123456789０１２３４５６７８９零〇一二两三四五六七八九十百千万") == "" {
+				return number
+			}
+		}
+	}
+	return label
+}
+
 // resumeSelection picks the line/episode a detail page opens on:
 // the saved history line+episode when they still exist, else the
 // first line's first episode.
@@ -631,20 +640,24 @@ func resumeSelection(d catalog.Detail, h store.History, hasHistory bool) (lineId
 	return 0, 0
 }
 
-// playButtonLabel is the detail page's main button: 继续播放 when
-// the selected episode is the resume point, else 播放 + episode.
-func playButtonLabel(episodeName string, isResume bool) string {
+// playButtonLabel is the detail page's main button. A saved
+// episode reads 继续播放 第N集; anything else, including a new title
+// with no history, reads 播放第N集. N comes from the episode name,
+// or from its place in the line when the name has no number (第1集
+// for the first).
+func playButtonLabel(episodeName string, episodeIndex int, isResume bool) string {
+	n := episodeNumberOf(episodeName)
+	if n <= 0 {
+		if episodeIndex < 0 {
+			episodeIndex = 0
+		}
+		n = episodeIndex + 1
+	}
+	label := fmt.Sprintf("第%d集", n)
 	if isResume {
-		return "继续播放"
+		return "继续播放 " + label
 	}
-	name := strings.TrimSpace(episodeName)
-	if name == "" {
-		return "播放"
-	}
-	if isAllDigits(name) {
-		return "播放第" + strings.TrimLeft(name, "0") + "集"
-	}
-	return "播放" + name
+	return "播放" + label
 }
 
 // detailErrorText is the detail page's load failure line.

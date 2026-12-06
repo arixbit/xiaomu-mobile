@@ -7,7 +7,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
@@ -93,9 +92,9 @@ func (s *shell) homeHeader(c *ui.Context) {
 			}
 			ui.Text(c, "小幕").FontSize(19).Bold().LetterSpacing(1.1).TextColor(colText).Shrink(0)
 		})
+		bg, border := floatingChrome(c)
 		box := ui.Row(c).Grow(1).Basis(0).Height(38).AlignItems(ui.Center).Gap(8).
-			Material(glass.Glass{}).Border(1, ui.Transparent).Radius(999).
-			Shadow(0, 12, 32, 0, ui.RGBA(2, 6, 24, 0.35)).
+			Background(bg).Border(1, border).Radius(999).
 			Padding(0, 13)
 		box.Children(func() {
 			iconBox(c, 20, colMuted, iconSearch)
@@ -161,12 +160,7 @@ func (s *shell) cwCardView(c *ui.Context, card cwCard) {
 	}
 	col := ui.Column(c).Width(w).Shrink(0).Gap(4)
 	col.Children(func() {
-		thumb := ui.Box(c).Width(w).Height(w * 9 / 16).Radius(9).Clip().Background(colPlaceholder)
-		thumb.Children(func() {
-			if card.Pic != "" {
-				posterImage(c, card.Pic, 450).Fill()
-			}
-		})
+		posterImage(c, card.Pic, 450).Width(w).Height(w * 9 / 16).Radius(9)
 		ui.Text(c, card.Title).FontSize(13).TextColor(colText).SingleLine().MaxLines(1)
 		if card.Episode != "" {
 			ui.Text(c, card.Episode).FontSize(11).TextColor(colMuted).SingleLine().MaxLines(1)
@@ -245,12 +239,10 @@ func progressBar(c *ui.Context, frac float64) {
 
 // hotCardView: borderless rounded poster, title + meta below on the
 // background (prototype poster rules: no border/shadow/card backing,
-// no genre label). Douban items carry no site of their own, so a tap
-// searches the title across the user's sources (the desktop's
-// discovery flow); the detail opens from a source row there.
+// no genre label). The detail page looks up playback sources after opening.
 func (s *shell) hotCardView(c *ui.Context, card hotCard) {
 	if posterCell(c, card).Clicked() {
-		s.searchTitle(card.Title)
+		s.openDiscoveryDetail(card)
 	}
 }
 
@@ -260,12 +252,7 @@ func (s *shell) hotCardView(c *ui.Context, card hotCard) {
 func posterCell(c *ui.Context, card hotCard) ui.Element {
 	col := ui.Column(c).Gap(4)
 	col.Children(func() {
-		poster := ui.Box(c).FillWidth().AspectRatio(3.0 / 4.2).Radius(9).Clip().Background(colPlaceholder)
-		poster.Children(func() {
-			if card.Cover != "" {
-				posterImage(c, card.Cover, 300).Fill()
-			}
-		})
+		posterImage(c, card.Cover, 300).FillWidth().AspectRatio(3.0 / 4.2).Radius(9)
 		ui.Text(c, card.Title).FontSize(12).TextColor(colText).SingleLine().MaxLines(1)
 		if card.Meta != "" {
 			ui.Text(c, card.Meta).FontSize(10).TextColor(colMuted).SingleLine().MaxLines(1)

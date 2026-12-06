@@ -109,7 +109,7 @@ func (s *Screen) Frame(at time.Duration, width, height, size, speed float32, mea
 		})
 	}
 	s.position = at
-	s.active = slices.DeleteFunc(s.active, func(c activeComment) bool { return at-c.Time >= s.lifetime(c.Mode) })
+	s.expire(at)
 	for s.next < len(s.comments) && s.comments[s.next].Time <= at {
 		comment := s.comments[s.next]
 		s.next++
@@ -120,8 +120,13 @@ func (s *Screen) Frame(at time.Duration, width, height, size, speed float32, mea
 	}
 	s.visible = s.visible[:0]
 	lineHeight := size * 1.4
-	for _, fixedLayer := range []bool{false, true} {
-		for _, c := range s.active {
+	seconds := float32(duration.Seconds())
+	// Two passes, scrolling then fixed, without allocating a pass list.
+	// Positions stay pure functions of media time.
+	for pass := 0; pass < 2; pass++ {
+		fixedLayer := pass == 1
+		for i := range s.active {
+			c := &s.active[i]
 			if (c.Mode != 1) != fixedLayer {
 				continue
 			}
@@ -130,7 +135,7 @@ func (s *Screen) Frame(at time.Duration, width, height, size, speed float32, mea
 			y := float32(c.row) * lineHeight
 			switch c.Mode {
 			case 1:
-				x = width - (width+c.width)*age/float32(duration.Seconds())
+				x = width - (width+c.width)*age/seconds
 			case 4:
 				y = height - float32(c.row+1)*lineHeight
 			}
@@ -138,6 +143,23 @@ func (s *Screen) Frame(at time.Duration, width, height, size, speed float32, mea
 		}
 	}
 	return s.visible
+}
+
+// expire drops comments whose lifetime has ended, in place.
+func (s *Screen) expire(at time.Duration) {
+	n := 0
+	for i := range s.active {
+		c := &s.active[i]
+		if at-c.Time >= s.lifetime(c.Mode) {
+			continue
+		}
+		if n != i {
+			s.active[n] = *c
+		}
+		n++
+	}
+	clear(s.active[n:])
+	s.active = s.active[:n]
 }
 
 func (s *Screen) schedule(comment Comment, measure func(string) float32) {

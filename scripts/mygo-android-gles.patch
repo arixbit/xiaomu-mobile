@@ -1,0 +1,275 @@
+--- a/internal/gpu/gl/gl.go
++++ b/internal/gpu/gl/gl.go
+@@ -17,6 +17,7 @@
+ 	"fmt"
+ 	"image"
+ 	"os"
++	"runtime"
+ 	"strings"
+ 	"unsafe"
+ 	"weak"
+@@ -116,6 +117,18 @@
+ 	canvas weak.Pointer[scene.Image]
+ }
+ 
++type drawProgram struct {
++	id   uint32
++	size int32
++}
++
++var simpleClass = [gpu.NumClasses]gpu.Class{
++	gpu.ClassPlain: gpu.ClassFill,
++	gpu.ClassFill:  gpu.ClassFill,
++	gpu.ClassGlyph: gpu.ClassGlyph,
++	gpu.ClassImage: gpu.ClassImage,
++}
++
+ // Renderer draws scenes into the framebuffer bound when Render is called,
+ // with the GL context that was current when New was called. All its
+ // methods must be called with that context current.
+@@ -126,16 +139,18 @@
+ 	// shader (OpenGL 3.3, or GLES with EXT_blend_func_extended).
+ 	dual bool
+ 	// software tells that the context draws on the CPU (Software).
+-	software bool
+-	maxSize  int
+-	program  uint32
+-	vao, buf uint32
+-	uSize    int32
+-	mask     texture
+-	color    texture
+-	empty    uint32 // a texture to bind where there is none
+-	images   map[uint64]*texture
+-	frame    uint64
++	software       bool
++	maxSize        int
++	program        uint32
++	simple         [gpu.NumClasses]drawProgram
++	genericClasses uint32
++	vao, buf       uint32
++	uSize          int32
++	mask           texture
++	color          texture
++	empty          uint32 // a texture to bind where there is none
++	images         map[uint64]*texture
++	frame          uint64
+ 	// canvases are the textures canvases are drawn into, and canvasTex
+ 	// the names of those textures.
+ 	canvases  map[uint64]*canvasTexture
+@@ -288,15 +303,10 @@
+ 	if glGetProgramiv(r.program, glLinkStatus, &ok); ok == 0 {
+ 		return fmt.Errorf("gl: cannot link the shader: %s", programLog(r.program))
+ 	}
+-	glUseProgram(r.program)
+-	r.uSize = glGetUniformLocation(r.program, "uSize")
+-	glUniform1i(glGetUniformLocation(r.program, "uMask"), 0)
+-	glUniform1i(glGetUniformLocation(r.program, "uColor"), 1)
+-	glUniform1i(glGetUniformLocation(r.program, "uImage"), 2)
+-	glUniform1i(glGetUniformLocation(r.program, "uClipMask"), 4)
+-	glUniform1i(glGetUniformLocation(r.program, "uStops"), stopsUnit)
+-	glUniform1i(glGetUniformLocation(r.program, "uChroma"), chromaUnit)
+-	glUseProgram(0)
++	r.uSize = configureDrawProgram(r.program)
++	if runtime.GOOS == "android" {
++		r.initSimplePrograms()
++	}
+ 	if r.down, err = passLink(header, "DOWN"); err != nil {
+ 		return err
+ 	}
+@@ -323,6 +333,49 @@
+ 		return fmt.Errorf("gl: setting up failed (error %#x)", e)
+ 	}
+ 	return nil
++}
++
++// configureDrawProgram binds the same texture slots for the general and
++// specialized variants; the latter may omit unused uniforms.
++func configureDrawProgram(program uint32) int32 {
++	glUseProgram(program)
++	glUniform1i(glGetUniformLocation(program, "uMask"), 0)
++	glUniform1i(glGetUniformLocation(program, "uColor"), 1)
++	glUniform1i(glGetUniformLocation(program, "uImage"), 2)
++	glUniform1i(glGetUniformLocation(program, "uClipMask"), 4)
++	glUniform1i(glGetUniformLocation(program, "uStops"), stopsUnit)
++	glUniform1i(glGetUniformLocation(program, "uChroma"), chromaUnit)
++	glUseProgram(0)
++	return glGetUniformLocation(program, "uSize")
++}
++
++// Android drivers can spend several refreshes drawing ordinary UI with
++// the general shader. Compile smaller fragments for axis-aligned batches
++// and fall back per class if a driver rejects a variant.
++func (r *Renderer) initSimplePrograms() {
++	variants := [...]struct {
++		class  gpu.Class
++		define string
++	}{
++		{gpu.ClassFill, "SIMPLE_FILL"},
++		{gpu.ClassGlyph, "SIMPLE_GLYPH"},
++		{gpu.ClassImage, "SIMPLE_IMAGE"},
++	}
++	vertex := r.header + "#define VERTEX\n" + shaderSource
++	for _, variant := range variants {
++		fragment := r.header + "#define FRAGMENT\n#define SIMPLE\n#define " + variant.define + "\n" + shaderSource
++		program, err := link(vertex, fragment)
++		if err != nil {
++			fmt.Fprintf(os.Stderr, "gl: %s: %v\n", variant.define, err)
++			continue
++		}
++		r.simple[variant.class] = drawProgram{program, configureDrawProgram(program)}
++	}
++	for class, variant := range simpleClass {
++		if r.simple[variant].id == 0 {
++			r.genericClasses |= 1 << class
++		}
++	}
+ }
+ 
+ // effectProgram returns the program of e, compiled the first time from its
+@@ -894,6 +947,12 @@
+ // read, and returns the scene built.
+ func (r *Renderer) buildScene(s *scene.Scene, b *gpu.Builder) (*scene.Scene, error) {
+ 	b.BlurredImage, b.Chroma = r.blurImage, r.chromaTexture
++	if runtime.GOOS == "android" {
++		b.Classes = true
++		// A joined batch would bring the general shader back.
++		b.NoJoin = true
++		b.GeneralClasses = r.genericClasses
++	}
+ 	s = b.Build(s, r.imageTexture)
+ 	b.BlurredImage, b.Chroma = nil, nil
+ 	r.syncStops(b)
+@@ -960,7 +1019,8 @@
+ 		if bt.Count == 0 || !meets(sc, areas) {
+ 			continue
+ 		}
+-		want := r.program
++		variant := r.simple[simpleClass[bt.Class]]
++		want := or(variant.id, r.program)
+ 		if bt.Effect != nil {
+ 			p := r.effectProgram(bt.Effect)
+ 			if p.program == 0 {
+@@ -988,6 +1048,8 @@
+ 			glUseProgram(program)
+ 			if bt.Effect != nil {
+ 				glUniform2f(r.effects[bt.Effect].uSize, float32(s.Width), float32(s.Height))
++			} else if want != r.program {
++				glUniform2f(variant.size, float32(s.Width), float32(s.Height))
+ 			}
+ 		}
+ 		if bt.Image != 0 && bt.Image != bound {
+@@ -1316,6 +1378,8 @@
+ // forget drops the objects of a context that is gone.
+ func (r *Renderer) forget() {
+ 	r.program, r.vao, r.buf, r.empty, r.ubo = 0, 0, 0, 0, 0
++	clear(r.simple[:])
++	r.genericClasses = 0
+ 	r.down, r.blur, r.passVAO = passProgram{}, passProgram{}, 0
+ 	clear(r.effects)
+ 	r.grab, r.backdrop, r.backdropFB = texture{}, [2]texture{}, [2]uint32{}
+@@ -1403,6 +1467,11 @@
+ 	}
+ 	if r.vao != 0 {
+ 		glDeleteVertexArrays(1, &r.vao)
++	}
++	for _, variant := range r.simple {
++		if variant.id != 0 {
++			glDeleteProgram(variant.id)
++		}
+ 	}
+ 	if r.program != 0 {
+ 		glDeleteProgram(r.program)
+--- a/internal/gpu/gl/shader.glsl
++++ b/internal/gpu/gl/shader.glsl
+@@ -167,6 +167,13 @@
+ };
+ Frame frameOf() {
+ 	Frame f;
++#ifdef SIMPLE
++	f.s = vWorld.xy / vWorld.z;
++	f.persp = false;
++	f.c0 = vec3(0.0);
++	f.c1 = vec3(0.0);
++	f.c2 = vec3(0.0);
++#else
+ 	f.persp = any(notEqual(vTransform2.xy, vec2(0.0)));
+ 	// In perspective, the pixel's center, as interpolating drifts: the
+ 	// frame's y goes down, the window's up.
+@@ -175,6 +182,7 @@
+ 	f.c0 = cross(r1, r2);
+ 	f.c1 = cross(r2, r0);
+ 	f.c2 = cross(r0, r1);
++#endif
+ 	return f;
+ }
+ // localOf returns the point of the instance that shows at the frame's s.
+@@ -202,6 +210,9 @@
+ 	return n / 16.0;
+ }
+ float localCoverage(vec2 p, vec4 rect, vec4 radii, float affine, Frame fr) {
++	#ifdef SIMPLE
++	return rectCoverage(p, rect, radii);
++#else
+ 	if (affine < 0.5)
+ 		return rectCoverage(p, rect, radii);
+ 	vec2 dx = dFdx(p), dy = dFdy(p), a = (dx + dy) * 0.5, b = (dx - dy) * 0.5;
+@@ -220,6 +231,7 @@
+ 			n += sdRoundRect(q, rect, radii) <= 0.0 ? 1.0 : 0.0;
+ 		}
+ 	return n / 16.0;
++#endif
+ }
+ float clipCoverage() {
+ 	Frame fr = frameOf();
+@@ -527,6 +539,7 @@
+ 	// empty info log, and every WebGL context in the page is lost; Firefox's headless
+ 	// build exits at the link). See https://issues.chromium.org/issues/573007971 and
+ 	// https://bugzilla.mozilla.org/show_bug.cgi?id=2081240. The shape is load-bearing.
++#if !defined(SIMPLE) || defined(SIMPLE_FILL)
+ 	if (kind < 0.5) {
+ 		float outer = localCoverage(p, vRect, vRadii, vTransform0.w, fr);
+ 		// vParams.y: 1 dashes the border, 2 paints it with the gradient (the
+@@ -552,6 +565,8 @@
+ #endif
+ 		return;
+ 	}
++#endif
++#ifndef SIMPLE
+ 	if (kind < 1.5 && vParams.y > 0.5) {
+ 		// An inner shadow: inside the box, what the hole, blurred, leaves.
+ 		float sigma = vParams.z;
+@@ -582,6 +597,8 @@
+ #endif
+ 		return;
+ 	}
++#endif
++#if !defined(SIMPLE) || defined(SIMPLE_GLYPH)
+ 	if (kind < 2.5) {
+ 		vec4 c = paint(p, vParams.z, vRect, vColor, vColor2, vGrad);
+ 		res = c *
+@@ -594,6 +611,8 @@
+ #endif
+ 		return;
+ 	}
++#endif
++#if !defined(SIMPLE) || defined(SIMPLE_IMAGE)
+ 	if (kind < 3.5) {
+ 		res = sampleLocal(uColor, tex, vWidths, vTransform0.w) * vColor.a * glyphCov;
+ 		fragColor = res * clip * vParams.w;
+@@ -630,6 +649,8 @@
+ #endif
+ 		return;
+ 	}
++#endif
++#ifndef SIMPLE
+ 	{
+ 		vec4 c = paint(p, vParams.z, vRect, vColor, vColor2, vGrad);
+ 		vec3 straight = unpremul(c);
+@@ -655,6 +676,7 @@
+ #endif
+ 		return;
+ 	}
++#endif
+ }
+ 
+ #endif

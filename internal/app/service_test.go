@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -420,6 +421,69 @@ func TestSearchAllMixedResults(t *testing.T) {
 	}
 }
 
+func TestLookupTitleSourcesStreamsExactMatchesWithoutHistory(t *testing.T) {
+	_, svc := newTestService(t)
+	svc.fetch = configFetcher(twoSiteConfig)
+	configs, err := svc.ImportConfig(context.Background(), "https://example.com/config.json", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := fakeOpener(map[string]*fakeSession{
+		"ok": {page: catalog.Page{Videos: []catalog.Video{
+			{ID: "related", Name: "示例片2"},
+			{Name: "示例片"},
+			{ID: "matched", Name: "《示例片》"},
+			{ID: "duplicate", Name: "示例片"},
+		}}},
+		"fail": {page: catalog.Page{Videos: []catalog.Video{
+			{ID: "wrong-title", Name: "示例片花絮"},
+			{ID: "slow-match", Name: "示例片"},
+		}}},
+	})
+	releaseSlow := make(chan struct{})
+	svc.opener = func(ctx context.Context, site config.Site, assets string, content bool) (source.Session, []catalog.Category, error) {
+		if site.Key == "fail" {
+			select {
+			case <-releaseSlow:
+			case <-ctx.Done():
+				return nil, nil, ctx.Err()
+			}
+		}
+		return open(ctx, site, assets, content)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	matches := make(chan TitleMatch, 4)
+	done := make(chan error, 1)
+	go func() {
+		done <- svc.LookupTitleSources(ctx, "示例片", func(match TitleMatch) { matches <- match })
+	}()
+	select {
+	case match := <-matches:
+		if match.ConfigID != configs[0].ConfigID || match.Entry.Site.Key != "ok" || match.Video.ID != "matched" {
+			t.Fatalf("first match = %+v; want the exact titled video with its config and source", match)
+		}
+	case <-ctx.Done():
+		t.Fatal("the first match should arrive while the slow source is still blocked")
+	}
+	close(releaseSlow)
+	select {
+	case match := <-matches:
+		if match.ConfigID != configs[0].ConfigID || match.Entry.Site.Key != "fail" || match.Video.ID != "slow-match" {
+			t.Fatalf("later match = %+v; want the slow site's exact title", match)
+		}
+	case <-ctx.Done():
+		t.Fatal("the slow source should stream its match after it finishes")
+	}
+	if err := <-done; err != nil || len(matches) != 0 {
+		t.Fatalf("lookup finished with %v and %d unexpected matches", err, len(matches))
+	}
+	if history, err := svc.SearchHistory(0); err != nil || len(history) != 0 {
+		t.Fatalf("opening a discovery poster should leave search history empty: %v, %v", history, err)
+	}
+}
+
 type failTransport struct{}
 
 func (failTransport) RoundTrip(*http.Request) (*http.Response, error) {
@@ -449,6 +513,54 @@ func TestDoubanFeedCacheSemantics(t *testing.T) {
 	got, err = svc.DoubanFeed(context.Background(), douban.Movie, false)
 	if err == nil || len(got.Subjects) != 1 || got.Subjects[0].Title != "旧片" {
 		t.Fatalf("stale feed = %+v, %v; want stale cache plus error", got, err)
+	}
+}
+
+type doubanPageTransport func(*http.Request) (*http.Response, error)
+
+func (f doubanPageTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestDoubanNextPageUsesOffsetAndPreservesFirstPageCache(t *testing.T) {
+	_, svc := newTestService(t)
+	client := douban.New(t.TempDir())
+	svc.douban = client
+	first := douban.Feed{
+		Kind: douban.Movie, Updated: time.Now(), Next: 2, Total: 4,
+		Subjects: []douban.Subject{{ID: "1", Title: "第一部"}, {ID: "2", Title: "第二部"}},
+	}
+	if err := client.Save(first); err != nil {
+		t.Fatal(err)
+	}
+
+	attempts := 0
+	client.HTTP = &http.Client{Transport: doubanPageTransport(func(r *http.Request) (*http.Response, error) {
+		attempts++
+		if start := r.URL.Query().Get("start"); start != "2" {
+			t.Errorf("start = %q, want 2", start)
+		}
+		if attempts == 1 {
+			return nil, errors.New("offline")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(
+			`{"total":4,"subject_collection_items":[{"id":"2","title":"重复","type":"movie"},{"id":"3","title":"第三部","type":"movie"}]}`,
+		))}, nil
+	})}
+
+	kept, err := svc.DoubanNextPage(context.Background(), first)
+	if err == nil || kept.Next != first.Next || len(kept.Subjects) != 2 {
+		t.Fatalf("failed load = %+v, %v; want first page and retryable offset", kept, err)
+	}
+	merged, err := svc.DoubanNextPage(context.Background(), kept)
+	if err != nil || merged.Next != 4 || merged.HasMore() || len(merged.Subjects) != 3 || merged.Subjects[2].ID != "3" {
+		t.Fatalf("retry = %+v, %v; want deduplicated final page", merged, err)
+	}
+	if _, err := svc.DoubanNextPage(context.Background(), merged); err != nil || attempts != 2 {
+		t.Fatalf("exhausted feed made a request: attempts=%d, error=%v", attempts, err)
+	}
+	if cached := client.Cached(douban.Movie); cached.Next != 2 || len(cached.Subjects) != 2 {
+		t.Fatalf("first-page cache changed: %+v", cached)
 	}
 }
 

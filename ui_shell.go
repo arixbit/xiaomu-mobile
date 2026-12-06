@@ -2,7 +2,7 @@
 // 直播 / 设置） over one window, page state kept in the shell struct
 // so switching tabs never rebuilds a page (prototype: 返回回来源屏；
 // the keyed page box also keeps each tab's scroll, as in MyGo's
-// mobile example). The tab bar is the prototype's floating glass
+// mobile example). The tab bar is the prototype's floating translucent
 // capsule (self-drawn; mobile.BottomBar cannot take that shape).
 package main
 
@@ -10,7 +10,6 @@ import (
 	"context"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/app"
@@ -48,7 +47,6 @@ type shell struct {
 
 func newShell(svc *app.Service, pb *playback.Service) *shell {
 	sh := &shell{svc: svc, playback: pb}
-	posterRedraw = func() { sh.update(func() {}) }
 	pb.SetSniffer(sh.sniffPage)
 	return sh
 }
@@ -71,10 +69,26 @@ func (s *shell) view(c *ui.Context) {
 	if s.canGoBack() && (c.Shortcut(0, ui.KeyBack) || c.Shortcut(0, ui.KeyEscape)) {
 		s.goBack()
 	}
-	// The root paints the safe area too, including above native video and camera views.
-	c.SetTheme(appTheme(c))
-	ui.Column(c.Key("shell")).Fill().Children(func() {
-		ui.Column(c).Fill().LinearGradient(backdrop).TextColor(colText).Children(func() {
+	// The window root is padded by the safe area. Pages draw in an
+	// overlay so their surfaces reach the physical edges; controls
+	// stay inside the padding applied below.
+	theme := appTheme(c)
+	c.SetTheme(theme)
+	top, right, bottom, left := c.SafeArea()
+	ui.Overlay(c, func() {
+		page := ui.Column(c.Key("shell")).Absolute().Left(0).Right(0).Top(0).Bottom(0).TextColor(colText)
+		switch {
+		case s.player != nil && s.player.fullscreen:
+			// The picture starts under the status inset. That strip keeps
+			// the page gradient; the stage itself stays black.
+			page.Padding(top, 0, 0, 0).Draw(drawBackdrop)
+		case s.player != nil:
+			// Same top strip. The gesture inset stays clear of the page.
+			page.Padding(top, 0, bottom, 0).Draw(drawBackdrop)
+		default:
+			page.Padding(top, right, bottom, left).Draw(drawBackdrop)
+		}
+		page.Children(func() {
 			// Overlay pages replace the tabs wholesale; the tab
 			// states underneath stay alive for the return.
 			if s.player != nil {
@@ -121,9 +135,12 @@ func (s *shell) tabBar(c *ui.Context) {
 		(s.tab == tabLive && s.live.importOpen) {
 		return
 	}
-	bar := ui.Row(c).Absolute().Left(20).Right(20).Bottom(10).
-		Material(glass.Glass{}).Border(1, ui.Transparent).Radius(999).
-		Shadow(0, 18, 40, 0, colGlassShadow).
+	// Live backdrop effects force Metal to redraw the whole frame.
+	// Absolute edges are the window's, so the bar has to clear the
+	// gesture area itself.
+	bg, border := floatingChrome(c)
+	bar := ui.Row(c).Absolute().Left(20).Right(20).Bottom(10+bottom).
+		Background(bg).Border(1, border).Radius(999).
 		Padding(5, 5).Gap(4).Role(ui.RoleTabList)
 	bar.Children(func() {
 		for i, t := range shellTabs {
@@ -153,10 +170,10 @@ type shellTab struct {
 	icon  iconDraw
 }
 
-// Tab icons are the prototype's inline SVGs (24×24, stroke 1.8).
+// Tab icons share a 24×24 view box and a 1.8 stroke.
 var shellTabs = []shellTab{
 	{"主页", iconHome},
-	{"片库", iconBookmark},
+	{"片库", iconStackedPosters},
 	{"直播", iconTV},
 	{"设置", iconGear},
 }
@@ -197,9 +214,9 @@ func (s *shell) goBack() {
 	case s.detail != nil && s.detail.epsOpen:
 		s.detail.epsOpen = false
 	case s.detail != nil:
-		s.detail = nil
+		s.closeDetail()
 	case s.search.open:
-		s.search.open = false
+		s.closeSearch()
 	case s.settings.panOpen:
 		s.settings.panOpen = false
 	case s.live.importOpen:

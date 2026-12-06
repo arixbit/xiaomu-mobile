@@ -61,6 +61,8 @@ type Service struct {
 	panMu    sync.Mutex
 	panCreds pan.Credentials
 
+	doubanOnce sync.Once
+
 	// Injectable seams; nil means the production wiring. Tests in
 	// this package set them to fakes.
 	fetch      config.Fetcher
@@ -134,6 +136,38 @@ func (s *Service) ClearSearchHistory() error {
 // With no current config it returns store.ErrNotFound — the import
 // guide state. An empty keyword is a no-op.
 func (s *Service) SearchAll(ctx context.Context, keyword string, emit func(library.SiteResult)) error {
+	return s.scanSearch(ctx, keyword, true, func(_ int64, r library.SiteResult) { emit(r) })
+}
+
+// TitleMatch is one source's matching video in the config that was searched.
+type TitleMatch struct {
+	ConfigID int64
+	Entry    library.Entry
+	Video    catalog.Video
+	Latency  time.Duration
+}
+
+// LookupTitleSources streams one exact title match per source without recording
+// a search history entry for opening a discovery poster.
+func (s *Service) LookupTitleSources(ctx context.Context, title string, emit func(TitleMatch)) error {
+	key := store.NameKey(title)
+	if key == "" {
+		return nil
+	}
+	return s.scanSearch(ctx, title, false, func(configID int64, r library.SiteResult) {
+		if r.Failure != nil {
+			return
+		}
+		for _, video := range r.Page.Videos {
+			if video.ID != "" && store.NameKey(video.Name) == key {
+				emit(TitleMatch{ConfigID: configID, Entry: r.Entry, Video: video, Latency: r.Duration})
+				return
+			}
+		}
+	})
+}
+
+func (s *Service) scanSearch(ctx context.Context, keyword string, record bool, emit func(int64, library.SiteResult)) error {
 	if s.store == nil {
 		return ErrNoStore
 	}
@@ -141,7 +175,9 @@ func (s *Service) SearchAll(ctx context.Context, keyword string, emit func(libra
 	if keyword == "" {
 		return nil
 	}
-	_ = s.RecordSearch(keyword)
+	if record {
+		_ = s.RecordSearch(keyword)
+	}
 	configID, entries, err := importer.CurrentEntries(s.store)
 	if err != nil {
 		return err
@@ -150,7 +186,7 @@ func (s *Service) SearchAll(ctx context.Context, keyword string, emit func(libra
 		Query:       keyword,
 		Interactive: true,
 		Opener:      s.opener,
-	}, emit)
+	}, func(r library.SiteResult) { emit(configID, r) })
 }
 
 // DoubanFeed serves one discovery list （实时热门 / 豆瓣榜单） with the
@@ -175,11 +211,25 @@ func (s *Service) DoubanFeed(ctx context.Context, kind douban.Kind, force bool) 
 	return feed, nil
 }
 
-func (s *Service) doubanClient() *douban.Client {
-	if s.douban == nil {
-		// Desktop layout: <data>/cache/discovery.
-		s.douban = douban.New(filepath.Join(s.dir, "cache", "discovery"))
+// DoubanNextPage extends the current list without changing its first-page cache.
+func (s *Service) DoubanNextPage(ctx context.Context, feed douban.Feed) (douban.Feed, error) {
+	if !feed.HasMore() {
+		return feed, nil
 	}
+	page, err := s.doubanClient().FetchPage(ctx, feed.Kind, feed.Next)
+	if err != nil {
+		return feed, err
+	}
+	return douban.MergePage(feed, page), nil
+}
+
+func (s *Service) doubanClient() *douban.Client {
+	s.doubanOnce.Do(func() {
+		if s.douban == nil {
+			// Desktop layout: <data>/cache/discovery.
+			s.douban = douban.New(filepath.Join(s.dir, "cache", "discovery"))
+		}
+	})
 	return s.douban
 }
 

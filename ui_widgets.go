@@ -17,13 +17,25 @@ func chip(c *ui.Context, label string, on bool) ui.Element {
 	if on {
 		bg, fg, brd = colAccentSft, colAccentLt, colAccentBrd
 	}
-	return ui.Text(c, label).FontSize(12).TextColor(fg).Background(bg).
-		Border(1, brd).Radius(999).Padding(5, 12).MaxWidthPercent(100).Shrink(0).SingleLine().MaxLines(1)
+	// The frame carries the height. A Text given that height keeps its
+	// glyphs on the top line and leaves the rest of the stroke empty.
+	row := ui.Row(c).AlignItems(ui.Center).Justify(ui.Center).Background(bg).
+		Border(1, brd).Radius(999).Padding(5, 12).MaxWidthPercent(100).Shrink(0)
+	row.Children(func() {
+		ui.Text(c, label).FontSize(12).TextColor(fg).SingleLine().MaxLines(1)
+	})
+	return row
 }
 
 // pageScroll takes the space left by the page header or other fixed controls.
 func pageScroll(c *ui.Context) ui.Element {
 	return ui.Scroll(c).FillWidth().Grow(1).Basis(0).MinHeight(0)
+}
+
+func backControl(c *ui.Context, label string) ui.Element {
+	return ui.Text(c, "‹").FontSize(24).TextColor(colText).TextAlign(ui.Center).
+		Size(40, 40).Padding(4, 0).Shrink(0).Background(colBackBtnBG).
+		Border(1, colBackBtnBd).Radius(20).Role(ui.RoleButton).Label(label)
 }
 
 // optRow is the prototype .opt: a full-width option line with a
@@ -63,7 +75,6 @@ func sheetShell(c *ui.Context, title string, onClose func(), body func()) {
 	sheet := ui.Column(c).Absolute().Left(0).Right(0).Bottom(0).MaxHeightPercent(82).
 		LinearGradient(sheetGradient).Radius(32, 32, 0, 0).
 		BorderWidth(1, 0, 0, 0).BorderColor(colSheetBrd).
-		InsetShadow(0, 1, 0, 0, colSheetHi).Shadow(0, -18, 44, 0, colSheetSh).
 		Padding(16, 16, 16, 16).Gap(10)
 	sheet.Children(func() {
 		ui.Row(c).FillWidth().Shrink(0).Justify(ui.Center).Children(func() {
@@ -156,6 +167,15 @@ func iconBox(c *ui.Context, size float32, col ui.Color, draw iconDraw) {
 	})
 }
 
+// iconFill renders a filled icon at the given size/color.
+func iconFill(c *ui.Context, size float32, col ui.Color, draw iconDraw) {
+	ui.Box(c).Size(size, size).Shrink(0).Draw(func(paint *ui.Painter, r ui.Rect) {
+		var path ui.Path
+		draw(&path, r)
+		paint.FillPath(&path, col)
+	})
+}
+
 // pt maps a prototype SVG coordinate (24×24 viewBox) into r.
 func pt(r ui.Rect, x, y float32) (float32, float32) {
 	return r.X + x*r.W/24, r.Y + y*r.H/24
@@ -183,18 +203,36 @@ func iconHome(p *ui.Path, r ui.Rect) {
 	p.LineTo(x, y).Close()
 }
 
-func iconBookmark(p *ui.Path, r ui.Rect) {
-	// M6 3h12v18l-6-4.5L6 21z
-	x, y := pt(r, 6, 3)
-	p.MoveTo(x, y)
-	x, y = pt(r, 18, 3)
-	p.LineTo(x, y)
-	x, y = pt(r, 18, 21)
-	p.LineTo(x, y)
-	x, y = pt(r, 12, 16.5)
-	p.LineTo(x, y)
-	x, y = pt(r, 6, 21)
-	p.LineTo(x, y).Close()
+func iconStackedPosters(p *ui.Path, r ui.Rect) {
+	// Only the top and right edges of the rear poster are exposed.
+	p.MoveTo(pt(r, 8, 3))
+	p.LineTo(pt(r, 18, 3))
+	cx, cy := pt(r, 20, 3)
+	x, y := pt(r, 20, 5)
+	p.QuadTo(cx, cy, x, y)
+	p.LineTo(pt(r, 20, 17))
+
+	p.MoveTo(pt(r, 6, 6))
+	p.LineTo(pt(r, 14, 6))
+	cx, cy = pt(r, 16, 6)
+	x, y = pt(r, 16, 8)
+	p.QuadTo(cx, cy, x, y)
+	p.LineTo(pt(r, 16, 19))
+	cx, cy = pt(r, 16, 21)
+	x, y = pt(r, 14, 21)
+	p.QuadTo(cx, cy, x, y)
+	p.LineTo(pt(r, 6, 21))
+	cx, cy = pt(r, 4, 21)
+	x, y = pt(r, 4, 19)
+	p.QuadTo(cx, cy, x, y)
+	p.LineTo(pt(r, 4, 8))
+	cx, cy = pt(r, 4, 6)
+	x, y = pt(r, 6, 6)
+	p.QuadTo(cx, cy, x, y).Close()
+
+	p.MoveTo(pt(r, 9, 11))
+	p.LineTo(pt(r, 13, 13.5))
+	p.LineTo(pt(r, 9, 16)).Close()
 }
 
 func iconTV(p *ui.Path, r ui.Rect) {
@@ -382,4 +420,129 @@ func iconInfo(p *ui.Path, r ui.Rect) {
 	p.MoveTo(x, y)
 	x, y = pt(r, 12, 8.01)
 	p.LineTo(x, y)
+}
+
+// Player glyphs from index-v2.html (24×24 view box).
+
+func iconPlay(p *ui.Path, r ui.Rect) {
+	x, y := pt(r, 7, 4.5)
+	p.MoveTo(x, y)
+	x, y = pt(r, 7, 19.5)
+	p.LineTo(x, y)
+	x, y = pt(r, 20, 12)
+	p.LineTo(x, y)
+	p.Close()
+}
+
+func iconPause(p *ui.Path, r ui.Rect) {
+	for _, box := range [][4]float32{{6, 4.5, 4, 15}, {14, 4.5, 4, 15}} {
+		x0, y0 := pt(r, box[0], box[1])
+		x1, y1 := pt(r, box[0]+box[2], box[1]+box[3])
+		p.MoveTo(x0, y0)
+		p.LineTo(x1, y0)
+		p.LineTo(x1, y1)
+		p.LineTo(x0, y1)
+		p.Close()
+	}
+}
+
+func iconPrev(p *ui.Path, r ui.Rect) {
+	x0, y0 := pt(r, 6, 5)
+	x1, y1 := pt(r, 8.4, 19)
+	p.MoveTo(x0, y0)
+	p.LineTo(x1, y0)
+	p.LineTo(x1, y1)
+	p.LineTo(x0, y1)
+	p.Close()
+	x, y := pt(r, 20, 5.5)
+	p.MoveTo(x, y)
+	x, y = pt(r, 20, 18.5)
+	p.LineTo(x, y)
+	x, y = pt(r, 9.5, 12)
+	p.LineTo(x, y)
+	p.Close()
+}
+
+func iconNext(p *ui.Path, r ui.Rect) {
+	x0, y0 := pt(r, 15.6, 5)
+	x1, y1 := pt(r, 18, 19)
+	p.MoveTo(x0, y0)
+	p.LineTo(x1, y0)
+	p.LineTo(x1, y1)
+	p.LineTo(x0, y1)
+	p.Close()
+	x, y := pt(r, 4, 5.5)
+	p.MoveTo(x, y)
+	x, y = pt(r, 4, 18.5)
+	p.LineTo(x, y)
+	x, y = pt(r, 14.5, 12)
+	p.LineTo(x, y)
+	p.Close()
+}
+
+func iconFullscreen(p *ui.Path, r ui.Rect) {
+	for _, seg := range [][4]float32{
+		{4, 9, 4, 4}, {4, 4, 9, 4},
+		{20, 9, 20, 4}, {20, 4, 15, 4},
+		{4, 15, 4, 20}, {4, 20, 9, 20},
+		{20, 15, 20, 20}, {20, 20, 15, 20},
+	} {
+		x, y := pt(r, seg[0], seg[1])
+		p.MoveTo(x, y)
+		x, y = pt(r, seg[2], seg[3])
+		p.LineTo(x, y)
+	}
+}
+
+func iconDanmaku(p *ui.Path, r ui.Rect) {
+	x, y := pt(r, 3, 5)
+	p.MoveTo(x, y)
+	x, y = pt(r, 21, 5)
+	p.LineTo(x, y)
+	x, y = pt(r, 21, 19)
+	p.LineTo(x, y)
+	x, y = pt(r, 3, 19)
+	p.LineTo(x, y)
+	p.Close()
+	for _, seg := range [][4]float32{{7, 10, 13, 10}, {7, 14, 17, 14}} {
+		x, y = pt(r, seg[0], seg[1])
+		p.MoveTo(x, y)
+		x, y = pt(r, seg[2], seg[3])
+		p.LineTo(x, y)
+	}
+}
+
+func iconLock(p *ui.Path, r ui.Rect) {
+	x, y := pt(r, 5, 11)
+	p.MoveTo(x, y)
+	x, y = pt(r, 19, 11)
+	p.LineTo(x, y)
+	x, y = pt(r, 19, 20)
+	p.LineTo(x, y)
+	x, y = pt(r, 5, 20)
+	p.LineTo(x, y)
+	p.Close()
+	x, y = pt(r, 8, 11)
+	p.MoveTo(x, y)
+	c1x, c1y := pt(r, 8, 6.2)
+	c2x, c2y := pt(r, 16, 6.2)
+	ex, ey := pt(r, 16, 11)
+	p.CubeTo(c1x, c1y, c2x, c2y, ex, ey)
+}
+
+func iconMore(p *ui.Path, r ui.Rect) {
+	for _, x := range []float32{5, 12, 19} {
+		cx, cy := pt(r, x, 12)
+		p.Circle(cx, cy, 1.8*r.W/24)
+	}
+}
+
+func iconStar(p *ui.Path, r ui.Rect) {
+	x, y := pt(r, 12, 3.5)
+	p.MoveTo(x, y)
+	for _, xy := range [][2]float32{{14.6, 8.8}, {20.5, 9.7}, {16.2, 13.8}, {17.2, 19.6}, {12, 16.9}, {6.8, 19.6}, {7.8, 13.8}, {3.5, 9.7}, {9.4, 8.8}} {
+		x, y = pt(r, xy[0], xy[1])
+		p.LineTo(x, y)
+	}
+	p.Close()
 }

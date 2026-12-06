@@ -9,13 +9,18 @@ toolchain=$(go env GOVERSION)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# Patch a temporary copy of the pinned CLI, leaving the module cache intact.
+# Patch a temporary copy of the pinned CLI and Android renderer.
 cp -R "$mygo_dir" "$work/source"
 chmod -R u+w "$work/source"
 (
     cd "$work/source"
     patch -fs cmd/mygo/android.go < "$project_dir/scripts/mygo-android.patch"
+    patch -fs -p1 < "$project_dir/scripts/mygo-android-gles.patch"
     GOTOOLCHAIN="$toolchain" go build -o "$work/mygo" ./cmd/mygo
 )
 
-"$work/mygo" "$@"
+# Build the app against the same copy without editing go.mod or go.sum.
+cp go.mod "$work/app.mod"
+cp go.sum "$work/app.sum"
+go mod edit -modfile="$work/app.mod" -replace="github.com/egoist/mygo=$work/source"
+GOFLAGS="${GOFLAGS:+$GOFLAGS }-modfile=$work/app.mod" "$work/mygo" "$@"

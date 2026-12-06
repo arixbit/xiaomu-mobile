@@ -1,11 +1,12 @@
 // Design tokens from the finalized mobile prototype
 // (~/workspace/xiaomu/mobile-prototype/index.html + MOTION.md) and the
 // desktop palette (xiaomu-desktop cmd/xiaomu/theme.go). Style A:
-// Apple-native, Liquid Glass on the home search and floating tab bar,
-// with translucent tints on the other floating surfaces.
+// Apple-native floating controls with translucent tints.
 package main
 
 import (
+	"image"
+	"image/color"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -16,6 +17,7 @@ const appBackground = "#0b1530"
 // Palette (prototype :root + desktop darkBackdrop, verbatim values).
 var (
 	colBG          = ui.Hex(appBackground)
+	colDetailBG    = ui.Hex("#241b2a")
 	colText        = ui.Hex("#f4f6fb")
 	colMuted       = ui.RGBA(206, 212, 228, 0.74)
 	colFaint       = ui.RGBA(168, 176, 198, 0.56)
@@ -41,27 +43,36 @@ var (
 	colGlassBorder = ui.RGBA(255, 255, 255, 0.13)
 	colGlassBrd12  = ui.RGBA(255, 255, 255, 0.12) // --glass-brd (tabbar)
 	colGlassHi     = ui.RGBA(255, 255, 255, 0.38) // --glass-hi top inset
-	colGlassShadow = ui.RGBA(2, 6, 24, 0.42)      // tabbar drop shadow
 
 	// Sheet / mask / detail-header tints (prototype .sheet/.mask/.dhead).
 	colMask      = ui.RGBA(4, 4, 12, 0.38)
 	colSheetTop  = ui.RGB(24, 30, 48)
 	colSheetBot  = ui.RGB(13, 17, 28)
 	colSheetBrd  = ui.RGBA(255, 255, 255, 0.16)
-	colSheetHi   = ui.RGBA(255, 255, 255, 0.30)
-	colSheetSh   = ui.RGBA(2, 6, 24, 0.40)
 	colHandle    = ui.RGBA(255, 255, 255, 0.50)
 	colBackBtnBG = ui.RGBA(10, 14, 26, 0.42)
 	colBackBtnBd = ui.RGBA(255, 255, 255, 0.16)
-	colHeadShade = ui.RGBA(11, 21, 48, 0.55)
 	colTextSh    = ui.RGBA(0, 0, 0, 0.40)
 
 	// Player stage radial (prototype .stage) + bar gradients.
+	colVideoBG   = ui.RGB(0, 0, 0)
 	colStageIn   = ui.Hex("#2c3a66")
 	colStageOut  = ui.Hex("#0b1530")
 	colBarShade  = ui.RGBA(0, 0, 0, 0.45)
 	colBarShade2 = ui.RGBA(0, 0, 0, 0.50)
 )
+
+func floatingChrome(c *ui.Context) (bg, border ui.Color) {
+	prefs := c.Preferences()
+	bg, border = colGlassSearch, colGlassBorder
+	if prefs.ReduceTransparency {
+		bg = colFlat
+	}
+	if prefs.HighContrast {
+		border = colGlassHi
+	}
+	return bg, border
+}
 
 // sheetGradient is the bottom-sheet background (prototype .sheet).
 var sheetGradient = ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
@@ -91,14 +102,44 @@ var (
 	}}
 )
 
-// backdrop is the ambient page gradient (prototype --ambient's linear
-// part; desktop darkBackdrop stops verbatim).
-var backdrop = ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+// The ambient gradient varies only vertically. Sample it once so a scroll
+// frame can use a texture instead of evaluating the stops for every pixel.
+var backdropStops = [...]ui.GradientStop{
 	{Color: colBG, At: 0},
 	{Color: ui.Hex("#1e2846"), At: 0.42},
 	{Color: ui.Hex("#4d3047"), At: 0.76},
 	{Color: ui.Hex("#1b1422"), At: 1},
-}}
+}
+
+// backdropColor is the page gradient at at, 0 at the top and 1 at the bottom.
+func backdropColor(at float32) ui.Color {
+	if at <= 0 {
+		return backdropStops[0].Color
+	}
+	if at >= 1 {
+		return backdropStops[len(backdropStops)-1].Color
+	}
+	i := 0
+	for i+1 < len(backdropStops) && at > backdropStops[i+1].At {
+		i++
+	}
+	from, to := backdropStops[i], backdropStops[i+1]
+	return from.Color.Mix(to.Color, (at-from.At)/(to.At-from.At))
+}
+
+var backdrop = func() *ui.Bitmap {
+	const height = 512
+	img := image.NewRGBA(image.Rect(0, 0, 1, height))
+	for y := range height {
+		c := backdropColor(float32(y) / (height - 1))
+		img.SetRGBA(0, y, color.RGBA{R: c.R, G: c.G, B: c.B, A: c.A})
+	}
+	return ui.NewBitmap(img)
+}()
+
+func drawBackdrop(p *ui.Painter, r ui.Rect) {
+	p.Image(backdrop, r, ui.FillBox)
+}
 
 // Motion tokens (MOTION.md §一). Durations only for now; the eased
 // transitions land with the animation pass.
