@@ -428,7 +428,7 @@ func TestFullscreenControlsAndPanelsStayReachable(t *testing.T) {
 	}
 	tt := ui.NewTester(s.view, 568, 320)
 	tt.SetInsets(0, 30, 16, 20)
-	for _, label := range []string{"退出全屏", s.player.displayTitle(), "锁屏", "上一集", "下一集", "选集", "更多"} {
+	for _, label := range []string{"退出全屏", s.player.displayTitle(), "锁屏", "快退10秒", "播放", "快进10秒", "上一集", "下一集", "选集", "更多"} {
 		bounds, ok := tt.Find(label)
 		if !ok || bounds.X < 20 || bounds.X+bounds.W > 538 || bounds.Y+bounds.H > 304 {
 			t.Fatalf("%q should fit inside the landscape safe area: %+v", label, bounds)
@@ -462,6 +462,14 @@ func TestFullscreenControlsAndPanelsStayReachable(t *testing.T) {
 	}
 	if s.player.panel != panelNone || s.player.rate != 1.25 {
 		t.Fatalf("speed should cycle in place, panel %d rate %v", s.player.panel, s.player.rate)
+	}
+	back, _ := tt.Find("快退10秒")
+	play, _ := tt.Find("播放")
+	fwd, _ := tt.Find("快进10秒")
+	lock, _ := tt.Find("锁屏")
+	mid := float32(568) / 2
+	if play.X > mid || play.X+play.W < mid || back.X+back.W > play.X || fwd.X < play.X+play.W || lock.X < fwd.X+fwd.W {
+		t.Fatalf("play stays centered, skips sit beside it, lock sits on the right: back %+v play %+v fwd %+v lock %+v", back, play, fwd, lock)
 	}
 	if err := tt.Click("锁屏"); err != nil {
 		t.Fatal(err)

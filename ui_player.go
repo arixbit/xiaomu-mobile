@@ -1,8 +1,9 @@
 // The player page （播放页）follows index-v2.html scheme B.
 // Portrait: a back button and a slim bar (play, progress, danmaku,
 // fullscreen) sit over the 16:9 stage. Below it are the title, a danmaku
-// capsule, episodes and sources. Fullscreen is landscape: a center
-// play+lock pair and one bottom row. Danmaku on the stage only toggles once
+// capsule, episodes and sources. Fullscreen is landscape: play stays in
+// the center, with 10-second skips beside it and the lock on the right.
+// Danmaku on the stage only toggles once
 // comments are loaded; matching lives on the portrait page and in
 // the landscape drawer. Video goes through the official videoplayer
 // plugin fed by playback.Open. Live channels
@@ -772,8 +773,12 @@ func (s *shell) playerUnlock(c *ui.Context, p *playerState) {
 }
 
 func (s *shell) playerCenterControls(c *ui.Context, p *playerState) {
+	_, right, _, _ := c.SafeArea()
 	ui.Row(c).Absolute().Left(0).Right(0).Top(0).Bottom(0).AlignItems(ui.Center).Justify(ui.Center).
-		Gap(20).PassThrough().Children(func() {
+		Gap(28).PassThrough().Children(func() {
+		if !p.live {
+			s.playerNudge(c, p, -playerNudgeStep)
+		}
 		glyph, label := iconPlay, "播放"
 		if p.vp.Playing {
 			glyph, label = iconPause, "暂停"
@@ -782,12 +787,62 @@ func (s *shell) playerCenterControls(c *ui.Context, p *playerState) {
 		if play.Clicked() {
 			s.togglePlay(p)
 		}
+		if !p.live {
+			s.playerNudge(c, p, playerNudgeStep)
+		}
+	})
+	ui.Column(c).Absolute().Right(16 + right).Top(0).Bottom(0).Justify(ui.Center).PassThrough().Children(func() {
 		lock := playerCircleButton(c, 48, "锁屏", func() { iconBox(c, 20, colText, iconLock) })
 		if lock.Clicked() {
 			p.locked = true
 			p.panel = panelNone
 		}
 	})
+}
+
+// playerNudgeStep is the usual video skip. The button shows this many
+// seconds and the seek moves by the same amount.
+const playerNudgeStep = 10 * time.Second
+
+func (s *shell) playerNudge(c *ui.Context, p *playerState, delta time.Duration) {
+	seconds := int(delta / time.Second)
+	if seconds < 0 {
+		seconds = -seconds
+	}
+	label, mark := fmt.Sprintf("快退%d秒", seconds), "‹"
+	if delta > 0 {
+		label, mark = fmt.Sprintf("快进%d秒", seconds), "›"
+	}
+	btn := playerCircleButton(c, 48, label, func() {
+		ui.Row(c).AlignItems(ui.Center).PassThrough().Children(func() {
+			if delta < 0 {
+				ui.Text(c, mark).FontSize(16).TextColor(colText)
+			}
+			ui.Text(c, fmt.Sprintf("%d", seconds)).FontSize(13).Bold().TextColor(colText)
+			if delta > 0 {
+				ui.Text(c, mark).FontSize(16).TextColor(colText)
+			}
+		})
+	})
+	if btn.Clicked() {
+		s.nudgePlayback(p, delta)
+	}
+}
+
+func (s *shell) nudgePlayback(p *playerState, delta time.Duration) {
+	if p.player == nil {
+		return
+	}
+	pos := time.Duration(p.seekPos*float64(time.Second)) + delta
+	if pos < 0 {
+		pos = 0
+	}
+	if d := p.vp.Duration; d > 0 && pos > d {
+		pos = d
+	}
+	p.seekPos = pos.Seconds()
+	p.player.Seek(pos)
+	p.controlsUntil = time.Now().Add(4 * time.Second)
 }
 
 func (s *shell) playerBottomBar(c *ui.Context, p *playerState, fullscreen bool) {
