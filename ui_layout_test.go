@@ -562,6 +562,9 @@ func TestPortraitDanmakuSheetLayoutAndDismissal(t *testing.T) {
 		tt.Advance(durLarge)
 	}
 	open()
+	if tt.Focused("片名") || tt.Focused("集数") {
+		t.Fatal("opening the sheet should leave the search fields unfocused")
+	}
 	prevY := float32(48)
 	for _, label := range []string{
 		"关闭弹幕", "自动匹配中…", "片名", "B站", "稀疏", "大", "不透明度", "0.0s", "防挡字幕",
@@ -578,8 +581,8 @@ func TestPortraitDanmakuSheetLayoutAndDismissal(t *testing.T) {
 	if s.player.dmPrefs.Density != "high" || s.player.panel != panelDanmaku {
 		t.Fatal("choosing a density should apply it and leave the sheet open")
 	}
-	if err := tt.Click("片名"); err != nil {
-		t.Fatal(err)
+	if err := tt.Click("片名"); err != nil || !tt.Focused("片名") {
+		t.Fatalf("tapping the title field should focus it: %v", err)
 	}
 	tt.SetInsets(48, 0, 300, 0)
 	tt.Advance(durLarge)

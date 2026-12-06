@@ -1272,7 +1272,7 @@ func (s *shell) danmakuSheet(c *ui.Context, p *playerState) {
 				ui.Text(c, "弹幕").FontSize(14).Bold().TextColor(colText).Grow(1).Basis(0)
 				close := ui.Column(c).Size(30, 30).AlignItems(ui.Center).Justify(ui.Center).
 					Background(ui.RGBA(10, 14, 26, 0.56)).Border(1, colGlassBrd12).Radius(15).
-					Role(ui.RoleButton).Label("关闭弹幕")
+					Role(ui.RoleButton).Label("关闭弹幕").Focusable()
 				close.Children(func() { ui.Text(c, "✕").FontSize(13).TextColor(colMuted) })
 				if close.Clicked() {
 					p.panel = panelNone
