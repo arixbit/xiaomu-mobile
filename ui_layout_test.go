@@ -477,11 +477,38 @@ func TestFullscreenControlsAndPanelsStayReachable(t *testing.T) {
 	if !s.player.locked || tt.HasText("更多") {
 		t.Fatal("locking should hide playback controls")
 	}
+	if unlock, ok := tt.Find("解锁"); !ok || unlock != lock {
+		t.Fatalf("the lock button should stay in place after locking: before %+v after %+v", lock, unlock)
+	}
 	if err := tt.Click("解锁"); err != nil {
 		t.Fatal(err)
 	}
 	if s.player.locked || !tt.HasText("更多") {
 		t.Fatal("unlocking should restore playback controls")
+	}
+}
+
+func TestLandscapePlayerButtonsShowPressFeedback(t *testing.T) {
+	s := fakeShell()
+	s.player = &playerState{fullscreen: true, rate: 1}
+	tt := ui.NewTester(s.view, 568, 320)
+	tt.SetInsets(0, 30, 16, 20)
+	for _, label := range []string{"快退10秒", "快进10秒", "锁屏", "解锁"} {
+		bounds, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing %q button", label)
+		}
+		x, y := bounds.X+bounds.W/2, bounds.Y+bounds.H/2
+		background := func() color.RGBA { return tt.Image().RGBAAt(int(x), int(bounds.Y)+8) }
+		idle := background()
+		tt.FingerDown(x, y)
+		if pressed := background(); pressed.R <= idle.R || pressed.R <= pressed.G {
+			t.Errorf("%q should show an accent-colored background during touch: idle %v, pressed %v", label, idle, pressed)
+		}
+		tt.FingerUp(x, y)
+		if released := background(); released != idle {
+			t.Errorf("%q should restore its background on release: idle %v, released %v", label, idle, released)
+		}
 	}
 }
 
@@ -667,7 +694,8 @@ func TestLandscapeDanmakuPanelClearsChrome(t *testing.T) {
 	if err := tt.Click("更多"); err != nil {
 		t.Fatal(err)
 	}
-	tt.ClickAt(200, 160)
+	// Tap the picture to the left of the rewind button.
+	tt.ClickAt(100, 160)
 	if s.player.panel != panelNone {
 		t.Fatal("a tap outside should close the landscape drawer")
 	}

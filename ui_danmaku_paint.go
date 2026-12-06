@@ -38,10 +38,13 @@ type dmStampKey struct {
 // setPlaybackRate keeps the interpolated clock continuous: the
 // anchor becomes "where we are now", then the new rate applies.
 func (p *playerState) setPlaybackRate(rate float64) {
-	now := time.Now()
+	p.reanchorPlayback(time.Now())
+	p.rate = rate
+}
+
+func (p *playerState) reanchorPlayback(now time.Time) {
 	p.anchorPos = p.estimatedMediaPosition(now)
 	p.anchorAt = now
-	p.rate = rate
 }
 
 // estimatedMediaPosition is the video clock at now. While playing
@@ -51,7 +54,7 @@ func (p *playerState) estimatedMediaPosition(now time.Time) time.Duration {
 	if !p.vp.Playing || p.anchorAt.IsZero() {
 		return p.vp.Position
 	}
-	rate := p.rate
+	rate := p.effectivePlaybackRate()
 	if rate < 0.1 {
 		rate = 0.1
 	}
