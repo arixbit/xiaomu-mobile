@@ -87,8 +87,7 @@ type playerState struct {
 	dmRaw        []danmaku.Comment
 	dmScreen     danmaku.Screen
 	dmStatus     string
-	dmSource     string
-	dmSourceID   string
+	dmSource     danmaku.Episode
 	dmSuggested  *danmaku.Episode
 	dmCandidates []danmaku.Episode
 	dmQuery      string
@@ -97,6 +96,8 @@ type playerState struct {
 	dmSearching  bool
 	dmPicking    bool
 	dmOffset     float64 // seconds, session-only
+	dmCounts     map[string]int
+	dmCounting   int
 	// anchorPos was vp.Position at anchorAt. Between the player's
 	// few-times-a-second reports, danmaku keeps moving from this.
 	anchorPos     time.Duration
@@ -187,8 +188,9 @@ func (s *shell) openCurrentEpisode(p *playerState) {
 	p.seeked = false
 	p.vp = videoplayer.State{}
 	p.dmStatus = danmakuStatusText("", 0, nil)
-	p.dmSource, p.dmSourceID, p.dmSuggested, p.dmCandidates = "", "", nil, nil
+	p.dmSource, p.dmSuggested, p.dmCandidates = danmaku.Episode{}, nil, nil
 	p.dmSearching, p.dmPicking = false, false
+	p.dmCounts, p.dmCounting = nil, 0
 	s.setDanmakuComments(p, nil)
 	go func() {
 		var opened *playback.Opened
@@ -435,9 +437,9 @@ func (s *shell) loadDanmaku(p *playerState, opened *playback.Opened) {
 		if opened.Danmaku != "" {
 			if comments, err := s.svc.DanmakuLoadSource(ctx, opened.Danmaku); err == nil && len(comments) > 0 {
 				s.update(func() {
-					if s.player == p && p.opened == opened && p.dmSource == "" {
+					if s.player == p && p.opened == opened && len(p.dmRaw) == 0 {
 						s.setDanmakuComments(p, comments)
-						p.dmSource, p.dmStatus = "片源弹幕", ""
+						p.dmSource, p.dmStatus = danmaku.Episode{Anime: title, Name: epName}, ""
 					}
 				})
 				return
@@ -445,7 +447,7 @@ func (s *shell) loadDanmaku(p *playerState, opened *playback.Opened) {
 		}
 		result, err := s.svc.DanmakuMatch(ctx, title, epName)
 		s.update(func() {
-			if s.player != p || p.opened != opened || p.dmSource != "" {
+			if s.player != p || p.opened != opened || len(p.dmRaw) > 0 {
 				return
 			}
 			p.dmCandidates = result.Candidates
@@ -453,8 +455,8 @@ func (s *shell) loadDanmaku(p *playerState, opened *playback.Opened) {
 			p.dmStatus = danmakuStatusText(result.Status, len(result.Comments), err)
 			if err == nil && result.Status == app.DanmakuMatched && len(result.Comments) > 0 {
 				s.setDanmakuComments(p, result.Comments)
-				p.dmSource, p.dmStatus, p.dmSuggested = danmakuSourceLabel(*result.Episode), "", nil
-				p.dmSourceID = result.Episode.ID
+				p.dmSource, p.dmStatus, p.dmSuggested = *result.Episode, "", nil
+				p.rememberDanmakuCount(p.dmSource.ID, len(result.Comments))
 			}
 		})
 	}()
@@ -1402,21 +1404,19 @@ func (p *playerState) syncDanmakuQuery() {
 
 func (s *shell) danmakuMatchBody(c *ui.Context, p *playerState, landscape bool) {
 	p.syncDanmakuQuery()
-	status := strings.TrimSpace(p.dmStatus)
-	if status == "" {
-		status = "自动匹配中…"
-		if len(p.dmRaw) > 0 {
-			status = danmakuStatusText(app.DanmakuMatched, len(p.dmRaw), nil)
-			if p.dmSource != "" {
-				status = "当前弹幕：" + p.dmSource
-			}
-		}
+	loaded := len(p.dmRaw) > 0
+	if loaded {
+		p.danmakuCurrentCard(c.Key("danmaku-current"))
 	}
-	suggested := p.dmSuggested != nil && len(p.dmRaw) == 0
+	status := strings.TrimSpace(p.dmStatus)
+	if status == "" && !loaded {
+		status = "自动匹配中…"
+	}
+	suggested := p.dmSuggested != nil && !loaded
 	if suggested {
 		status = "已自动匹配 " + danmakuSourceLabel(*p.dmSuggested)
 	}
-	if status != danmakuStatusText(app.DanmakuCandidates, 0, nil) {
+	if status != "" && status != danmakuStatusText(app.DanmakuCandidates, 0, nil) {
 		ui.Row(c.Key("danmaku-match-status")).FillWidth().AlignItems(ui.Center).Gap(8).Padding(7, 10).
 			Background(ui.RGBA(255, 255, 255, 0.06)).Border(1, ui.RGBA(255, 255, 255, 0.09)).
 			Radius(12).Margin(0, 0, 6, 0).Children(func() {
@@ -1447,15 +1447,17 @@ func (s *shell) danmakuMatchBody(c *ui.Context, p *playerState, landscape bool) 
 	}
 	for i, cand := range p.dmCandidates {
 		plat, title := danmakuCandidateLabel(cand)
-		ui.Row(c.Key(i)).FillWidth().AlignItems(ui.Center).Gap(8).Padding(6, 10).
+		row := ui.Row(c.Key(i)).FillWidth().AlignItems(ui.Center).Gap(8).Padding(6, 10).
 			Background(ui.RGBA(255, 255, 255, 0.05)).Border(1, ui.RGBA(255, 255, 255, 0.08)).
-			Radius(12).Margin(0, 0, 5, 0).Children(func() {
+			Radius(12).Margin(0, 0, 5, 0)
+		if row.InView() {
+			s.countDanmakuCandidate(p, cand.ID)
+		}
+		row.Children(func() {
 			danmakuPlatformMark(c, plat)
 			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
 				danmakuScrollingTitle(c, title)
-				if p.dmSourceID != "" && cand.ID == p.dmSourceID {
-					ui.Text(c, fmt.Sprintf("弹幕 %d", len(p.dmRaw))).FontSize(11).TextColor(colMuted)
-				}
+				ui.Text(c, p.danmakuCandidateCountText(cand.ID)).FontSize(11).TextColor(colMuted).SingleLine()
 			})
 			if danmakuUseButton(c, "使用 "+plat+" "+title, p.dmPicking).Clicked() {
 				s.pickDanmakuCandidate(p, cand)
@@ -1625,6 +1627,11 @@ func (s *shell) searchDanmaku(p *playerState) {
 				return
 			}
 			p.dmCandidates = candidates
+			for id, count := range p.dmCounts {
+				if count == danmakuCountUnavailable {
+					delete(p.dmCounts, id)
+				}
+			}
 			if len(candidates) == 0 {
 				p.dmStatus = danmakuStatusText(app.DanmakuEmpty, 0, nil)
 			}
@@ -1652,8 +1659,8 @@ func (s *shell) pickDanmakuCandidate(p *playerState, cand danmaku.Episode) {
 				return
 			}
 			s.setDanmakuComments(p, comments)
-			p.dmSource, p.dmStatus = danmakuSourceLabel(cand), ""
-			p.dmSourceID = cand.ID
+			p.dmSource, p.dmStatus = cand, ""
+			p.rememberDanmakuCount(cand.ID, len(comments))
 			if !p.dmPrefs.Enabled {
 				p.dmPrefs.Enabled = true
 				s.saveDanmakuSetting(app.SettingDanmakuEnabled, true)

@@ -643,13 +643,13 @@ func TestPortraitDanmakuSheetLayoutAndDismissal(t *testing.T) {
 func TestLandscapeDanmakuPanelClearsChrome(t *testing.T) {
 	s := fakeShell()
 	s.svc = app.NewService(nil)
+	matched := danmaku.Episode{ID: "1", Anime: "示例影片 (2026) 【动漫】 from bilibili1", Name: "【B站】 第1集"}
 	s.player = &playerState{
 		title: "示例影片", fullscreen: true, rate: 1,
 		detail:       catalog.Detail{Sources: []catalog.Source{{Episodes: []catalog.Episode{{Name: "第1集"}}}}},
-		dmSource:     "B站 · 示例影片 (2026) 第1集",
-		dmSourceID:   "1",
+		dmSource:     matched,
 		dmRaw:        []danmaku.Comment{{Text: "示例弹幕"}},
-		dmCandidates: []danmaku.Episode{{ID: "1", Anime: "示例影片 (2026) 【动漫】 from bilibili1", Name: "【B站】 第1集"}},
+		dmCandidates: []danmaku.Episode{matched},
 	}
 	s.player.vp.Width, s.player.vp.Height = 1920, 1080
 	tt := ui.NewTester(s.view, 844, 390)
@@ -687,6 +687,15 @@ func TestLandscapeDanmakuPanelClearsChrome(t *testing.T) {
 		}
 	}
 	searchWithCard, _ := tt.Find("搜索")
+	logo, logoOK := tt.Find("B站")
+	currentTitle, currentTitleOK := tt.Find("示例影片 (2026) 第1集")
+	currentCount, currentCountOK := tt.Find("1 条")
+	if !logoOK || !currentTitleOK || !currentCountOK || logo.W != 24 || logo.X+logo.W > currentTitle.X ||
+		currentCount.Y+currentCount.H > currentTitle.Y || currentTitle.Y+currentTitle.H > searchWithCard.Y {
+		t.Fatalf("the top card should show the matched platform, title and count: %+v %+v %+v", logo, currentTitle, currentCount)
+	}
+	s.player.dmRaw = nil
+	s.player.dmSource = danmaku.Episode{}
 	s.player.dmStatus = danmakuStatusText(app.DanmakuCandidates, 0, nil)
 	tt.Frame()
 	if search, ok := tt.Find("搜索"); !ok || search.Y >= searchWithCard.Y || tt.HasText(s.player.dmStatus) || !tt.HasText("B站") {
@@ -731,8 +740,9 @@ func TestDanmakuResultsKeepMarksAndActionsFixedWhileTitleScrolls(t *testing.T) {
 	// The CI runner and mobile devices have different fallback fonts for CJK.
 	const longTitle = "The Long Journey Across the Valley and Back Again, Episode One"
 	s.player = &playerState{
-		panel: panelDanmaku, dmStatus: danmakuStatusText(app.DanmakuCandidates, 0, nil), dmSourceID: "1",
-		dmRaw: []danmaku.Comment{{Text: "示例弹幕"}},
+		panel:    panelDanmaku,
+		dmStatus: danmakuStatusText(app.DanmakuCandidates, 0, nil),
+		dmCounts: map[string]int{"1": 19042, "2": 0, "3": danmakuCountUnavailable, "4": danmaku.MaxComments},
 		dmCandidates: []danmaku.Episode{
 			{ID: "1", Name: "【芒果】 " + longTitle},
 			{ID: "2", Name: "【优酷】 示例片名"},
@@ -750,12 +760,17 @@ func TestDanmakuResultsKeepMarksAndActionsFixedWhileTitleScrolls(t *testing.T) {
 	}
 	mark, _ := tt.Find("芒果TV")
 	title, titleOK := tt.Find(longTitle)
-	count, countOK := tt.Find("弹幕 1")
+	count, countOK := tt.Find("弹幕 19042")
 	actionLabel := "使用 芒果TV " + longTitle
 	action, actionOK := tt.Find(actionLabel)
 	if !titleOK || !countOK || !actionOK || mark.W != 24 || title.X < mark.X+mark.W ||
 		title.X+title.W > action.X || count.X != title.X || count.Y < title.Y+title.H || action.X+action.W > 304 {
 		t.Fatalf("the narrow result should fit its mark, title, count and action: %+v %+v %+v %+v", mark, title, count, action)
+	}
+	for _, label := range []string{"弹幕 0", "数量暂不可用", "弹幕 50000+", "正在统计…"} {
+		if !tt.HasText(label) {
+			t.Errorf("missing candidate count state %q before any result is selected", label)
+		}
 	}
 	before := tt.Image()
 	tt.Advance(1500 * time.Millisecond)
