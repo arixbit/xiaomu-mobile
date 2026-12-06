@@ -73,7 +73,7 @@ func TestScreenAvoidsOverlappingAndCatchUp(t *testing.T) {
 }
 
 func TestScreenBoundsDenseComments(t *testing.T) {
-	comments := make([]Comment, maxComments)
+	comments := make([]Comment, MaxComments)
 	for i := range comments {
 		comments[i] = Comment{Mode: 1, Text: "dense"}
 	}

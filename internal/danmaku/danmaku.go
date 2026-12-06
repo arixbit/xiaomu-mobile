@@ -17,7 +17,8 @@ import (
 	"unicode/utf8"
 )
 
-const maxComments = 50000
+// MaxComments is the maximum number of comments retained for an episode.
+const MaxComments = 50000
 
 // Comment is one scrolling (1), bottom (4), or top (5) comment.
 type Comment struct {
@@ -47,12 +48,12 @@ func Parse(data []byte) ([]Comment, error) {
 		if response.ErrorCode != 0 || response.Comments == nil {
 			return nil, fmt.Errorf("弹幕服务没有返回有效的弹幕列表")
 		}
-		comments = make([]Comment, 0, min(len(*response.Comments), maxComments))
+		comments = make([]Comment, 0, min(len(*response.Comments), MaxComments))
 		for _, raw := range *response.Comments {
 			if comment, ok := parseComment(raw.Params, raw.Text, false); ok {
 				comments = append(comments, comment)
 			}
-			if len(comments) == maxComments {
+			if len(comments) == MaxComments {
 				break
 			}
 		}
@@ -91,7 +92,7 @@ func Parse(data []byte) ([]Comment, error) {
 			if comment, ok := parseComment(raw.Params, raw.Text, true); ok {
 				comments = append(comments, comment)
 			}
-			if len(comments) == maxComments {
+			if len(comments) == MaxComments {
 				break
 			}
 		}

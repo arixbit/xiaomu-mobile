@@ -1215,7 +1215,7 @@ func (p *directProvider) youkuProbeComments(ctx context.Context, vid, tk, tkEnc 
 	slices.SortStableFunc(all, func(a, b Comment) int {
 		return cmp.Compare(a.Time, b.Time)
 	})
-	return sampleComments(all, maxComments), nil
+	return sampleComments(all, MaxComments), nil
 }
 
 func (p *directProvider) youkuAcquireToken(ctx context.Context) (tk, tkEnc string, err error) {
@@ -1536,11 +1536,11 @@ func (p *directProvider) fetchSegmentsWithWorkers(ctx context.Context, urls []st
 	slices.SortStableFunc(all, func(a, b Comment) int {
 		return cmp.Compare(a.Time, b.Time)
 	})
-	return sampleComments(all, maxComments), nil
+	return sampleComments(all, MaxComments), nil
 }
 
 // sampleComments keeps comments evenly distributed across the full episode when
-// a hot title exceeds maxComments, instead of leaving the ending empty.
+// a hot title exceeds MaxComments, instead of leaving the ending empty.
 func sampleComments(comments []Comment, limit int) []Comment {
 	if limit <= 0 || len(comments) <= limit {
 		return comments
