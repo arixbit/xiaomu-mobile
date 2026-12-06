@@ -728,7 +728,8 @@ func TestLandscapeDanmakuPanelClearsChrome(t *testing.T) {
 
 func TestDanmakuResultsKeepMarksAndActionsFixedWhileTitleScrolls(t *testing.T) {
 	s := fakeShell()
-	const longTitle = "这是一部片名特别长而且需要在小屏幕上完整显示的示例电视剧 第1集"
+	// The CI runner and mobile devices have different fallback fonts for CJK.
+	const longTitle = "The Long Journey Across the Valley and Back Again, Episode One"
 	s.player = &playerState{
 		panel: panelDanmaku, dmStatus: danmakuStatusText(app.DanmakuCandidates, 0, nil), dmSourceID: "1",
 		dmRaw: []danmaku.Comment{{Text: "示例弹幕"}},
