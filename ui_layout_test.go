@@ -536,11 +536,8 @@ func TestDanmakuSearchFillsFromTheEpisode(t *testing.T) {
 		}}}},
 	}
 	tt := ui.NewTester(s.view, 390, 800)
-	if !tt.HasText("示例影片") || !tt.HasText("12") {
-		t.Fatal("danmaku search should be filled with the title and episode even before a match")
-	}
-	if s.player.dmQuery != "示例影片" || s.player.dmEp != "12" {
-		t.Fatalf("query = %q episode = %q", s.player.dmQuery, s.player.dmEp)
+	if s.player.dmQuery != "示例影片" || s.player.dmEp != "12" || !tt.HasText("片名") || !tt.HasText("集数") {
+		t.Fatalf("danmaku search should be filled before a match, query %q episode %q", s.player.dmQuery, s.player.dmEp)
 	}
 }
 
@@ -595,8 +592,11 @@ func TestPortraitDanmakuSheetLayoutAndDismissal(t *testing.T) {
 	}
 	open()
 	tt.ClickAt(160, 60)
-	if s.player.panel != panelNone {
-		t.Fatal("tapping outside the sheet did not dismiss it")
+	if s.player.panel != panelDanmaku {
+		t.Fatal("the settings sit on the page, so a tap on the picture should leave them open")
+	}
+	if err := tt.Click("关闭弹幕"); err != nil || s.player.panel != panelNone {
+		t.Fatal(err)
 	}
 	open()
 	tt.Key(0, ui.KeyBack)

@@ -3,9 +3,9 @@
 // fullscreen) sit over the 16:9 stage. Below it are the title, a danmaku
 // capsule, episodes and sources. Fullscreen is landscape: a center
 // play+lock pair and one bottom row. Danmaku on the stage only toggles once
-// comments are loaded; matching lives in the capsule (portrait
-// sheet) and the more drawer (landscape). Video goes through the
-// official videoplayer plugin fed by playback.Open. Live channels
+// comments are loaded; matching lives on the portrait page and in
+// the landscape drawer. Video goes through the official videoplayer
+// plugin fed by playback.Open. Live channels
 // use the same stage without episodes, sources or danmaku.
 package main
 
@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/plugins/videoplayer"
 	"github.com/egoist/mygo/ui"
 
@@ -491,6 +490,10 @@ func (s *shell) playerView(c *ui.Context) {
 	if s.player != p {
 		return
 	}
+	if p.panel == panelDanmaku || p.panel == panelMore {
+		s.portraitDanmaku(c, p)
+		return
+	}
 	// The indicator is an overlay, so a visible bar slices the
 	// danmaku capsule and the section actions on the right.
 	pageScroll(c).Scrollbars(false).Children(func() {
@@ -498,9 +501,6 @@ func (s *shell) playerView(c *ui.Context) {
 			s.playerBelow(c, p)
 		})
 	})
-	if p.panel == panelDanmaku || p.panel == panelMore {
-		s.danmakuSheet(c, p)
-	}
 }
 
 // playerStage is the video area with danmaku overlay and controls.
@@ -909,22 +909,18 @@ func (s *shell) playerSeek(c *ui.Context, p *playerState) {
 func (s *shell) playerDanmakuButton(c *ui.Context, p *playerState) {
 	ready := len(p.dmRaw) > 0
 	on := ready && p.dmPrefs.Enabled
+	color := colText
+	if on {
+		color = colAccent
+	}
 	btn := ui.Box(c).Size(36, 36).Shrink(0).Role(ui.RoleButton).Label("弹幕")
 	if !ready {
 		btn.Opacity(0.45)
 	}
 	btn.Children(func() {
 		ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).PassThrough().Children(func() {
-			iconBox(c, 21, colText, iconDanmaku)
+			ui.Text(c, "弹").FontSize(14).Bold().TextColor(color)
 		})
-		if !ready || on {
-			dot := colGold
-			if on {
-				dot = ui.RGB(74, 222, 128)
-			}
-			ui.Box(c).Size(8, 8).Radius(4).Background(dot).Border(1.5, ui.RGBA(0, 0, 0, 0.4)).
-				Absolute().Right(2).Top(2).PassThrough()
-		}
 	})
 	if btn.Clicked() && ready {
 		s.toggleDanmaku(p)
@@ -1238,49 +1234,24 @@ func (s *shell) fullscreenPanel(c *ui.Context, p *playerState) {
 	})
 }
 
-// danmakuSheet is the portrait bottom sheet opened from the title capsule.
-func (s *shell) danmakuSheet(c *ui.Context, p *playerState) {
-	top, right, bottom, left := c.SafeArea()
-	_, height := c.Size()
-	var keyboard float32
-	if bottom > 120 {
-		keyboard, bottom = bottom, 0
-	}
-	layer := ui.Column(c.Key("portrait-danmaku")).Absolute().Left(0).Right(0).Top(0).Bottom(0).
-		Padding(top+8, 0, keyboard, 0).Justify(ui.End).Background(ui.RGBA(0, 0, 0, 0.45)).Modal()
-	if layer.Clicked() || layer.OverlayShortcut(0, ui.KeyBack) || layer.OverlayShortcut(0, ui.KeyEscape) {
-		p.panel = panelNone
-		return
-	}
-	layer.Children(func() {
-		sheet := ui.Column(c).FillWidth().MaxHeight(max(0, height-top-keyboard-8)).Radius(20, 20, 0, 0).Clip().
-			Padding(16, 16+right, 22+bottom, 16+left).Gap(10).
-			BorderWidth(1, 0, 0, 0).BorderColor(colGlassBrd12).
-			Role(ui.RoleDialog).Label("弹幕").
-			Transition(ui.ElementTransition{Duration: durLarge, Enter: &ui.Motion{Y: 10}})
-		sheet.Clicked() // Keep taps on the sheet from reaching the mask.
-		bg := ui.RGBA(13, 17, 28, 0.94)
-		if c.Preferences().ReduceTransparency {
-			sheet.Background(ui.RGB(13, 17, 28))
-		} else {
-			sheet.Material(glass.Blur{Radius: 26}).Draw(func(paint *ui.Painter, box ui.Rect) {
-				paint.FillRadii(box, [4]float32{20, 20, 0, 0}, bg)
-			})
-		}
-		sheet.Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Shrink(0).Children(func() {
-				ui.Text(c, "弹幕").FontSize(14).Bold().TextColor(colText).Grow(1).Basis(0)
-				close := ui.Column(c).Size(30, 30).AlignItems(ui.Center).Justify(ui.Center).
-					Background(ui.RGBA(10, 14, 26, 0.56)).Border(1, colGlassBrd12).Radius(15).
-					Role(ui.RoleButton).Label("关闭弹幕").Focusable()
-				close.Children(func() { ui.Text(c, "✕").FontSize(13).TextColor(colMuted) })
-				if close.Clicked() {
-					p.panel = panelNone
-				}
-			})
-			ui.Scroll(c).FillWidth().MinHeight(0).Shrink(1).Scrollbars(false).Children(func() {
-				ui.Column(c).FillWidth().Children(func() { s.danmakuMatchBody(c, p, false) })
-			})
+// portraitDanmaku lays the match and settings on the page gradient,
+// below the picture, the same way the episode list does.
+func (s *shell) portraitDanmaku(c *ui.Context, p *playerState) {
+	_, right, _, left := c.SafeArea()
+	ui.Column(c).FillWidth().Grow(1).Basis(0).MinHeight(0).
+		Padding(8, 16+right, 12, 16+left).Gap(10).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Text(c, "弹幕").FontSize(14).Bold().TextColor(colText).Grow(1).Basis(0)
+			close := ui.Column(c).Size(30, 30).AlignItems(ui.Center).Justify(ui.Center).
+				Background(ui.RGBA(10, 14, 26, 0.56)).Border(1, colGlassBrd12).Radius(15).
+				Role(ui.RoleButton).Label("关闭弹幕").Focusable()
+			close.Children(func() { ui.Text(c, "✕").FontSize(13).TextColor(colMuted) })
+			if close.Clicked() {
+				p.panel = panelNone
+			}
+		})
+		ui.Scroll(c).FillWidth().MinHeight(0).Grow(1).Basis(0).Scrollbars(false).Children(func() {
+			ui.Column(c).FillWidth().Children(func() { s.danmakuMatchBody(c, p, false) })
 		})
 	})
 }
