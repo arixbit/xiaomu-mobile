@@ -14,6 +14,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
@@ -27,8 +28,11 @@ import (
 // single source in Go code; mygo.json's version field mirrors it).
 const appVersion = app.Version
 
-// disclaimerText is YiYi's finalized wording (2026-12-04), verbatim.
-const disclaimerText = "小幕只是播放器。它不提供、不收录、不分发任何影视内容。配置和规则由使用者自己提供，使用后果也由使用者自己承担。"
+const (
+	aboutMessage      = "小幕只是播放器，不提供任何内容"
+	disclaimerText    = "小幕只是播放器。它不提供、不收录、不分发任何影视内容。\n配置和规则由使用者自己提供，使用后果也由使用者自己承担。"
+	disclaimerPrivacy = "本软件完全开源、免费使用；\n你的数据只保存在这台手机上，不会上传到任何服务器。"
+)
 
 // Settings sheets (prototype sh-*).
 const (
@@ -79,8 +83,8 @@ type settingsState struct {
 	autoNext       bool
 	bgAudio        bool
 
-	aboutOpen bool
-	notice    string
+	aboutUntil time.Time
+	notice     string
 
 	checkingUpdate bool
 	update         *app.UpdateInfo // latest check result with an update; nil = none
@@ -221,23 +225,47 @@ func (s *shell) settingsView(c *ui.Context) {
 }
 
 func (s *shell) settingsMain(c *ui.Context) {
+	width, height := c.Size()
+	top, right, bottom, left := c.SafeArea()
+	viewportHeight := height - top - bottom
 	ui.Column(c).Fill().Children(func() {
 		if s.settings.notice != "" {
-			ui.Text(c, s.settings.notice).FontSize(13).TextColor(colAccentLt).
-				Background(colAccentSft).Radius(8).Padding(8, 12).Margin(8, 16, 0, 16)
+			const (
+				noticeFontSize = 13
+				marginX        = 16
+				marginTop      = 8
+				paddingX       = 12
+				paddingY       = 8
+			)
+			textWidth := max(1, width-left-right-2*(marginX+paddingX))
+			_, noticeHeight := c.MeasureText(textWidth, ui.Span{Text: s.settings.notice, Size: noticeFontSize})
+			viewportHeight -= noticeHeight + marginTop + 2*paddingY
+			ui.Text(c, s.settings.notice).FontSize(noticeFontSize).TextColor(colAccentLt).
+				Background(colAccentSft).Radius(8).Padding(paddingY, paddingX).Margin(marginTop, marginX, 0, marginX)
 		}
 		pageScroll(c).Children(func() {
-			ui.Column(c).FillWidth().Padding(0, 0, tabPageBottomPadding, 0).Children(func() {
+			// Fill the scroll viewport on tall screens while letting the footer scroll on short ones.
+			ui.Column(c).FillWidth().MinHeight(max(0, viewportHeight)).Padding(0, 0, 78, 0).Children(func() {
 				s.brandBlock(c)
 				if s.settings.loading && len(s.settings.configs) == 0 {
 					ui.Text(c, "加载中…").FontSize(14).TextColor(colMuted).Padding(16, 16)
 				} else {
 					s.settingsMenus(c)
+					ui.Box(c).Grow(1).Basis(0)
 					s.disclaimerBlock(c)
 				}
 			})
 		})
 	})
+	if c.Now().Before(s.settings.aboutUntil) {
+		c.After(s.settings.aboutUntil.Sub(c.Now()))
+		bg, border := floatingChrome(c)
+		ui.Column(c.Key("about-toast")).Absolute().Left(16).Right(16).Bottom(110).
+			AlignItems(ui.Center).PassThrough().Children(func() {
+			ui.Text(c, aboutMessage).FontSize(13).Bold().TextColor(colText).TextAlign(ui.Center).
+				MaxWidthPercent(100).Padding(8, 16).Background(bg).Border(1, border).Radius(999).PassThrough()
+		})
+	}
 }
 
 func (s *shell) brandBlock(c *ui.Context) {
@@ -304,15 +332,10 @@ func (s *shell) settingsMenus(c *ui.Context) {
 		}
 		divider(c, colLineSoft)
 		if menuRow(c, iconInfo, "关于小幕", "").Clicked() {
-			s.settings.aboutOpen = !s.settings.aboutOpen
+			s.settings.aboutUntil = c.Now().Add(2500 * time.Millisecond)
+			c.Announce(aboutMessage)
 		}
 	})
-	if s.settings.aboutOpen {
-		ui.Column(c).FillWidth().Padding(12, 16).Gap(6).Children(func() {
-			ui.Text(c, "小幕 v"+appVersion).FontSize(15).Bold().TextColor(colText)
-			ui.Text(c, "开源免费的手机播放器，数据只存在这台手机上。").FontSize(13).TextColor(colMuted)
-		})
-	}
 }
 
 // panSummaryText is the menu row's right status: the first
@@ -836,8 +859,9 @@ func (s *shell) switchRow(c *ui.Context, label string, on *bool, save func(bool)
 }
 
 func (s *shell) disclaimerBlock(c *ui.Context) {
-	ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(28, 20, 8, 20).Gap(10).Children(func() {
-		ui.Text(c, "免责声明").FontSize(18).Bold().TextColor(colText)
-		ui.Text(c, disclaimerText).FontSize(12).TextColor(colMuted)
+	ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(32, 20, 0, 20).Gap(12).Children(func() {
+		ui.Text(c, "免责声明").FontSize(20).Bold().TextColor(colText)
+		ui.Text(c, disclaimerText).FillWidth().FontSize(12).FixedLineHeight(21).TextColor(colMuted).TextAlign(ui.Center)
+		ui.Text(c, disclaimerPrivacy).FillWidth().FontSize(12).FixedLineHeight(21).TextColor(colMuted).TextAlign(ui.Center)
 	})
 }

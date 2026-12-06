@@ -24,7 +24,6 @@ func BenchmarkAppScroll(b *testing.B) {
 				}
 			case "settings":
 				s.tab = tabSettings
-				s.settings.aboutOpen = true
 			default:
 				s.search.open, s.search.searching, s.search.searchDone = true, true, true
 				if page == "search-by-source" {

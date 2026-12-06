@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"image/draw"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -219,12 +220,11 @@ func TestOtherTabPagesScrollBehindTabBar(t *testing.T) {
 	}{
 		{"片库", tabLibrary, "榜单片尾"},
 		{"直播", tabLive, "最后一个频道"},
-		{"设置", tabSettings, disclaimerText},
+		{"设置", tabSettings, disclaimerPrivacy},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := fakeShell()
 			s.tab = tc.tab
-			s.settings.aboutOpen = true
 			for range 4 {
 				s.library.charts[0] = append(s.library.charts[0], hotCard{Title: "示例电影"})
 				s.live.groups[0].Channels = append(s.live.groups[0].Channels, liveChannelRow{Name: "示例频道"})
@@ -254,6 +254,83 @@ func TestOtherTabPagesScrollBehindTabBar(t *testing.T) {
 			}
 			t.Fatal("the content visible through the tab bar should change when scrolling")
 		})
+	}
+}
+
+func TestSettingsDisclaimerSitsAboveTabBar(t *testing.T) {
+	for _, tc := range []struct {
+		width, height int
+		scroll        bool
+		notice        bool
+	}{
+		{320, 480, true, true},
+		{390, 844, false, true},
+		{768, 1024, false, false},
+	} {
+		t.Run(fmt.Sprintf("%dx%d", tc.width, tc.height), func(t *testing.T) {
+			s := fakeShell()
+			s.tab = tabSettings
+			if tc.notice {
+				s.settings.notice = "示例通知：这是一段足够长的设置通知，用来检查文字换行时是否仍然给免责声明留出正确的空隙。"
+			}
+			tt := ui.NewTester(s.view, tc.width, tc.height)
+			tt.SetInsets(24, 0, 24, 0)
+			if tc.scroll {
+				before, _ := tt.Find(s.settings.notice)
+				tt.Scroll(160, 210, 0, 2000)
+				if after, ok := tt.Find(s.settings.notice); !ok || after != before {
+					t.Fatal("settings notice should stay visible while the page scrolls")
+				}
+			}
+			about, aboutOK := tt.Find("关于小幕")
+			heading, headingOK := tt.Find("免责声明")
+			copy, copyOK := tt.Find(disclaimerText)
+			privacy, privacyOK := tt.Find(disclaimerPrivacy)
+			tab, tabOK := tt.Find("主页")
+			if !aboutOK || !headingOK || !copyOK || !privacyOK || !tabOK {
+				t.Fatal("missing settings footer or navigation text")
+			}
+			if heading.Y < about.Y+about.H || heading.Y < 24 || copy.Y < heading.Y+heading.H || privacy.Y < copy.Y+copy.H {
+				t.Fatalf("settings footer lines should appear in order: row %+v, heading %+v, copy %+v, privacy %+v", about, heading, copy, privacy)
+			}
+			if gap := tab.Y - (privacy.Y + privacy.H); gap < 12 || gap > 36 {
+				t.Fatalf("last line should sit just above navigation: gap to tab label = %.1f", gap)
+			}
+		})
+	}
+}
+
+func TestAboutSettingsShowsTemporaryHint(t *testing.T) {
+	s := fakeShell()
+	s.tab = tabSettings
+	tt := ui.NewTester(s.view, 320, 700)
+	tt.SetInsets(24, 0, 24, 0)
+	footer, _ := tt.Find("免责声明")
+	if tt.HasText(aboutMessage) {
+		t.Fatal("about hint should be hidden initially")
+	}
+	if err := tt.Click("关于小幕"); err != nil {
+		t.Fatal(err)
+	}
+	hint, ok := tt.Find(aboutMessage)
+	tab, tabOK := tt.Find("设置")
+	if !ok || !tabOK || hint.X < 16 || hint.X+hint.W > 304 || hint.Y+hint.H >= tab.Y {
+		t.Fatalf("about hint should fit above navigation: hint %+v, tab %+v", hint, tab)
+	}
+	if after, ok := tt.Find("免责声明"); !ok || after != footer {
+		t.Fatal("about hint should leave the footer in place")
+	}
+	tt.Advance(2 * time.Second)
+	if err := tt.Click("关于小幕"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	if !tt.HasText(aboutMessage) {
+		t.Fatal("tapping again should restart the hint timeout")
+	}
+	tt.Advance(2 * time.Second)
+	if tt.HasText(aboutMessage) {
+		t.Fatal("about hint should disappear automatically")
 	}
 }
 
