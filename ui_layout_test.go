@@ -668,7 +668,11 @@ func TestLandscapeDanmakuPanelClearsChrome(t *testing.T) {
 	backBtn, backOK := tt.Find("退出全屏")
 	speed, speedOK := tt.Find("倍速")
 	use, useOK := tt.Find("使用 B站 示例影片 (2026) 第1集")
-	if !closeOK || !speedOK || !useOK || closeBtn.Y != 12 || closeBtn.W != 34 || closeBtn.X+closeBtn.W != 804 {
+	drawerTitle, titleOK := tt.Find("弹幕匹配")
+	searchButton, searchOK := tt.Find("搜索")
+	if !closeOK || !speedOK || !useOK || !titleOK || !searchOK || closeBtn.Y != 12 || closeBtn.W != 34 ||
+		closeBtn.X+closeBtn.W != 844-24-8 || searchButton.X+searchButton.W != closeBtn.X+closeBtn.W ||
+		drawerTitle.X != landscapePictureWidth(844, 36, 24)+8 {
 		t.Fatalf("landscape match drawer should use the right pane's safe area: close %+v, use %+v", closeBtn, use)
 	}
 	if !backOK || backBtn.Y != closeBtn.Y || backBtn.H != closeBtn.H {
@@ -719,6 +723,59 @@ func TestLandscapeDanmakuPanelClearsChrome(t *testing.T) {
 	}
 	if err := tt.Click("密集"); err != nil || s.player.dmPrefs.Density != "high" || s.player.panel != panelMore {
 		t.Fatalf("selecting a density should apply it while keeping the landscape drawer open: %v", err)
+	}
+}
+
+func TestDanmakuResultsKeepMarksAndActionsFixedWhileTitleScrolls(t *testing.T) {
+	s := fakeShell()
+	const longTitle = "这是一部片名特别长而且需要在小屏幕上完整显示的示例电视剧 第1集"
+	s.player = &playerState{
+		panel: panelDanmaku, dmStatus: danmakuStatusText(app.DanmakuCandidates, 0, nil), dmSourceID: "1",
+		dmRaw: []danmaku.Comment{{Text: "示例弹幕"}},
+		dmCandidates: []danmaku.Episode{
+			{ID: "1", Name: "【芒果】 " + longTitle},
+			{ID: "2", Name: "【优酷】 示例片名"},
+			{ID: "3", Name: "【腾讯】 示例片名"},
+			{ID: "4", Name: "【爱奇艺】 示例片名"},
+			{ID: "5", Name: "【B站】 示例片名"},
+		},
+	}
+	tt := ui.NewTester(s.view, 320, 844)
+	tt.SetInsets(44, 0, 34, 0)
+	for _, platform := range []string{"芒果TV", "优酷", "腾讯视频", "爱奇艺", "B站"} {
+		if _, ok := tt.AccessByRole(ui.RoleImage, platform); !ok {
+			t.Errorf("missing official image labelled %q", platform)
+		}
+	}
+	mark, _ := tt.Find("芒果TV")
+	title, titleOK := tt.Find(longTitle)
+	count, countOK := tt.Find("弹幕 1")
+	actionLabel := "使用 芒果TV " + longTitle
+	action, actionOK := tt.Find(actionLabel)
+	if !titleOK || !countOK || !actionOK || mark.W != 24 || title.X < mark.X+mark.W ||
+		title.X+title.W > action.X || count.X != title.X || count.Y < title.Y+title.H || action.X+action.W > 304 {
+		t.Fatalf("the narrow result should fit its mark, title, count and action: %+v %+v %+v %+v", mark, title, count, action)
+	}
+	before := tt.Image()
+	tt.Advance(1500 * time.Millisecond)
+	after := tt.Image()
+	changed := false
+	for y := int(title.Y); y < int(title.Y+title.H); y++ {
+		for x := int(title.X); x < int(title.X+title.W); x++ {
+			changed = changed || before.RGBAAt(x, y) != after.RGBAAt(x, y)
+		}
+	}
+	if next, _ := tt.Find(actionLabel); !changed || next != action {
+		t.Fatal("the long title should visibly scroll while the use button stays in place")
+	}
+}
+
+func TestDanmakuTitleWrapsWithReducedMotion(t *testing.T) {
+	const title = "这是一部片名特别长的示例电视剧"
+	tt := ui.NewTesterWith(func(c *ui.Context) { danmakuScrollingTitle(c, title) }, 96, 160,
+		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	if bounds, ok := tt.Find(title); !ok || bounds.H <= 18 {
+		t.Fatalf("reduced motion should show the title on multiple lines: %+v", bounds)
 	}
 }
 
