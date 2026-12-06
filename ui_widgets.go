@@ -182,18 +182,36 @@ func iconHome(p *ui.Path, r ui.Rect) {
 	p.LineTo(x, y).Close()
 }
 
-func iconBookmark(p *ui.Path, r ui.Rect) {
-	// M6 3h12v18l-6-4.5L6 21z
-	x, y := pt(r, 6, 3)
-	p.MoveTo(x, y)
-	x, y = pt(r, 18, 3)
-	p.LineTo(x, y)
-	x, y = pt(r, 18, 21)
-	p.LineTo(x, y)
-	x, y = pt(r, 12, 16.5)
-	p.LineTo(x, y)
-	x, y = pt(r, 6, 21)
-	p.LineTo(x, y).Close()
+func iconStackedPosters(p *ui.Path, r ui.Rect) {
+	// Only the top and right edges of the rear poster are exposed.
+	p.MoveTo(pt(r, 8, 3))
+	p.LineTo(pt(r, 18, 3))
+	cx, cy := pt(r, 20, 3)
+	x, y := pt(r, 20, 5)
+	p.QuadTo(cx, cy, x, y)
+	p.LineTo(pt(r, 20, 17))
+
+	p.MoveTo(pt(r, 6, 6))
+	p.LineTo(pt(r, 14, 6))
+	cx, cy = pt(r, 16, 6)
+	x, y = pt(r, 16, 8)
+	p.QuadTo(cx, cy, x, y)
+	p.LineTo(pt(r, 16, 19))
+	cx, cy = pt(r, 16, 21)
+	x, y = pt(r, 14, 21)
+	p.QuadTo(cx, cy, x, y)
+	p.LineTo(pt(r, 6, 21))
+	cx, cy = pt(r, 4, 21)
+	x, y = pt(r, 4, 19)
+	p.QuadTo(cx, cy, x, y)
+	p.LineTo(pt(r, 4, 8))
+	cx, cy = pt(r, 4, 6)
+	x, y = pt(r, 6, 6)
+	p.QuadTo(cx, cy, x, y).Close()
+
+	p.MoveTo(pt(r, 9, 11))
+	p.LineTo(pt(r, 13, 13.5))
+	p.LineTo(pt(r, 9, 16)).Close()
 }
 
 func iconTV(p *ui.Path, r ui.Rect) {

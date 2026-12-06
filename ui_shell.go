@@ -152,10 +152,10 @@ type shellTab struct {
 	icon  iconDraw
 }
 
-// Tab icons are the prototype's inline SVGs (24×24, stroke 1.8).
+// Tab icons share a 24×24 view box and a 1.8 stroke.
 var shellTabs = []shellTab{
 	{"主页", iconHome},
-	{"片库", iconBookmark},
+	{"片库", iconStackedPosters},
 	{"直播", iconTV},
 	{"设置", iconGear},
 }
