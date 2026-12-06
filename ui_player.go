@@ -12,6 +12,7 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"strings"
@@ -79,6 +80,7 @@ type playerState struct {
 	locked        bool
 	panel         int
 	controlsUntil time.Time
+	pictureInput  pictureGesture
 
 	// Danmaku.
 	dmPrefs      danmakuPrefs
@@ -354,6 +356,7 @@ func (s *shell) switchPlayerSource(idx int) {
 // teardownEngine stops the engine, flushes history and unmounts
 // the proxy session (player first, per playback.Opened's contract).
 func (s *shell) teardownEngine(p *playerState) {
+	p.pictureInput = pictureGesture{}
 	p.updateScreenAwake(videoplayer.State{}, mygo.Power.KeepAwake)
 	if p.recorder != nil {
 		p.recorder.Finish(p.vp.Position.Seconds(), p.vp.Duration.Seconds(), p.vp.Ended)
@@ -511,6 +514,10 @@ func (s *shell) playerStage(c *ui.Context, p *playerState, fullscreen bool) {
 	top, right, bottom, left := c.SafeArea()
 	blocked := p.opening || p.openErr != "" || p.vp.Error != ""
 	split := fullscreen && !blocked && p.hasLandscapeDrawer()
+	gestures := !blocked && width > 0 && p.player != nil && p.pictureGesturesAvailable() && !c.WindowHidden()
+	if !gestures && p.player != nil && !p.pictureInput.started.IsZero() {
+		p.finishPictureGesture(c.Now(), p.player, false)
+	}
 	pictureWidth := width
 	if split {
 		pictureWidth = landscapePictureWidth(width, left, right)
@@ -541,8 +548,9 @@ func (s *shell) playerStage(c *ui.Context, p *playerState, fullscreen bool) {
 			}
 			playerScrims(c)
 			if !blocked && !p.locked {
-				tap := ui.Box(c).Absolute().Left(0).Right(0).Top(0).Bottom(0)
-				if tap.Clicked() {
+				tap := ui.Box(c.Key("player-picture-input")).Absolute().Left(0).Right(0).Top(0).Bottom(0)
+				handled := gestures && p.handlePictureGesture(c, tap, pictureWidth, p.player)
+				if tap.Clicked() && !handled {
 					if split {
 						p.panel = panelNone
 						p.controlsUntil = time.Now().Add(4 * time.Second)
@@ -553,8 +561,12 @@ func (s *shell) playerStage(c *ui.Context, p *playerState, fullscreen bool) {
 					}
 				}
 			}
+			if p.pictureInput.showing() {
+				p.showPictureGesture(c)
+				return
+			}
 			if p.locked {
-				s.playerUnlock(c, p)
+				s.playerLockButton(c, p)
 				return
 			}
 			if !blocked && !s.controlsVisible(p) {
@@ -570,7 +582,7 @@ func (s *shell) playerStage(c *ui.Context, p *playerState, fullscreen bool) {
 				s.playerCenterControls(c, p)
 			}
 		})
-		if s.player != p || blocked || p.locked || !s.controlsVisible(p) {
+		if s.player != p || blocked || p.locked || p.pictureInput.showing() || !s.controlsVisible(p) {
 			return
 		}
 		if split && p.hasLandscapeDrawer() {
@@ -761,23 +773,32 @@ func pixelQualityText(w, h int) string {
 	}
 }
 
-func (s *shell) playerUnlock(c *ui.Context, p *playerState) {
-	_, _, _, left := c.SafeArea()
-	ui.Column(c).Absolute().Top(0).Bottom(0).Left(12 + left).Justify(ui.Center).PassThrough().Children(func() {
-		btn := playerCircleButton(c, 38, "解锁", func() { iconBox(c, 18, colText, iconLock) })
-		if btn.Clicked() {
-			p.locked = false
-			p.controlsUntil = time.Now().Add(4 * time.Second)
-		}
-	})
-}
+// Player SVGs from Tabler Icons v3.34.1, under resources/icons/tabler/LICENSE.
+//
+//go:embed resources/icons/tabler/lock.svg
+var playerLockedSVG []byte
+
+//go:embed resources/icons/tabler/lock-open.svg
+var playerUnlockedSVG []byte
+
+//go:embed resources/icons/tabler/rewind-backward-10.svg
+var playerRewindSVG []byte
+
+//go:embed resources/icons/tabler/rewind-forward-10.svg
+var playerForwardSVG []byte
+
+var (
+	playerLockedIcon   = ui.MustParseSVG(playerLockedSVG)
+	playerUnlockedIcon = ui.MustParseSVG(playerUnlockedSVG)
+	playerRewindIcon   = ui.MustParseSVG(playerRewindSVG)
+	playerForwardIcon  = ui.MustParseSVG(playerForwardSVG)
+)
 
 func (s *shell) playerCenterControls(c *ui.Context, p *playerState) {
-	_, right, _, _ := c.SafeArea()
 	ui.Row(c).Absolute().Left(0).Right(0).Top(0).Bottom(0).AlignItems(ui.Center).Justify(ui.Center).
 		Gap(28).PassThrough().Children(func() {
 		if !p.live {
-			s.playerNudge(c, p, -playerNudgeStep)
+			s.playerNudge(c, p, false)
 		}
 		glyph, label := iconPlay, "播放"
 		if p.vp.Playing {
@@ -788,41 +809,43 @@ func (s *shell) playerCenterControls(c *ui.Context, p *playerState) {
 			s.togglePlay(p)
 		}
 		if !p.live {
-			s.playerNudge(c, p, playerNudgeStep)
+			s.playerNudge(c, p, true)
 		}
 	})
+	s.playerLockButton(c, p)
+}
+
+func (s *shell) playerLockButton(c *ui.Context, p *playerState) {
+	_, right, _, _ := c.SafeArea()
+	icon, label := playerUnlockedIcon, "锁屏"
+	if p.locked {
+		icon, label = playerLockedIcon, "解锁"
+	}
 	ui.Column(c).Absolute().Right(16 + right).Top(0).Bottom(0).Justify(ui.Center).PassThrough().Children(func() {
-		lock := playerCircleButton(c, 48, "锁屏", func() { iconBox(c, 20, colText, iconLock) })
+		lock := playerCircleButton(c, 48, label, func() {
+			ui.Icon(c, icon).Size(22, 22).TextColor(colText).PassThrough()
+		})
 		if lock.Clicked() {
-			p.locked = true
-			p.panel = panelNone
+			p.locked = !p.locked
+			if p.locked {
+				p.panel = panelNone
+			} else {
+				p.controlsUntil = time.Now().Add(4 * time.Second)
+			}
 		}
 	})
 }
 
-// playerNudgeStep is the usual video skip. The button shows this many
-// seconds and the seek moves by the same amount.
+// The skip length matches the labels and the 10 drawn in the Tabler SVGs.
 const playerNudgeStep = 10 * time.Second
 
-func (s *shell) playerNudge(c *ui.Context, p *playerState, delta time.Duration) {
-	seconds := int(delta / time.Second)
-	if seconds < 0 {
-		seconds = -seconds
-	}
-	label, mark := fmt.Sprintf("快退%d秒", seconds), "‹"
-	if delta > 0 {
-		label, mark = fmt.Sprintf("快进%d秒", seconds), "›"
+func (s *shell) playerNudge(c *ui.Context, p *playerState, forward bool) {
+	icon, label, delta := playerRewindIcon, "快退10秒", -playerNudgeStep
+	if forward {
+		icon, label, delta = playerForwardIcon, "快进10秒", playerNudgeStep
 	}
 	btn := playerCircleButton(c, 48, label, func() {
-		ui.Row(c).AlignItems(ui.Center).PassThrough().Children(func() {
-			if delta < 0 {
-				ui.Text(c, mark).FontSize(16).TextColor(colText)
-			}
-			ui.Text(c, fmt.Sprintf("%d", seconds)).FontSize(13).Bold().TextColor(colText)
-			if delta > 0 {
-				ui.Text(c, mark).FontSize(16).TextColor(colText)
-			}
-		})
+		ui.Icon(c, icon).Size(28, 28).TextColor(colText).PassThrough()
 	})
 	if btn.Clicked() {
 		s.nudgePlayback(p, delta)
@@ -833,15 +856,7 @@ func (s *shell) nudgePlayback(p *playerState, delta time.Duration) {
 	if p.player == nil {
 		return
 	}
-	pos := time.Duration(p.seekPos*float64(time.Second)) + delta
-	if pos < 0 {
-		pos = 0
-	}
-	if d := p.vp.Duration; d > 0 && pos > d {
-		pos = d
-	}
-	p.seekPos = pos.Seconds()
-	p.player.Seek(pos)
+	p.seekPlayback(p.player, time.Duration(p.seekPos*float64(time.Second))+delta)
 	p.controlsUntil = time.Now().Add(4 * time.Second)
 }
 
@@ -999,6 +1014,9 @@ func playerCircleButton(c *ui.Context, size float32, label string, glyph func())
 	btn := ui.Column(c).Size(size, size).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).
 		Background(ui.RGBA(13, 17, 28, 0.45)).Border(1, colGlassBrd12).Radius(size / 2).
 		Role(ui.RoleButton).Label(label)
+	if btn.Pressed() {
+		btn.Background(colAccentBrd).BorderColor(colAccent)
+	}
 	btn.Children(glyph)
 	return btn
 }
@@ -1048,6 +1066,9 @@ func (s *shell) enterFullscreen(p *playerState) {
 }
 
 func (s *shell) exitFullscreen(p *playerState) {
+	if p.player != nil {
+		p.finishPictureGesture(time.Now(), p.player, false)
+	}
 	p.fullscreen = false
 	p.panel = panelNone
 	mygo.SystemBars.SetHidden(false)
@@ -1669,7 +1690,7 @@ func (s *shell) danmakuOverlay(c *ui.Context, p *playerState) {
 				if len(sprites) > 0 {
 					paint.AnimationFrameRate(60)
 				} else if next, ok := p.dmScreen.Next(); ok && next > position {
-					rate := max(p.rate, 0.1)
+					rate := max(p.effectivePlaybackRate(), 0.1)
 					paint.After(min(time.Second, time.Duration(float64(next-position)/rate)))
 				}
 			}

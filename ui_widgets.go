@@ -512,24 +512,6 @@ func iconDanmaku(p *ui.Path, r ui.Rect) {
 	}
 }
 
-func iconLock(p *ui.Path, r ui.Rect) {
-	x, y := pt(r, 5, 11)
-	p.MoveTo(x, y)
-	x, y = pt(r, 19, 11)
-	p.LineTo(x, y)
-	x, y = pt(r, 19, 20)
-	p.LineTo(x, y)
-	x, y = pt(r, 5, 20)
-	p.LineTo(x, y)
-	p.Close()
-	x, y = pt(r, 8, 11)
-	p.MoveTo(x, y)
-	c1x, c1y := pt(r, 8, 6.2)
-	c2x, c2y := pt(r, 16, 6.2)
-	ex, ey := pt(r, 16, 11)
-	p.CubeTo(c1x, c1y, c2x, c2y, ex, ey)
-}
-
 func iconMore(p *ui.Path, r ui.Rect) {
 	for _, x := range []float32{5, 12, 19} {
 		cx, cy := pt(r, x, 12)

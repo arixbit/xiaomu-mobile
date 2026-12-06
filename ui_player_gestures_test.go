@@ -1,0 +1,150 @@
+package main
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/plugins/videoplayer"
+	"github.com/egoist/mygo/ui"
+)
+
+type picturePlaybackLog struct {
+	seeks  []time.Duration
+	rates  []float64
+	pauses int
+}
+
+func (l *picturePlaybackLog) Seek(pos time.Duration) { l.seeks = append(l.seeks, pos) }
+func (l *picturePlaybackLog) SetRate(rate float64)   { l.rates = append(l.rates, rate) }
+func (l *picturePlaybackLog) Pause()                 { l.pauses++ }
+
+func TestPlayerPictureGestures(t *testing.T) {
+	setup := func() (*ui.Tester, *playerState, *picturePlaybackLog, *int) {
+		p := &playerState{rate: 1.25, vp: videoplayer.State{
+			Ready: true, Playing: true, Position: time.Minute, Duration: 10 * time.Minute,
+		}}
+		log := &picturePlaybackLog{}
+		taps := 0
+		tt := ui.NewTester(func(c *ui.Context) {
+			area := ui.Box(c).Fill()
+			handled := p.pictureGesturesAvailable() && p.handlePictureGesture(c, area, 400, log)
+			if area.Clicked() && !handled {
+				taps++
+			}
+			if p.pictureInput.showing() {
+				p.showPictureGesture(c)
+			}
+		}, 400, 220)
+		return tt, p, log, &taps
+	}
+
+	t.Run("horizontal drag previews and commits once", func(t *testing.T) {
+		tt, p, log, taps := setup()
+		tt.FingerDown(80, 120)
+		tt.FingerMove(280, 123)
+		if !tt.HasText("1:30 · +30 秒") || len(log.seeks) != 0 {
+			t.Fatalf("drag should preview the target without seeking: target %v, seeks %v", p.pictureInput.target, log.seeks)
+		}
+		tt.Advance(time.Second)
+		tt.FingerUp(240, 123)
+		if want := []time.Duration{84 * time.Second}; !slices.Equal(log.seeks, want) || len(log.rates) != 0 || *taps != 0 {
+			t.Fatalf("expected only one seek to the release position %v: %+v, taps %d", want, log, *taps)
+		}
+	})
+
+	t.Run("small, vertical and canceled movements", func(t *testing.T) {
+		tt, p, log, taps := setup()
+		tt.FingerDown(260, 100)
+		tt.FingerMove(264, 101)
+		tt.FingerUp(264, 101)
+		tt.FingerDown(260, 100)
+		tt.FingerMove(266, 132)
+		tt.Advance(time.Second)
+		tt.FingerUp(266, 132)
+		tt.FingerDown(260, 100)
+		tt.FingerMove(60, 100)
+		if !tt.HasText("0:30 · -30 秒") {
+			t.Fatalf("left drag should preview an earlier position, got %v", p.pictureInput.target)
+		}
+		tt.FingerCancel()
+		if *taps != 1 || len(log.seeks) != 0 || len(log.rates) != 0 || p.pictureInput.showing() {
+			t.Fatalf("only the small movement should register as a tap: %+v, taps %d", log, *taps)
+		}
+	})
+
+	t.Run("right hold restores selected speed", func(t *testing.T) {
+		tt, p, log, taps := setup()
+		tt.FingerDown(280, 120)
+		tt.Advance(pictureHoldDelay - time.Millisecond)
+		if len(log.rates) != 0 {
+			t.Fatalf("speed changed before hold threshold: %v", log.rates)
+		}
+		tt.Advance(time.Millisecond)
+		if !tt.HasText("2× 快进") || p.rate != 1.25 || p.effectivePlaybackRate() != 2 {
+			t.Fatalf("temporary fast-forward should preserve the selected speed: rate %.2f, effective %.2f", p.rate, p.effectivePlaybackRate())
+		}
+		tt.FingerUp(280, 120)
+		if !slices.Equal(log.rates, []float64{2, 1.25}) || *taps != 0 || p.pictureInput.showing() {
+			t.Fatalf("release should restore the rate without tapping: %+v, taps %d", log, *taps)
+		}
+		tt.FingerDown(280, 120)
+		tt.Advance(pictureHoldDelay)
+		tt.FingerCancel()
+		if !slices.Equal(log.rates, []float64{2, 1.25, 2, 1.25}) || p.pictureInput.showing() {
+			t.Fatalf("system cancel should also restore the rate: %+v", log)
+		}
+	})
+
+	t.Run("paused video can scrub to the end without playing", func(t *testing.T) {
+		tt, p, log, _ := setup()
+		p.vp.Playing = false
+		p.vp.Position = p.vp.Duration - 4*time.Second
+		tt.FingerDown(240, 100)
+		tt.Advance(time.Second)
+		tt.FingerMove(340, 100)
+		if !tt.HasText("10:00 · +4 秒") {
+			t.Fatalf("the preview should stop at the video duration, got %v", p.pictureInput.target)
+		}
+		tt.FingerUp(340, 100)
+		if !slices.Equal(log.seeks, []time.Duration{p.vp.Duration}) || len(log.rates) != 0 || log.pauses != 0 {
+			t.Fatalf("scrubbing while paused should only seek: %+v", log)
+		}
+	})
+
+	t.Run("left hold rewinds at double speed and stops at the start", func(t *testing.T) {
+		tt, p, log, taps := setup()
+		p.vp.Position = 750 * time.Millisecond
+		tt.FingerDown(80, 120)
+		tt.Advance(pictureHoldDelay)
+		p.vp.Playing = false // the engine reports the pause during rewind
+		tt.Advance(pictureRewindTick)
+		tt.Advance(pictureRewindTick)
+		tt.Advance(time.Second)
+		if want := []time.Duration{250 * time.Millisecond, 0}; log.pauses != 1 || !slices.Equal(log.seeks, want) || !tt.HasText("2× 快退 · 0:00") {
+			t.Fatalf("rewind should pause and seek to %v only: %+v", want, log)
+		}
+		tt.FingerCancel()
+		tt.Advance(time.Second)
+		if !slices.Equal(log.rates, []float64{1.25}) || len(log.seeks) != 2 || *taps != 0 || p.pictureInput.showing() {
+			t.Fatalf("cancel should stop seeking and resume at the selected speed: %+v, taps %d", log, *taps)
+		}
+	})
+
+	t.Run("locked and live pictures ignore gestures", func(t *testing.T) {
+		tt, p, log, _ := setup()
+		p.locked = true
+		tt.Frame()
+		tt.FingerDown(280, 120)
+		tt.Advance(time.Second)
+		tt.FingerUp(280, 120)
+		p.locked, p.live = false, true
+		tt.Frame()
+		tt.FingerDown(280, 120)
+		tt.FingerMove(80, 120)
+		tt.FingerUp(80, 120)
+		if len(log.rates) != 0 || len(log.seeks) != 0 || p.pictureInput.showing() {
+			t.Fatalf("locked and live pictures should leave playback untouched: %+v", log)
+		}
+	})
+}
