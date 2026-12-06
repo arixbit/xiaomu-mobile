@@ -830,7 +830,7 @@ func TestSettingsDisclaimerSitsAboveTabBar(t *testing.T) {
 		notice        bool
 	}{
 		{320, 480, true, true},
-		{390, 844, false, true},
+		{390, 844, true, true},
 		{768, 1024, false, false},
 	} {
 		t.Run(fmt.Sprintf("%dx%d", tc.width, tc.height), func(t *testing.T) {

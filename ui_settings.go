@@ -245,7 +245,7 @@ func (s *shell) settingsMain(c *ui.Context) {
 		}
 		pageScroll(c).Children(func() {
 			// Fill the scroll viewport on tall screens while letting the footer scroll on short ones.
-			ui.Column(c).FillWidth().MinHeight(max(0, viewportHeight)).Padding(0, 0, 92, 0).Children(func() {
+			ui.Column(c).FillWidth().MinHeight(max(0, viewportHeight)).Padding(0, 0, 78, 0).Children(func() {
 				s.brandBlock(c)
 				if s.settings.loading && len(s.settings.configs) == 0 {
 					ui.Text(c, "加载中…").FontSize(14).TextColor(colMuted).Padding(16, 16)
