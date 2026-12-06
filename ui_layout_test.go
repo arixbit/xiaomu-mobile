@@ -6,8 +6,11 @@ import (
 	"image/color"
 	"image/draw"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 )
 
 func TestPageHeadersUseTopInsetOnce(t *testing.T) {
@@ -84,6 +87,52 @@ func TestImportSheetFitsAboveKeyboard(t *testing.T) {
 		if !ok || r.H <= 0 || r.Y < 24 || r.Y+r.H > 390 {
 			t.Errorf("%q must be visible above the keyboard: %+v", label, r)
 		}
+	}
+}
+
+func TestDetailFitsSourcesOnTheFirstScreen(t *testing.T) {
+	s := fakeShell()
+	eps := []catalog.Episode{{Name: "第1集"}, {Name: "第2集"}, {Name: "第3集"}, {Name: "第4集"}, {Name: "第5集"}, {Name: "第6集"}}
+	s.detail = &detailState{
+		sources: []detailSource{{label: "示例源", latency: 86 * time.Millisecond}},
+		detail: catalog.Detail{
+			Name: "示例影片", Content: "示例简介需要两行才能看完，用来确认简介不会占掉选集和源。",
+			Sources: []catalog.Source{
+				{Name: "线路一", Episodes: eps},
+				{Name: "线路二", Episodes: eps},
+			},
+		},
+	}
+	tt := ui.NewTester(s.view, 390, 844)
+	tt.SetInsets(47, 0, 34, 0)
+	viewport := float32(844 - 34)
+	var end float32
+	for _, labels := range [][]string{
+		{"示例影片"}, {"▶ 播放第1集"}, {"简介", "追剧"}, {"选集"}, {"1"}, {"可选源", "示例源 86ms"}, {"线路一"},
+	} {
+		rowEnd := end
+		for _, label := range labels {
+			r, ok := tt.Find(label)
+			if !ok || r.H <= 0 || r.W <= 0 || r.Y < end-1 || r.Y+r.H > viewport {
+				t.Fatalf("%q should be visible in order on the first screen: %+v", label, r)
+			}
+			rowEnd = max(rowEnd, r.Y+r.H)
+		}
+		end = rowEnd
+	}
+	if tt.HasText("2024") || tt.HasText("＋ 追剧") || tt.HasText("源与线路") {
+		t.Fatal("detail should not show the old meta line, follow button or source heading")
+	}
+	sixth, ok := tt.Find("6")
+	first, firstOK := tt.Find("1")
+	if !ok || !firstOK || sixth.X < first.X+first.W*5 {
+		t.Fatalf("the sixth episode should not peek into the five-wide row: first %+v sixth %+v", first, sixth)
+	}
+	s.player = &playerState{title: "示例影片", detail: s.detail.detail, sources: s.detail.sources, rate: 1, fullscreen: true}
+	s.detail = nil
+	tt = ui.NewTester(s.view, 844, 390)
+	if tt.HasText("换源") || tt.HasText("投屏") || tt.HasText("字幕") {
+		t.Fatal("landscape playback should not offer source, cast or subtitle controls")
 	}
 }
 

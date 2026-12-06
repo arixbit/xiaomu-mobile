@@ -6,6 +6,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -631,20 +632,130 @@ func resumeSelection(d catalog.Detail, h store.History, hasHistory bool) (lineId
 	return 0, 0
 }
 
-// playButtonLabel is the detail page's main button: 继续播放 when
-// the selected episode is the resume point, else 播放 + episode.
-func playButtonLabel(episodeName string, isResume bool) string {
+// playButtonLabel is the detail page's main button. Resume always
+// names the episode (继续播放 第N集). Anything else is 播放第N集 when
+// the name has a number, 播放 when there is no episode, and 播放 plus
+// the name for a title that is not an episode number.
+func playButtonLabel(episodeName string, episodeIndex int, isResume bool) string {
+	n := episodeNumberOf(episodeName)
 	if isResume {
-		return "继续播放"
+		if n <= 0 {
+			if episodeIndex < 0 {
+				episodeIndex = 0
+			}
+			n = episodeIndex + 1
+		}
+		return fmt.Sprintf("继续播放 第%d集", n)
 	}
 	name := strings.TrimSpace(episodeName)
 	if name == "" {
 		return "播放"
 	}
-	if isAllDigits(name) {
-		return "播放第" + strings.TrimLeft(name, "0") + "集"
+	if n > 0 && (isAllDigits(name) || strings.Contains(name, "集") || strings.HasPrefix(strings.ToUpper(name), "EP")) {
+		return fmt.Sprintf("播放第%d集", n)
 	}
 	return "播放" + name
+}
+
+// episodeChipLabel is the square's text: a bare number when the name
+// is just 第N集, otherwise the name itself (正片, 花絮).
+func episodeChipLabel(name string) string {
+	name = strings.TrimSpace(name)
+	if n := episodeNumberOf(name); n > 0 {
+		digits := ""
+		for _, r := range name {
+			if r >= '0' && r <= '9' {
+				digits += string(r)
+				continue
+			}
+			if digits != "" {
+				break
+			}
+		}
+		rest := strings.Trim(name, "第集集 ")
+		if digits != "" && (rest == digits || strings.Trim(rest, "集") == digits) {
+			return digits
+		}
+		trimmed := strings.TrimPrefix(name, "第")
+		trimmed = strings.TrimSuffix(trimmed, "集")
+		if trimmed != name && trimmed != "" && !strings.ContainsAny(trimmed, "（(·") {
+			return strings.TrimSpace(trimmed)
+		}
+	}
+	return name
+}
+
+// packChipRows packs labels into rows of at most limit characters,
+// counting each pill as its text length. A label longer than limit
+// sits on a row of its own.
+func packChipRows(labels []string, limit int) [][]int {
+	if limit < 1 {
+		limit = 1
+	}
+	var rows [][]int
+	var row []int
+	used := 0
+	for i, label := range labels {
+		n := len([]rune(strings.TrimSpace(label)))
+		if n < 1 {
+			n = 1
+		}
+		if len(row) > 0 && used+n > limit {
+			rows = append(rows, row)
+			row = nil
+			used = 0
+		}
+		row = append(row, i)
+		used += n
+	}
+	if len(row) > 0 {
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// qualityBadgeText is the display-only resolution mark. Empty when
+// the frame size is not known yet.
+func qualityBadgeText(width, height int) string {
+	short := width
+	if height > 0 && (height < short || short <= 0) {
+		short = height
+	}
+	switch {
+	case short >= 2160:
+		return "4K"
+	case short >= 1440:
+		return "2K"
+	case short >= 1080:
+		return "1080P"
+	case short >= 720:
+		return "720P"
+	case short >= 480:
+		return "480P"
+	case short > 0:
+		return fmt.Sprintf("%dP", short)
+	default:
+		return ""
+	}
+}
+
+// nextPlaybackRate cycles 1 → 1.25 → 1.5 → 2 → 0.5 → 0.75.
+func nextPlaybackRate(rate float64) float64 {
+	cycle := []float64{1, 1.25, 1.5, 2, 0.5, 0.75}
+	for i, item := range cycle {
+		if math.Abs(item-rate) < 0.01 {
+			return cycle[(i+1)%len(cycle)]
+		}
+	}
+	return cycle[0]
+}
+
+func rateButtonLabel(rate float64) string {
+	return fmt.Sprintf("%.1fx", rate)
+}
+
+func formatClockPair(cur, dur time.Duration) string {
+	return formatClock(cur) + "/" + formatClock(dur)
 }
 
 // detailErrorText is the detail page's load failure line.
@@ -673,9 +784,6 @@ func formatClock(d time.Duration) string {
 	}
 	return fmt.Sprintf("%d:%02d", m, s)
 }
-
-// rateOptions are the fullscreen speed choices (prototype 倍速）.
-var rateOptions = []float64{0.5, 0.75, 1, 1.25, 1.5, 2}
 
 func rateLabel(rate float64) string {
 	if rate == 1 {

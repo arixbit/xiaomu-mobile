@@ -108,16 +108,15 @@ func TestRenderDetailAndPlayer(t *testing.T) {
 		{label: "源B"},
 	}
 	s.detail = &detailState{sources: sources, detail: detail, hint: "繁花"}
-	render(t, s, "源与线路")
+	render(t, s, "可选源")
 	s.detail = nil
 	s.player = &playerState{
 		title: "繁花", detail: detail, sources: sources, rate: 1,
 	}
-	render(t, s, "弹幕")
+	render(t, s, "弹幕匹配")
 	s.player.fullscreen = true
-	render(t, s, "换源选集")
-	s.player.panel = panelSpeed
-	render(t, s, "倍速")
+	render(t, s, "选集")
+	render(t, s, "1.0x")
 	s.player.panel = panelDanmaku
 	render(t, s, "弹幕")
 	s.player.fullscreen = false

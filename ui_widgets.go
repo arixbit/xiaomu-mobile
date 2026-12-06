@@ -371,6 +371,24 @@ func iconRefresh(p *ui.Path, r ui.Rect) {
 	p.LineTo(x, y)
 }
 
+func iconStar(p *ui.Path, r ui.Rect) {
+	x, y := pt(r, 12, 3.2)
+	p.MoveTo(x, y)
+	for _, xy := range [][2]float32{{14.9, 9}, {21, 9.8}, {16.4, 14.2}, {17.5, 20.2}, {12, 17.3}, {6.5, 20.2}, {7.6, 14.2}, {3, 9.8}, {9.1, 9}} {
+		x, y = pt(r, xy[0], xy[1])
+		p.LineTo(x, y)
+	}
+	p.Close()
+}
+
+func iconStarFill(c *ui.Context, size float32, col ui.Color) {
+	ui.Box(c).Size(size, size).Shrink(0).Draw(func(paint *ui.Painter, r ui.Rect) {
+		var path ui.Path
+		iconStar(&path, r)
+		paint.FillPath(&path, col)
+	})
+}
+
 func iconInfo(p *ui.Path, r ui.Rect) {
 	cx, cy := pt(r, 12, 12)
 	p.Circle(cx, cy, 9*r.W/24)

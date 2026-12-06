@@ -100,6 +100,34 @@ var backdrop = ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
 	{Color: ui.Hex("#1b1422"), At: 1},
 }}
 
+// backdropAt is the page color at a fraction down the gradient, so a
+// poster fade can end on the same color and not leave a seam.
+func backdropAt(fraction float32) ui.Color {
+	if fraction < 0 {
+		fraction = 0
+	}
+	if fraction > 1 {
+		fraction = 1
+	}
+	stops := backdrop.Stops
+	if len(stops) == 0 {
+		return colBG
+	}
+	if fraction <= stops[0].At {
+		return stops[0].Color
+	}
+	for i := 1; i < len(stops); i++ {
+		if fraction <= stops[i].At {
+			span := stops[i].At - stops[i-1].At
+			if span <= 0 {
+				return stops[i].Color
+			}
+			return stops[i-1].Color.Mix(stops[i].Color, (fraction-stops[i-1].At)/span)
+		}
+	}
+	return stops[len(stops)-1].Color
+}
+
 // Motion tokens (MOTION.md §一). Durations only for now; the eased
 // transitions land with the animation pass.
 const (

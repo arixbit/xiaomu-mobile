@@ -274,14 +274,43 @@ func TestResumeSelection(t *testing.T) {
 }
 
 func TestPlayButtonLabel(t *testing.T) {
-	if playButtonLabel("第3集", true) != "继续播放" {
-		t.Error("resume label wrong")
+	if playButtonLabel("第12集", 11, true) != "继续播放 第12集" {
+		t.Error("resume label should name the saved episode")
 	}
-	if playButtonLabel("03", false) != "播放第3集" {
+	if playButtonLabel("正片", 0, true) != "继续播放 第1集" {
+		t.Error("resume without a number should still name an episode")
+	}
+	if playButtonLabel("03", 2, false) != "播放第3集" {
 		t.Error("numeric label wrong")
 	}
-	if playButtonLabel("第3集", false) != "播放第3集" || playButtonLabel("", false) != "播放" {
+	if playButtonLabel("第3集", 2, false) != "播放第3集" || playButtonLabel("", 0, false) != "播放" || playButtonLabel("正片", 0, false) != "播放正片" {
 		t.Error("plain label wrong")
+	}
+}
+
+func TestEpisodeChipLabel(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"第2集", "2"},
+		{"第 03 集", "03"},
+		{"正片", "正片"},
+		{"第2集（加长版）", "第2集（加长版）"},
+	} {
+		if got := episodeChipLabel(tc.input); got != tc.want {
+			t.Errorf("episodeChipLabel(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+}
+
+func TestPackChipRows(t *testing.T) {
+	rows := packChipRows([]string{"一二三四五六七八九十", "一二三四五六七八九十", "短"}, 20)
+	if len(rows) != 2 || len(rows[0]) != 2 || len(rows[1]) != 1 {
+		t.Fatalf("rows = %#v", rows)
+	}
+	if nextPlaybackRate(1) != 1.25 || nextPlaybackRate(0.75) != 1 || rateButtonLabel(1) != "1.0x" {
+		t.Fatal("rate cycle wrong")
+	}
+	if qualityBadgeText(1920, 1080) != "1080P" || qualityBadgeText(0, 0) != "" || formatClockPair(754*time.Second, 1990*time.Second) != "12:34/33:10" {
+		t.Fatal("badge or clock pair wrong")
 	}
 }
 

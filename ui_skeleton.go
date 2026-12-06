@@ -53,21 +53,32 @@ func skelCWStrip(c *ui.Context) {
 	})
 }
 
-// skelDetailBody mirrors detailBody below the header: title, meta,
-// intro lines, play button, episode chips.
+// skelDetailBody mirrors the collapsed detail stack under the
+// poster: play, two-line synopsis, five episode squares, sources.
 func skelDetailBody(c *ui.Context) {
-	ui.Column(c).FillWidth().Padding(16, 16).Gap(10).Children(func() {
-		ui.Box(c).WidthPercent(55).Height(20).Radius(5).Background(colPlaceholder)
-		ui.Box(c).WidthPercent(40).Height(12).Radius(4).Background(colPlaceholder)
+	ui.Column(c).FillWidth().Padding(detailPlayTop, 16, 0, 16).Children(func() {
+		ui.Box(c).FillWidth().Height(detailPlayH).Radius(999).Background(colPlaceholder)
+	})
+	detailSectionRow(c, "简介", detailGap, func() {
+		ui.Box(c).Size(20, 20).Radius(10).Background(colPlaceholder)
+	})
+	ui.Column(c).FillWidth().Height(detailSynH).Padding(0, 16).Gap(8).Clip().Children(func() {
 		skelLineFill(c, 12)
-		skelLineFill(c, 12)
-		ui.Box(c).WidthPercent(70).Height(12).Radius(4).Background(colPlaceholder)
-		ui.Box(c).Width(120).Height(40).Radius(20).Background(colPlaceholder)
-		ui.Row(c).Gap(8).Children(func() {
-			for i := 0; i < 5; i++ {
-				ui.Box(c.Key(i)).Width(52).Height(34).Radius(10).Background(colPlaceholder)
-			}
-		})
+		skelLine(c, 160, 12)
+	})
+	ui.Box(c).Width(72).Height(12).Margin(8, 16, 0, 16).Radius(4).Background(colPlaceholder)
+	detailSectionRow(c, "选集", detailGap, nil)
+	ui.Row(c).FillWidth().Height(detailChipH).Gap(chipGap).Padding(0, 16).Children(func() {
+		w := episodeChipWidth(c)
+		for i := 0; i < 5; i++ {
+			ui.Box(c.Key(i)).Width(w).Height(detailChipH).Radius(12).Background(colPlaceholder).Shrink(0)
+		}
+	})
+	detailSectionRow(c, "可选源", detailGap, nil)
+	ui.Row(c).FillWidth().Height(detailChipH).Gap(chipGap).Padding(0, 16).Children(func() {
+		for i := 0; i < 3; i++ {
+			ui.Box(c.Key(i)).Width(72).Height(detailChipH).Radius(999).Background(colPlaceholder).Shrink(0)
+		}
 	})
 }
 
