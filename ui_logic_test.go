@@ -227,7 +227,7 @@ func detailFixture() catalog.Detail {
 
 func TestDetailMetaAndTotals(t *testing.T) {
 	d := detailFixture()
-	if got := detailMetaLine(d); got != "2024 · 电视剧 · 3 集" {
+	if got := detailMetaLine(d); got != "2024 · 3 集" {
 		t.Errorf("meta = %q", got)
 	}
 	if got := detailMetaLine(catalog.Detail{}); got != "" {
@@ -254,6 +254,21 @@ func TestEpisodeIndexByName(t *testing.T) {
 	}
 	if episodeNumberOf("第03集") != 3 || episodeNumberOf("EP12") != 12 || episodeNumberOf("正片") != 0 {
 		t.Error("episodeNumberOf wrong")
+	}
+}
+
+func TestEpisodeChipLabel(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"第2集", "2"},
+		{"第 03 集", "03"},
+		{"第十二集", "十二"},
+		{"第2集（加长版）", "第2集（加长版）"},
+		{"第一部花絮合集", "第一部花絮合集"},
+		{"正片", "正片"},
+	} {
+		if got := episodeChipLabel(tc.input); got != tc.want {
+			t.Errorf("episodeChipLabel(%q) = %q, want %q", tc.input, got, tc.want)
+		}
 	}
 }
 

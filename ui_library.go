@@ -225,7 +225,7 @@ func (s *shell) chartSection(c *ui.Context) {
 		posterGrid(c).Children(func() {
 			for i, card := range s.library.charts[tab] {
 				if posterCell(c.Key(i), card).Clicked() {
-					s.searchTitle(card.Title)
+					s.openDiscoveryDetail(card)
 				}
 			}
 		})

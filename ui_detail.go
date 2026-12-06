@@ -1,19 +1,16 @@
-// The detail page （详情页）: header still + title, meta, synopsis,
-// play button under the synopsis, episode row （单行横滑 + 全部展开
-// 网格， auto-scrolled to the current episode), and the two-level
-// 源与线路 selector (sources fastest-first in one horizontal row,
-// lines flat under the selected source; switching source keeps the
-// episode by name/number). Opened from search results, continue
-// watching, the follow strip and chart posters (via search).
+// The detail page keeps playback, source and episode selection above the synopsis.
 package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/arixbit/xiaomu-mobile/internal/app"
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/library"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
@@ -39,6 +36,10 @@ type detailState struct {
 	detail  catalog.Detail
 	hint    string // title hint before the detail loads
 
+	coverHint      string
+	findingSources bool
+	findCancel     context.CancelFunc
+
 	lineIdx int
 	epIdx   int
 	epsOpen bool
@@ -63,6 +64,58 @@ func (s *shell) openDetail(sources []detailSource, idx int, hint string) {
 	s.loadDetail(d, "")
 }
 
+func (s *shell) openDiscoveryDetail(card hotCard) {
+	title := strings.TrimSpace(card.Title)
+	if title == "" {
+		return
+	}
+	d := &detailState{fromTab: s.tab, hint: title, coverHint: card.Cover}
+	s.detail = d
+	s.findDetailSources(d)
+}
+
+func (s *shell) findDetailSources(d *detailState) {
+	if d.findCancel != nil {
+		d.findCancel()
+	}
+	d.findingSources = true
+	d.err = ""
+	title := d.hint
+	d.findCancel = background(func(ctx context.Context) {
+		err := s.svc.LookupTitleSources(ctx, title, func(match app.TitleMatch) {
+			src := detailSource{
+				configID: match.ConfigID, entry: match.Entry, videoID: string(match.Video.ID),
+				label: match.Entry.Label(), latency: match.Latency,
+			}
+			s.update(func() {
+				if s.detail != d || ctx.Err() != nil {
+					return
+				}
+				d.sources = append(d.sources, src)
+				if len(d.sources) == 1 {
+					s.loadDetail(d, "")
+				}
+			})
+		})
+		s.update(func() {
+			if s.detail != d || ctx.Err() != nil {
+				return
+			}
+			d.findingSources = false
+			if len(d.sources) == 0 {
+				switch {
+				case errors.Is(err, store.ErrNotFound):
+					d.err = "还没导入配置，可在设置中导入片源"
+				case err != nil:
+					d.err = "片源查询失败，稍后重试"
+				default:
+					d.err = "当前配置里没有找到同名片源"
+				}
+			}
+		})
+	})
+}
+
 // loadDetail (re)loads the detail for the selected source.
 // keepEpisode names the episode to keep selected across a source
 // switch ("" = resume point / first episode).
@@ -83,15 +136,19 @@ func (s *shell) loadDetail(d *detailState, keepEpisode string) {
 			resume, hasResume, _ = s.svc.HistoryFor(src.configID, src.entry.Site.Key, src.videoID)
 		}
 		s.update(func() {
-			if s.detail != d {
+			if s.detail != d || ctx.Err() != nil {
 				return
 			}
 			d.loading = false
 			if err != nil {
-				if ctx.Err() == nil {
-					d.err = detailErrorText(err)
-				}
+				d.err = detailErrorText(err)
 				return
+			}
+			if detail.Pic == "" {
+				detail.Pic = d.coverHint
+			}
+			if d.findCancel != nil && d.coverHint == "" {
+				d.coverHint = detail.Pic
 			}
 			d.detail = detail
 			d.resume, d.hasResume = resume, hasResume
@@ -101,7 +158,7 @@ func (s *shell) loadDetail(d *detailState, keepEpisode string) {
 					d.epIdx = ei
 				}
 			}
-			d.scrollToCurrentEpisode()
+			scrollToEpisode(&d.epScroll, d.epIdx)
 			s.loadDetailFavorite(d)
 		})
 	}()
@@ -148,129 +205,147 @@ func (d *detailState) isResumeEpisode() bool {
 		(d.resume.Line == "" || d.lineIdx == lineIndexByName(d.detail, d.resume.Line))
 }
 
-func (d *detailState) scrollToCurrentEpisode() {
+func scrollToEpisode(scroll *ui.ScrollState, index int) {
 	// Keep two chips of context before the current episode
 	// (prototype (n-3)*62 → two full chips at 52+10).
-	x := float32((d.epIdx - 2) * (52 + 10))
-	if x < 0 {
-		x = 0
-	}
-	d.epScroll.ScrollTo(x, 0, ui.Smooth)
+	x := float32(max(0, index-2) * (52 + 10))
+	scroll.ScrollTo(x, 0, ui.Smooth)
 }
 
 func (s *shell) closeDetail() {
-	if s.detail != nil && s.detail.cancel != nil {
-		s.detail.cancel()
+	if d := s.detail; d != nil {
+		if d.cancel != nil {
+			d.cancel()
+		}
+		if d.findCancel != nil {
+			d.findCancel()
+		}
 	}
 	s.detail = nil
 }
 
 func (s *shell) detailView(c *ui.Context) {
 	d := s.detail
-	ui.Column(c).Fill().Children(func() {
-		s.detailHeader(c, d)
-		switch {
-		case d.loading && d.detail.Name == "":
-			skelDetailBody(c)
-		case d.err != "":
-			ui.Column(c).Padding(20, 16).Gap(10).Children(func() {
-				ui.Text(c, d.err).FontSize(14).TextColor(colMuted)
-				if ui.Button(c, "重试").Clicked() {
-					s.loadDetail(d, "")
+	top, right, bottom, left := c.SafeArea()
+	ui.Overlay(c, func() {
+		ui.Box(c).Absolute().Top(0).Right(0).Bottom(0).Left(0).Background(colDetailBG)
+		ui.Scroll(c).Absolute().Top(0).Right(right).Bottom(bottom).Left(left).Children(func() {
+			ui.Column(c).FillWidth().Padding(0, 0, 28, 0).Children(func() {
+				s.detailHeader(c, d)
+				switch {
+				case d.err != "":
+					if len(d.sources) > 0 {
+						s.sourcesSection(c, d)
+					}
+					ui.Column(c).Padding(12, 16).Gap(10).Children(func() {
+						ui.Text(c, d.err).FontSize(14).TextColor(colMuted)
+						if ui.Button(c, "重试").Clicked() {
+							if len(d.sources) == 0 {
+								s.findDetailSources(d)
+							} else {
+								s.loadDetail(d, "")
+							}
+						}
+					})
+				case d.findingSources && len(d.sources) == 0, d.loading && d.detail.Name == "":
+					skelDetailActions(c)
+					s.sourcesSection(c, d)
+					skelDetailEpisodes(c)
+				default:
+					s.detailBody(c, d)
 				}
 			})
-		default:
-			pageScroll(c).Children(func() {
-				ui.Column(c).FillWidth().Padding(0, 0, 28, 0).Children(func() {
-					s.detailBody(c, d)
-				})
-			})
+		})
+		if top > 0 {
+			ui.Box(c).Absolute().Top(0).Right(0).Left(0).Height(top).
+				LinearGradient(topBarGradient).PassThrough()
 		}
+		ui.Row(c).Absolute().Top(top + 10).Left(left + 16).PassThrough().Children(func() {
+			if backControl(c, "返回").Clicked() {
+				s.closeDetail()
+			}
+		})
 	})
 }
 
-// detailHeader: backdrop still with back button and title over it
-// (prototype .dhead: 220 tall, image masked to fade at the bottom,
-// shade gradient masked likewise, 36px round glass back button).
 func (s *shell) detailHeader(c *ui.Context, d *detailState) {
-	pic := d.detail.Pic
 	title := d.detail.Name
 	if title == "" {
 		title = d.hint
 	}
+	pic := d.coverHint
+	if pic == "" {
+		pic = d.detail.Pic
+	}
 	_, height := c.Size()
 	top, _, bottom, _ := c.SafeArea()
-	headerHeight := min(220, max(96, (height-top-bottom)*0.36))
-	head := ui.Box(c).FillWidth().Height(headerHeight).Shrink(0).Clip().Cache().Background(colPlaceholder)
-	head.Children(func() {
-		if pic != "" {
-			posterImage(c, pic, 900).
-				Fill().MaskLinearGradient(ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
-				{Color: ui.RGB(0, 0, 0), At: 0.55},
-				{Color: ui.Transparent, At: 0.99},
-			}})
-		}
+	heroHeight := min(310, max(148, (height-top-bottom)*0.39))
+	if pic == "" {
+		heroHeight = min(heroHeight, 176)
+	}
+	ui.Box(c).FillWidth().Height(heroHeight + top).Shrink(0).Clip().Children(func() {
 		ui.Box(c).Absolute().Left(0).Right(0).Top(0).Bottom(0).
-			LinearGradient(ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
-				{Color: ui.Transparent, At: 0.38},
-				{Color: colHeadShade, At: 0.80},
-			}}).
-			MaskLinearGradient(ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
-				{Color: ui.RGB(0, 0, 0), At: 0.76},
-				{Color: ui.Transparent, At: 1},
-			}})
-		back := ui.Text(c, "‹").FontSize(17).TextColor(colText).TextAlign(ui.Center).
-			Background(colBackBtnBG).Border(1, colBackBtnBd).Radius(18).
-			Size(36, 36).Padding(6, 0).
-			Absolute().Left(14).Top(12)
-		if back.Clicked() {
-			s.closeDetail()
+			Gradient(colPlaceholder, colDetailBG, 180)
+		if pic != "" {
+			largePosterImage(c, pic).Absolute().Left(0).Right(0).Top(0).Bottom(0).
+				Background(ui.Transparent).ObjectPosition(0.5, 0.28).
+				MaskLinearGradient(ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+					{Color: colText, At: 0},
+					{Color: colText, At: 0.45},
+					{Color: ui.Transparent, At: 1},
+				}})
 		}
-		ui.Text(c, title).FontSize(24).Bold().TextColor(colText).
-			TextShadow(0, 2, 10, ui.RGBA(0, 0, 0, 0.8)).
-			Absolute().Left(16).Right(16).Bottom(16).MaxLines(2)
+		ui.Column(c).Absolute().Left(20).Right(20).Bottom(12).AlignItems(ui.Center).Gap(6).Children(func() {
+			ui.Text(c, title).FontSize(30).Bold().TextColor(colText).TextAlign(ui.Center).
+				TextShadow(0, 2, 8, colTextSh).FillWidth().MaxLines(2)
+			if meta := detailMetaLine(d.detail); meta != "" {
+				ui.Text(c, meta).FontSize(13).TextColor(colMuted).TextAlign(ui.Center).FillWidth()
+			}
+		})
 	})
 }
 
 func (s *shell) detailBody(c *ui.Context, d *detailState) {
-	if meta := detailMetaLine(d.detail); meta != "" {
-		ui.Text(c, meta).FontSize(13).TextColor(colMuted).Padding(12, 16, 0, 16)
-	}
-	if syn := d.detail.Content; syn != "" {
-		synEl := ui.Text(c, syn).FontSize(14).TextColor(colText).Padding(8, 16, 0, 16)
-		if !d.synOpen {
-			synEl.MaxLines(3)
-		}
-		toggle := "展开"
-		if d.synOpen {
-			toggle = "收起"
-		}
-		if ui.Text(c, toggle).FontSize(13).TextColor(colAccentLt).Padding(4, 16).Clicked() {
-			d.synOpen = !d.synOpen
-		}
-	}
-	// Play + follow row: the play button sits under the synopsis,
-	// visible without scrolling (prototype).
 	ep, hasEp := d.currentEpisode()
-	ui.Row(c).FillWidth().Padding(12, 16, 4, 16).Gap(10).AlignItems(ui.Center).Children(func() {
+	ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(0, 18, 6, 18).Gap(10).Children(func() {
 		label := playButtonLabel(ep.Name, d.isResumeEpisode())
-		play := ui.Text(c, "▶ "+label).FontSize(16).Bold().TextColor(ui.RGB(255, 255, 255)).
-			Background(colAccent).Radius(12).Padding(12, 16).Grow(1).Basis(0).MinWidth(0).SingleLine().MaxLines(1)
-		if play.Clicked() && hasEp {
+		play := ui.Text(c, "▶ "+label).FontSize(16).Bold().TextColor(ui.RGB(255, 255, 255)).TextAlign(ui.Center).
+			Background(colAccent).Radius(999).Padding(14, 16).FillWidth().
+			SingleLine().MaxLines(1).Role(ui.RoleButton).Disabled(!hasEp || d.loading)
+		if play.Clicked() {
 			s.openPlayerFromDetail(d)
 		}
-		favLabel := "＋ 追剧"
+		favLabel, favColor := "＋ 追剧", colText
 		if d.fav {
-			favLabel = "已追剧"
+			favLabel, favColor = "✓ 已追剧", colAccentLt
 		}
-		fav := ui.Text(c, favLabel).FontSize(14).TextColor(colText).
-			Background(colGlassPanel).Radius(12).Padding(12, 14).Shrink(0)
+		fav := ui.Text(c, favLabel).FontSize(14).TextColor(favColor).
+			Background(colGlassPanel).Border(1, colGlassBorder).Radius(999).
+			Padding(10, 20).Role(ui.RoleButton).Disabled(d.loading)
 		if fav.Clicked() {
 			s.toggleDetailFavorite(d)
 		}
 	})
-	s.episodesSection(c, d, false)
 	s.sourcesSection(c, d)
+	if d.loading {
+		skelDetailEpisodes(c)
+	} else {
+		s.episodesSection(c, d, nil)
+	}
+	if syn := d.detail.Content; syn != "" {
+		sectionTitle(c, "简介")
+		synEl := ui.Text(c, syn).FontSize(14).FixedLineHeight(22).TextColor(colSyn).Padding(0, 16)
+		if !d.synOpen {
+			synEl.MaxLines(3)
+		}
+		toggle := "展开简介"
+		if d.synOpen {
+			toggle = "收起简介"
+		}
+		if ui.Text(c, toggle).FontSize(13).TextColor(colAccentLt).Padding(8, 16).Role(ui.RoleButton).Clicked() {
+			d.synOpen = !d.synOpen
+		}
+	}
 }
 
 func (s *shell) toggleDetailFavorite(d *detailState) {
@@ -299,10 +374,11 @@ func (s *shell) toggleDetailFavorite(d *detailState) {
 }
 
 // episodesSection renders 选集： one horizontal row (auto-scrolled
-// to the current episode) + 全部 expanding to a grid. inPlayer
-// switches the tap behavior to direct play.
-func (s *shell) episodesSection(c *ui.Context, d *detailState, inPlayer bool) {
+// to the current episode) + 全部 expanding to a grid. A player
+// shares its scroll position with the strip and plays on selection.
+func (s *shell) episodesSection(c *ui.Context, d *detailState, p *playerState) {
 	eps := d.currentEpisodes()
+	inPlayer := p != nil
 	ui.Row(c).FillWidth().Padding(14, 16, 4, 16).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, "选集").FontSize(16).Bold().TextColor(colText)
 		ui.Box(c).Grow(1).Basis(0)
@@ -327,7 +403,11 @@ func (s *shell) episodesSection(c *ui.Context, d *detailState, inPlayer bool) {
 		return
 	}
 	row := ui.ScrollHorizontal(c).FillWidth().Gap(10).Padding(8, 16)
-	row.TrackScroll(&d.epScroll).Children(func() {
+	scroll := &d.epScroll
+	if inPlayer {
+		scroll = &p.epScroll
+	}
+	row.TrackScroll(scroll).Children(func() {
 		for i, ep := range eps {
 			s.episodeChip(c.Key(i), d, i, ep, inPlayer)
 		}
@@ -341,7 +421,7 @@ func (s *shell) episodeChip(c *ui.Context, d *detailState, i int, ep catalog.Epi
 	if i == d.epIdx {
 		bg, fg, brd = colAccentSft, colAccentLt, colAccentBrd
 	}
-	chip := ui.Text(c, ep.Name).FontSize(14).TextColor(fg).Background(bg).
+	chip := ui.Text(c, episodeChipLabel(ep.Name)).FontSize(14).TextColor(fg).Background(bg).
 		Border(1, brd).Radius(14).Padding(11, 4).Shrink(0).
 		TextAlign(ui.Center).SingleLine().MaxLines(1)
 	if d.epsOpen {
@@ -361,17 +441,42 @@ func (s *shell) episodeChip(c *ui.Context, d *detailState, i int, ep catalog.Epi
 // subtitle, sources as chips in one horizontal row (fastest first,
 // from search), lines as chips wrapped flat under the selection.
 func (s *shell) sourcesSection(c *ui.Context, d *detailState) {
-	sectionTitle(c, "源与线路")
-	if len(d.sources) > 1 {
-		ui.Text(c, "源（按测速排序，最快在前）").FontSize(11).TextColor(colMuted).Padding(2, 16, 0, 16)
-		ui.ScrollHorizontal(c).FillWidth().Gap(8).Padding(6, 16).Children(func() {
+	inDetail := s.detail == d
+	waitingForSources := inDetail && d.findingSources && len(d.sources) == 0
+	if inDetail {
+		status := fmt.Sprintf("%d 个源 · 当前 %d 条线路", len(d.sources), len(d.detail.Sources))
+		if waitingForSources {
+			status = "正在查找片源…"
+		} else if d.loading {
+			status = "正在加载线路…"
+		} else if d.err != "" {
+			status = "线路加载失败"
+		} else if d.findingSources {
+			status = "已找到 " + status
+		}
+		ui.Row(c).FillWidth().Padding(10, 16, 4, 16).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+			ui.Text(c, "源与线路").FontSize(16).Bold().TextColor(colText)
+			ui.Text(c, status).FontSize(12).TextColor(colMuted)
+		})
+	} else {
+		sectionTitle(c, "源与线路")
+	}
+	if waitingForSources {
+		detailChoiceRow(c, "源", func() { skelChoiceChips(c, 3, 64, 24, 999) })
+	} else if len(d.sources) > 1 || inDetail && len(d.sources) == 1 {
+		if !inDetail {
+			ui.Text(c, "源（按测速排序，最快在前）").FontSize(11).TextColor(colMuted).Padding(2, 16, 0, 16)
+		}
+		choices := func() {
 			for i, src := range d.sources {
 				label := src.label
-				if ms := latencyText(src.latency); ms != "" {
-					label += " · " + ms
-				}
-				if src.fastest {
-					label += " · 最快"
+				if !inDetail {
+					if ms := latencyText(src.latency); ms != "" {
+						label += " · " + ms
+					}
+					if src.fastest {
+						label += " · 最快"
+					}
 				}
 				if chip(c.Key(i), label, i == d.srcIdx).Clicked() && i != d.srcIdx {
 					keep := ""
@@ -382,15 +487,27 @@ func (s *shell) sourcesSection(c *ui.Context, d *detailState) {
 					// On the detail page this reloads in place; on
 					// the player page the throwaway detail state is
 					// synced back by syncFromDetail instead.
-					if s.detail == d {
+					if inDetail {
 						s.loadDetail(d, keep)
 					}
 				}
 			}
-		})
+		}
+		if inDetail {
+			detailChoiceRow(c, "源", choices)
+		} else {
+			ui.ScrollHorizontal(c).FillWidth().Gap(8).Padding(6, 16).Children(choices)
+		}
 	}
-	if len(d.detail.Sources) > 1 {
-		ui.Row(c).FillWidth().Wrap().Gap(8).Padding(6, 16).Children(func() {
+	if inDetail && (d.loading || waitingForSources) {
+		detailChoiceRow(c, "线路", func() { skelChoiceChips(c, 3, 48, 24, 999) })
+		return
+	}
+	if inDetail && d.err != "" {
+		return
+	}
+	if len(d.detail.Sources) > 1 || inDetail && len(d.detail.Sources) == 1 {
+		choices := func() {
 			for i, line := range d.detail.Sources {
 				if chip(c.Key(i), line.Name, i == d.lineIdx).Clicked() && i != d.lineIdx {
 					keep := ""
@@ -402,13 +519,30 @@ func (s *shell) sourcesSection(c *ui.Context, d *detailState) {
 					if ei := episodeIndexByName(d.currentEpisodes(), keep); ei >= 0 {
 						d.epIdx = ei
 					}
-					d.scrollToCurrentEpisode()
+					if inDetail {
+						scrollToEpisode(&d.epScroll, d.epIdx)
+					}
 				}
 			}
-		})
+		}
+		if inDetail {
+			detailChoiceRow(c, "线路", choices)
+		} else {
+			ui.Row(c).FillWidth().Wrap().Gap(8).Padding(6, 16).Children(choices)
+		}
 	}
-	if len(d.sources) == 1 && len(d.detail.Sources) <= 1 {
+	if !inDetail && len(d.sources) == 1 && len(d.detail.Sources) <= 1 {
 		src := d.sources[d.srcIdx]
 		ui.Text(c, fmt.Sprintf("当前源：%s", src.label)).FontSize(13).TextColor(colMuted).Padding(4, 16)
 	}
+}
+
+func detailChoiceRow(c *ui.Context, label string, choices func()) {
+	ui.Row(c).FillWidth().Gap(8).Padding(2, 16).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, label).Width(30).Shrink(0).FontSize(12).TextColor(colMuted)
+		ui.ScrollHorizontal(c).Grow(1).Basis(0).MinWidth(0).Gap(8).Padding(4, 0, 7, 0).
+			KeepScrollbars(true).ScrollbarStyle(ui.ScrollbarStyle{
+			ThumbWidth: 2, TrackWidth: 4, Thumb: colFaint,
+		}).Children(choices)
+	})
 }

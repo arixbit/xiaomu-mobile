@@ -115,6 +115,58 @@ func TestDownloadPoster(t *testing.T) {
 	}
 }
 
+func TestLargePosterImageShowsThumbnailUntilSeparateDecodeCompletes(t *testing.T) {
+	const cover = "https://example.com/picture.jpg"
+	var data bytes.Buffer
+	if err := jpeg.Encode(&data, image.NewGray(image.Rect(0, 0, 640, 960)), nil); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		original := posters
+		t.Cleanup(func() { posters = original })
+		sample := image.NewRGBA(image.Rect(0, 0, 20, 30))
+		for y := range 30 {
+			for x := range 20 {
+				sample.SetRGBA(x, y, color.RGBA{R: 230, A: 255})
+			}
+		}
+		thumb := ui.NewBitmap(sample)
+		release := make(chan struct{})
+		posters = &posterCache{
+			entries: map[string]*posterEntry{cover: {src: thumb}},
+			loads:   make(chan struct{}, 1),
+			client: &http.Client{Transport: posterRoundTripper(func(r *http.Request) (*http.Response, error) {
+				if r.URL.String() != cover {
+					t.Errorf("hero request = %q, want the original cover URL", r.URL)
+				}
+				<-release
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(data.Bytes()))}, nil
+			})},
+		}
+		tt := ui.NewTester(func(c *ui.Context) {
+			largePosterImage(c, cover).Size(30, 40)
+		}, 40, 50)
+		synctest.Wait()
+		first := tt.Image().RGBAAt(15, 15)
+		close(release)
+		if first.R < 200 || first.G != 0 || first.B != 0 {
+			t.Errorf("cached thumbnail should fill the hero while the download waits: %v", first)
+		}
+		synctest.Wait()
+		entry := posters.entries["detail:"+cover]
+		if entry == nil || entry.src == nil {
+			t.Fatal("large poster should load when a thumbnail of the same URL is already cached")
+		}
+		if w, h := entry.src.(*ui.Bitmap).Size(); w != 640 || h != 960 || posters.entries[cover].src != thumb {
+			t.Fatalf("hero decoded at %dx%d or replaced its thumbnail", w, h)
+		}
+		tt.Frame()
+		if after := tt.Image().RGBAAt(15, 15); after == first {
+			t.Fatal("the full-sized image should replace its thumbnail after decoding")
+		}
+	})
+}
+
 func TestDownloadPosterHTTPError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)

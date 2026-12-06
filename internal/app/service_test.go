@@ -421,6 +421,69 @@ func TestSearchAllMixedResults(t *testing.T) {
 	}
 }
 
+func TestLookupTitleSourcesStreamsExactMatchesWithoutHistory(t *testing.T) {
+	_, svc := newTestService(t)
+	svc.fetch = configFetcher(twoSiteConfig)
+	configs, err := svc.ImportConfig(context.Background(), "https://example.com/config.json", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := fakeOpener(map[string]*fakeSession{
+		"ok": {page: catalog.Page{Videos: []catalog.Video{
+			{ID: "related", Name: "示例片2"},
+			{Name: "示例片"},
+			{ID: "matched", Name: "《示例片》"},
+			{ID: "duplicate", Name: "示例片"},
+		}}},
+		"fail": {page: catalog.Page{Videos: []catalog.Video{
+			{ID: "wrong-title", Name: "示例片花絮"},
+			{ID: "slow-match", Name: "示例片"},
+		}}},
+	})
+	releaseSlow := make(chan struct{})
+	svc.opener = func(ctx context.Context, site config.Site, assets string, content bool) (source.Session, []catalog.Category, error) {
+		if site.Key == "fail" {
+			select {
+			case <-releaseSlow:
+			case <-ctx.Done():
+				return nil, nil, ctx.Err()
+			}
+		}
+		return open(ctx, site, assets, content)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	matches := make(chan TitleMatch, 4)
+	done := make(chan error, 1)
+	go func() {
+		done <- svc.LookupTitleSources(ctx, "示例片", func(match TitleMatch) { matches <- match })
+	}()
+	select {
+	case match := <-matches:
+		if match.ConfigID != configs[0].ConfigID || match.Entry.Site.Key != "ok" || match.Video.ID != "matched" {
+			t.Fatalf("first match = %+v; want the exact titled video with its config and source", match)
+		}
+	case <-ctx.Done():
+		t.Fatal("the first match should arrive while the slow source is still blocked")
+	}
+	close(releaseSlow)
+	select {
+	case match := <-matches:
+		if match.ConfigID != configs[0].ConfigID || match.Entry.Site.Key != "fail" || match.Video.ID != "slow-match" {
+			t.Fatalf("later match = %+v; want the slow site's exact title", match)
+		}
+	case <-ctx.Done():
+		t.Fatal("the slow source should stream its match after it finishes")
+	}
+	if err := <-done; err != nil || len(matches) != 0 {
+		t.Fatalf("lookup finished with %v and %d unexpected matches", err, len(matches))
+	}
+	if history, err := svc.SearchHistory(0); err != nil || len(history) != 0 {
+		t.Fatalf("opening a discovery poster should leave search history empty: %v, %v", history, err)
+	}
+}
+
 type failTransport struct{}
 
 func (failTransport) RoundTrip(*http.Request) (*http.Response, error) {

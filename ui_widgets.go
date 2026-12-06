@@ -26,6 +26,12 @@ func pageScroll(c *ui.Context) ui.Element {
 	return ui.Scroll(c).FillWidth().Grow(1).Basis(0).MinHeight(0)
 }
 
+func backControl(c *ui.Context, label string) ui.Element {
+	return ui.Text(c, "‹").FontSize(24).TextColor(colText).TextAlign(ui.Center).
+		Size(40, 40).Padding(4, 0).Shrink(0).Background(colBackBtnBG).
+		Border(1, colBackBtnBd).Radius(20).Role(ui.RoleButton).Label(label)
+}
+
 // optRow is the prototype .opt: a full-width option line with a
 // bottom divider and an accent ✓ shown when selected. right is an
 // optional muted note before the check ("" = none).

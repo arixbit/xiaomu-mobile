@@ -70,7 +70,11 @@ func (s *shell) view(c *ui.Context) {
 		s.goBack()
 	}
 	// The root paints the safe area too, including above native video and camera views.
-	c.SetTheme(appTheme(c))
+	theme := appTheme(c)
+	if s.player != nil && s.player.fullscreen {
+		theme.Background = colVideoBG
+	}
+	c.SetTheme(theme)
 	ui.Column(c.Key("shell")).Fill().Children(func() {
 		ui.Column(c).Fill().Draw(drawBackdrop).TextColor(colText).Children(func() {
 			// Overlay pages replace the tabs wholesale; the tab
@@ -196,7 +200,7 @@ func (s *shell) goBack() {
 	case s.detail != nil && s.detail.epsOpen:
 		s.detail.epsOpen = false
 	case s.detail != nil:
-		s.detail = nil
+		s.closeDetail()
 	case s.search.open:
 		s.closeSearch()
 	case s.settings.panOpen:

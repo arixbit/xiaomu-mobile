@@ -17,6 +17,7 @@ const appBackground = "#0b1530"
 // Palette (prototype :root + desktop darkBackdrop, verbatim values).
 var (
 	colBG          = ui.Hex(appBackground)
+	colDetailBG    = ui.Hex("#241b2a")
 	colText        = ui.Hex("#f4f6fb")
 	colMuted       = ui.RGBA(206, 212, 228, 0.74)
 	colFaint       = ui.RGBA(168, 176, 198, 0.56)
@@ -51,10 +52,10 @@ var (
 	colHandle    = ui.RGBA(255, 255, 255, 0.50)
 	colBackBtnBG = ui.RGBA(10, 14, 26, 0.42)
 	colBackBtnBd = ui.RGBA(255, 255, 255, 0.16)
-	colHeadShade = ui.RGBA(11, 21, 48, 0.55)
 	colTextSh    = ui.RGBA(0, 0, 0, 0.40)
 
 	// Player stage radial (prototype .stage) + bar gradients.
+	colVideoBG   = ui.RGB(0, 0, 0)
 	colStageIn   = ui.Hex("#2c3a66")
 	colStageOut  = ui.Hex("#0b1530")
 	colBarShade  = ui.RGBA(0, 0, 0, 0.45)

@@ -164,7 +164,7 @@ func (s *shell) runSearch() {
 }
 
 // searchTitle opens the search page pre-filled with one title and
-// searches it (poster taps on the discovery lists).
+// searches it for a favorite with no saved source.
 func (s *shell) searchTitle(title string) {
 	s.tab = tabHome
 	s.search.query = title

@@ -58,56 +58,72 @@ const (
 // posterImage renders the cover at rawURL, or a placeholder box while
 // it loads (or after it failed). maxSide bounds the decoded bitmap.
 func posterImage(c *ui.Context, rawURL string, maxSide int) ui.Element {
-	if rawURL != "" {
-		posters.mu.Lock()
-		e := posters.entries[rawURL]
-		if e != nil && e.recent != nil {
-			posters.recent.MoveToFront(e.recent)
-		}
-		var src ui.ImageSource
-		if e != nil {
-			src = e.src
-		}
-		posters.mu.Unlock()
-		if src != nil {
-			return ui.Image(c, src).Fit(ui.Cover).Role(ui.RoleImage)
-		}
-		if e == nil {
-			placeholder := ui.Box(c).Background(colPlaceholder).Role(ui.RoleImage)
-			if placeholder.InViewMargin(posterPrefetchMargin) {
-				posters.start(rawURL, maxSide, c.Services())
-			}
-			return placeholder
-		}
-	}
-	return ui.Box(c).Background(colPlaceholder).Role(ui.RoleImage)
+	return cachedPosterImage(c, rawURL, rawURL, maxSide)
 }
 
-func (p *posterCache) start(rawURL string, maxSide int, window ui.Services) {
+// Keep the hero's decode separate from thumbnails of the same URL.
+func largePosterImage(c *ui.Context, rawURL string) ui.Element {
+	return cachedPosterImage(c, rawURL, "detail:"+rawURL, 1080)
+}
+
+func cachedPosterImage(c *ui.Context, rawURL, key string, maxSide int) ui.Element {
+	if rawURL == "" {
+		return ui.Box(c).Background(colPlaceholder).Role(ui.RoleImage)
+	}
+	posters.mu.Lock()
+	entry := posters.entries[key]
+	var src ui.ImageSource
+	if entry != nil {
+		src = entry.src
+		if entry.recent != nil {
+			posters.recent.MoveToFront(entry.recent)
+		}
+	}
+	if src == nil && key != rawURL {
+		if thumbnail := posters.entries[rawURL]; thumbnail != nil {
+			src = thumbnail.src
+		}
+	}
+	posters.mu.Unlock()
+
+	var picture ui.Element
+	if src != nil {
+		picture = ui.Image(c, src).Fit(ui.Cover)
+	} else {
+		picture = ui.Box(c).Background(colPlaceholder)
+	}
+	picture.Role(ui.RoleImage)
+	if entry == nil && picture.InViewMargin(posterPrefetchMargin) {
+		posters.start(rawURL, key, maxSide, c.Services())
+	}
+	return picture
+}
+
+func (p *posterCache) start(rawURL, key string, maxSide int, window ui.Services) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.entries[rawURL] == nil && p.pending < posterMaxPending {
-		p.entries[rawURL] = &posterEntry{}
+	if p.entries[key] == nil && p.pending < posterMaxPending {
+		p.entries[key] = &posterEntry{}
 		p.pending++
-		go p.fetch(rawURL, maxSide, window)
+		go p.fetch(rawURL, key, maxSide, window)
 	}
 }
 
-func (p *posterCache) fetch(rawURL string, maxSide int, window ui.Services) {
+func (p *posterCache) fetch(rawURL, key string, maxSide int, window ui.Services) {
 	// Bound both downloads and decoding so a new grid cannot start them all at once.
 	p.loads <- struct{}{}
 	src, err := p.download(rawURL, maxSide)
 	<-p.loads
 	p.mu.Lock()
 	p.pending--
-	if e := p.entries[rawURL]; e != nil {
+	if e := p.entries[key]; e != nil {
 		e.src = src
 		if bmp, ok := src.(*ui.Bitmap); ok {
 			w, h := bmp.Size()
 			e.bytes = w * h * 4
 		}
 		p.bytes += e.bytes
-		e.recent = p.recent.PushFront(rawURL)
+		e.recent = p.recent.PushFront(key)
 		for p.recent.Len() > posterCacheMaxEntries || p.bytes > posterCacheMaxBytes {
 			last := p.recent.Back()
 			key := last.Value.(string)

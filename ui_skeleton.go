@@ -53,22 +53,24 @@ func skelCWStrip(c *ui.Context) {
 	})
 }
 
-// skelDetailBody mirrors detailBody below the header: title, meta,
-// intro lines, play button, episode chips.
-func skelDetailBody(c *ui.Context) {
-	ui.Column(c).FillWidth().Padding(16, 16).Gap(10).Children(func() {
-		ui.Box(c).WidthPercent(55).Height(20).Radius(5).Background(colPlaceholder)
-		ui.Box(c).WidthPercent(40).Height(12).Radius(4).Background(colPlaceholder)
-		skelLineFill(c, 12)
-		skelLineFill(c, 12)
-		ui.Box(c).WidthPercent(70).Height(12).Radius(4).Background(colPlaceholder)
-		ui.Box(c).Width(120).Height(40).Radius(20).Background(colPlaceholder)
-		ui.Row(c).Gap(8).Children(func() {
-			for i := 0; i < 5; i++ {
-				ui.Box(c.Key(i)).Width(52).Height(34).Radius(10).Background(colPlaceholder)
-			}
-		})
+func skelDetailActions(c *ui.Context) {
+	ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(0, 18, 6, 18).Gap(10).Children(func() {
+		ui.Box(c).FillWidth().Height(47).Radius(999).Background(colPlaceholder)
+		ui.Box(c).Size(88, 38).Radius(999).Background(colPlaceholder)
 	})
+}
+
+func skelDetailEpisodes(c *ui.Context) {
+	sectionTitle(c, "选集")
+	ui.Row(c).FillWidth().Gap(10).Padding(8, 16).Clip().Children(func() {
+		skelChoiceChips(c, 4, 52, 40, 14)
+	})
+}
+
+func skelChoiceChips(c *ui.Context, count int, width, height, radius float32) {
+	for i := range count {
+		ui.Box(c.Key(i)).Size(width, height).Radius(radius).Background(colPlaceholder).Shrink(0)
+	}
 }
 
 // skelLiveRows mirrors liveChannelRow cards: 44×44 logo + name/now

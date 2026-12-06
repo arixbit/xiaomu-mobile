@@ -239,12 +239,10 @@ func progressBar(c *ui.Context, frac float64) {
 
 // hotCardView: borderless rounded poster, title + meta below on the
 // background (prototype poster rules: no border/shadow/card backing,
-// no genre label). Douban items carry no site of their own, so a tap
-// searches the title across the user's sources (the desktop's
-// discovery flow); the detail opens from a source row there.
+// no genre label). The detail page looks up playback sources after opening.
 func (s *shell) hotCardView(c *ui.Context, card hotCard) {
 	if posterCell(c, card).Clicked() {
-		s.searchTitle(card.Title)
+		s.openDiscoveryDetail(card)
 	}
 }
 

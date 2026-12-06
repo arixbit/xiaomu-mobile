@@ -527,15 +527,11 @@ func searchStatusText(total, arrived, timeouts int, done bool) string {
 
 // --- 详情页 ---
 
-// detailMetaLine is the detail page's meta line ("2023 · 电视剧 ·
-// 30 集"), skipping whatever the source did not provide.
+// detailMetaLine shows the release year and episode count when available.
 func detailMetaLine(d catalog.Detail) string {
 	parts := []string{}
 	if y := strings.TrimSpace(d.Year); y != "" {
 		parts = append(parts, y)
-	}
-	if t := strings.TrimSpace(d.Type); t != "" {
-		parts = append(parts, t)
 	}
 	if n := episodeTotal(d); n > 0 {
 		parts = append(parts, fmt.Sprintf("%d 集", n))
@@ -606,6 +602,19 @@ func episodeNumberOf(name string) int {
 		}
 	}
 	return n
+}
+
+func episodeChipLabel(name string) string {
+	label := strings.TrimSpace(name)
+	if middle, ok := strings.CutPrefix(label, "第"); ok {
+		if number, ok := strings.CutSuffix(middle, "集"); ok {
+			number = strings.TrimSpace(number)
+			if number != "" && strings.Trim(number, "0123456789０１２３４５６７８９零〇一二两三四五六七八九十百千万") == "" {
+				return number
+			}
+		}
+	}
+	return label
 }
 
 // resumeSelection picks the line/episode a detail page opens on:

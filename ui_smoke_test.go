@@ -115,7 +115,7 @@ func TestRenderDetailAndPlayer(t *testing.T) {
 	}
 	render(t, s, "弹幕")
 	s.player.fullscreen = true
-	render(t, s, "换源选集")
+	render(t, s, "选集")
 	s.player.panel = panelSpeed
 	render(t, s, "倍速")
 	s.player.panel = panelDanmaku
