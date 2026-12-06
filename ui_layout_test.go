@@ -97,7 +97,8 @@ func TestPageHeadersUseTopInsetOnce(t *testing.T) {
 
 			bg := tt.Image().RGBAAt(160, topInset/4)
 			want := colBG
-			if bg.R != want.R || bg.G != want.G || bg.B != want.B || bg.A != want.A {
+			// The detail poster paints behind the status bar on purpose.
+			if s.detail == nil && (bg.R != want.R || bg.G != want.G || bg.B != want.B || bg.A != want.A) {
 				t.Errorf("top inset background = %v, want %v", bg, want)
 			}
 		})
@@ -292,7 +293,7 @@ func TestDiscoveryDetailKeepsCoverAcrossLoadingStages(t *testing.T) {
 	if !ok || !tt.HasText("1") || tt.HasText("正在加载线路…") {
 		t.Fatal("the completed detail should show its playable episode")
 	}
-	x, y := int(play.X+26), int(42+detailHeroMin+detailPlayTop+detailPlayH/2)
+	x, y := int(play.X+26), int(detailHeroMin+detailPlayTop+detailPlayH/2)
 	placeholder := initial.RGBAAt(x, y)
 	if placeholder.R != colPlaceholder.R || placeholder.G != colPlaceholder.G || placeholder.B != colPlaceholder.B ||
 		waitingForLines.RGBAAt(x, y) != placeholder {
@@ -316,6 +317,42 @@ func TestSystemBackCancelsBothDetailRequests(t *testing.T) {
 	}
 }
 
+func TestDetailPlayLabelSitsInTheButton(t *testing.T) {
+	s := fakeShell()
+	s.detail = &detailState{detail: catalog.Detail{
+		Name:    "示例影片",
+		Sources: []catalog.Source{{Episodes: []catalog.Episode{{Name: "第1集"}}}},
+	}}
+	tt := ui.NewTester(s.view, 390, 844)
+	label, ok := tt.Find("▶ 播放第1集")
+	if !ok || label.H <= 0 {
+		t.Fatal("missing play button")
+	}
+	img := tt.Image()
+	x := int(label.X) + 24
+	mid := int(label.Y + label.H/2)
+	on := func(y int) bool {
+		if y < 0 || y >= img.Bounds().Dy() {
+			return false
+		}
+		c := img.RGBAAt(x, y)
+		return c.R > 200 && c.G > 40 && c.G < 160 && c.R > c.B+80
+	}
+	if !on(mid) {
+		t.Fatalf("play label should sit on the button, color %v at %d,%d", img.RGBAAt(x, mid), x, mid)
+	}
+	top, bot := mid, mid
+	for top > 0 && on(top-1) {
+		top--
+	}
+	for bot+1 < img.Bounds().Dy() && on(bot+1) {
+		bot++
+	}
+	if center := (top + bot) / 2; center-mid > 2 || mid-center > 2 {
+		t.Fatalf("play label center y=%d, button %d-%d center %d", mid, top, bot, center)
+	}
+}
+
 func TestDetailPosterCoversStatusBarAndBottomMatchesPage(t *testing.T) {
 	const cover = "https://example.com/edge-to-edge-poster.png"
 	bitmap := image.NewRGBA(image.Rect(0, 0, 32, 48))
@@ -333,11 +370,8 @@ func TestDetailPosterCoversStatusBarAndBottomMatchesPage(t *testing.T) {
 	tt := ui.NewTester(s.view, 320, 568)
 	tt.SetInsets(42, 0, 24, 0)
 	img := tt.Image()
-	if top := img.RGBAAt(160, 0); top.R > 80 && top.R > top.B {
-		t.Fatalf("the status inset should be the page gradient, not the poster: %v", top)
-	}
-	if picture := img.RGBAAt(160, 42+70); picture.R <= 100 || picture.R <= picture.B {
-		t.Fatalf("poster should begin below the top inset: %v", picture)
+	if top := img.RGBAAt(160, 0); top.R <= 100 || top.R <= top.B {
+		t.Fatalf("poster should reach the physical top edge behind the status bar: %v", top)
 	}
 	inset, body := img.RGBAAt(3, 567), img.RGBAAt(3, 535)
 	near := func(a, b uint8) bool {

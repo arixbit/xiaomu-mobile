@@ -243,7 +243,7 @@ func (s *shell) detailView(c *ui.Context) {
 	top, right, bottom, left := c.SafeArea()
 	ui.Overlay(c, func() {
 		ui.Box(c).Absolute().Top(0).Right(0).Bottom(0).Left(0).Draw(drawBackdrop)
-		ui.Scroll(c).Absolute().Top(top).Right(right).Bottom(bottom).Left(left).Children(func() {
+		ui.Scroll(c).Absolute().Top(0).Right(right).Bottom(bottom).Left(left).Children(func() {
 			ui.Column(c).FillWidth().Padding(0, 0, detailTail, 0).Children(func() {
 				s.detailHeader(c, d)
 				switch {
@@ -268,9 +268,9 @@ func (s *shell) detailView(c *ui.Context) {
 				}
 			})
 		})
-		// The fade sits on the poster, under the status inset, so the
-		// inset itself stays the page gradient rather than a black bar.
-		ui.Box(c).Absolute().Top(top).Right(0).Left(0).Height(64).
+		// The poster runs under the status icons. The fade keeps them
+		// readable without a separate bar.
+		ui.Box(c).Absolute().Top(0).Right(0).Left(0).Height(max(top+44, 88)).
 			LinearGradient(topBarGradient).PassThrough()
 		ui.Row(c).Absolute().Top(top + 8).Left(left + 14).PassThrough().Children(func() {
 			if backControl(c, "返回").Clicked() {
@@ -290,11 +290,11 @@ func (s *shell) detailHeader(c *ui.Context, d *detailState) {
 		pic = d.detail.Pic
 	}
 	_, height := c.Size()
-	top, _, bottom, _ := c.SafeArea()
-	heroHeight := d.detailHeroHeight(max(height-bottom-top, 0))
+	_, _, bottom, _ := c.SafeArea()
+	heroHeight := d.detailHeroHeight(max(height-bottom, 0))
 	seam := float32(1)
 	if height > 0 {
-		seam = (top + heroHeight) / height
+		seam = heroHeight / height
 	}
 	ui.Box(c).FillWidth().Height(heroHeight).Shrink(0).Clip().LinearGradient(detailPosterWash(backdropColor(seam))).Children(func() {
 		if pic != "" {
@@ -394,9 +394,14 @@ func (s *shell) detailBody(c *ui.Context, d *detailState) {
 	ep, hasEp := d.currentEpisode()
 	detailPlaySlot(c, func() {
 		label := playButtonLabel(ep.Name, d.epIdx, d.isResumeEpisode())
-		play := ui.Text(c, "▶ "+label).FontSize(16).Bold().TextColor(ui.RGB(255, 255, 255)).TextAlign(ui.Center).
-			Background(colAccent).Radius(999).FillWidth().Height(detailPlayH).
-			SingleLine().MaxLines(1).Role(ui.RoleButton).Disabled(!hasEp || d.loading)
+		// The pill carries the height. A Text of that height keeps the
+		// words on the top line and leaves the rest of the button empty.
+		play := ui.Row(c).FillWidth().Height(detailPlayH).AlignItems(ui.Center).
+			Background(colAccent).Radius(999).Role(ui.RoleButton).Disabled(!hasEp || d.loading)
+		play.Children(func() {
+			ui.Text(c, "▶ "+label).FontSize(16).Bold().TextColor(ui.RGB(255, 255, 255)).
+				TextAlign(ui.Center).Grow(1).Basis(0).MinWidth(0).SingleLine().MaxLines(1)
+		})
 		if play.Clicked() {
 			s.openPlayerFromDetail(d)
 		}
