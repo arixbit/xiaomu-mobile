@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/videoplayer"
+
 	"github.com/arixbit/xiaomu-mobile/internal/app"
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/danmaku"
@@ -26,6 +28,43 @@ func TestProgressFraction(t *testing.T) {
 		if got := progressFraction(tc.pos, tc.dur); got != tc.want {
 			t.Errorf("progressFraction(%v,%v) = %v, want %v", tc.pos, tc.dur, got, tc.want)
 		}
+	}
+}
+
+func TestPlaybackKeepsScreenAwakeOnlyWhilePlaying(t *testing.T) {
+	p := &playerState{}
+	var held, acquired bool
+	keepAwake := func(_ string, display bool) func() {
+		if held || !display {
+			t.Fatal("playback should acquire one display assertion at a time")
+		}
+		held, acquired = true, true
+		return func() {
+			if !held {
+				t.Fatal("playback released an inactive display assertion")
+			}
+			held = false
+		}
+	}
+	for _, st := range []videoplayer.State{
+		{},
+		{Playing: true},
+		{Playing: true, Position: time.Second},
+		{Ready: true},
+		{Playing: true},
+		{Playing: true, Ended: true},
+		{Playing: true},
+		{Playing: true, Error: "test error"},
+		{Playing: true},
+	} {
+		p.updateScreenAwake(st, keepAwake)
+		if held != (st.Playing && !st.Ended && st.Error == "") {
+			t.Fatalf("display assertion does not match playback state %+v", st)
+		}
+	}
+	(&shell{}).teardownEngine(p)
+	if held || p.releaseAwake != nil || !acquired {
+		t.Fatal("closing the player should release its display assertion")
 	}
 }
 

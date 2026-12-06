@@ -4,6 +4,7 @@
 package main
 
 import (
+	"image/color"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -151,5 +152,43 @@ func TestTabBarAndSheetGeometry(t *testing.T) {
 	if tt2.HasText("主页") {
 		// 主页 appears only in the tab bar on the settings page.
 		t.Error("tab bar should be hidden while sheet open")
+	}
+}
+
+func TestLiquidGlassChrome(t *testing.T) {
+	s := fakeShell()
+	tt := ui.NewTester(s.view, 390, 844)
+	tt.SetInsets(54, 0, 34, 0)
+
+	search, ok := tt.Find("搜索影片、演员…")
+	if !ok {
+		t.Fatal("home search button not found")
+	}
+	tab, ok := tt.Find("设置")
+	if !ok {
+		t.Fatal("settings tab not found")
+	}
+	if tab.Y+tab.H > 844-34 {
+		t.Fatalf("settings tab overlaps the bottom safe area: %+v", tab)
+	}
+	ySearch, yTab := int(search.Y+search.H/2), int(tab.Y+tab.H/2)
+	glassSearch := tt.Image().RGBAAt(350, ySearch)
+	glassTab := tt.Image().RGBAAt(195, yTab)
+
+	tt.SetPreferences(ui.Preferences{ReduceTransparency: true})
+	opaque := color.RGBA{R: colFlat.R, G: colFlat.G, B: colFlat.B, A: 255}
+	if got := tt.Image().RGBAAt(350, ySearch); got != opaque || got == glassSearch {
+		t.Errorf("search button should switch from glass (%v) to opaque (%v), got %v", glassSearch, opaque, got)
+	}
+	if got := tt.Image().RGBAAt(195, yTab); got != opaque || got == glassTab {
+		t.Errorf("tab bar should switch from glass (%v) to opaque (%v), got %v", glassTab, opaque, got)
+	}
+
+	tt.SetPreferences(ui.Preferences{})
+	if err := tt.Click("设置"); err != nil {
+		t.Fatal(err)
+	}
+	if s.tab != tabSettings {
+		t.Fatal("glass tab bar did not switch tabs")
 	}
 }

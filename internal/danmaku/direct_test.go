@@ -59,7 +59,7 @@ func TestDirectProviderSearchAndCommentsOffline(t *testing.T) {
 		switch r.URL.Path {
 		case "/index":
 			switch r.URL.Query().Get("kw") {
-			case "空结果":
+			case "空结果", "须回退":
 				io.WriteString(w, `{"code":0,"data":{"longData":[]}}`)
 			default:
 				io.WriteString(w, `{
@@ -222,6 +222,9 @@ func TestDirectProviderSearchAndCommentsOffline(t *testing.T) {
 	// Empty longData array must return nil without error.
 	if eps, err := client.Search(context.Background(), "空结果", ""); err != nil || len(eps) != 0 {
 		t.Fatalf("empty search = %+v, err=%v", eps, err)
+	}
+	if eps, err := client.Search(context.Background(), "须回退", "1"); err != nil || len(eps) == 0 {
+		t.Fatalf("direct search should retry an empty title search with the episode number, got %v, %v", eps, err)
 	}
 
 	eps, err := client.Search(context.Background(), "示例剧", "")

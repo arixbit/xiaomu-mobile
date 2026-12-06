@@ -2,7 +2,7 @@
 // 直播 / 设置） over one window, page state kept in the shell struct
 // so switching tabs never rebuilds a page (prototype: 返回回来源屏；
 // the keyed page box also keeps each tab's scroll, as in MyGo's
-// mobile example). The tab bar is the prototype's floating translucent
+// mobile example). The tab bar is the prototype's floating glass
 // capsule (self-drawn; mobile.BottomBar cannot take that shape).
 package main
 
@@ -135,14 +135,12 @@ func (s *shell) tabBar(c *ui.Context) {
 		(s.tab == tabLive && s.live.importOpen) {
 		return
 	}
-	// Live backdrop effects force Metal to redraw the whole frame.
 	// Absolute edges are the window's, so the bar has to clear the
 	// gesture area itself.
-	bg, border := floatingChrome(c)
 	bar := ui.Row(c).Absolute().Left(20).Right(20).Bottom(10+bottom).
-		Background(bg).Border(1, border).Radius(999).
+		Radius(999).
 		Padding(5, 5).Gap(4).Role(ui.RoleTabList)
-	bar.Children(func() {
+	liquidGlassChrome(c, bar).Children(func() {
 		for i, t := range shellTabs {
 			on := i == s.tab
 			labelCol, iconCol := colMuted, colMuted

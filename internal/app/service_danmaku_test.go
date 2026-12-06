@@ -107,7 +107,7 @@ func TestDanmakuMatchEmpty(t *testing.T) {
 
 func TestDanmakuSearchAndComments(t *testing.T) {
 	s := danmakuTestService(t, danmakuTestServer(t, danmakuSearchOneSeries))
-	candidates, err := s.DanmakuSearch(context.Background(), "示例剧")
+	candidates, err := s.DanmakuSearch(context.Background(), "示例剧", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,8 +121,26 @@ func TestDanmakuSearchAndComments(t *testing.T) {
 	if len(comments) != 2 {
 		t.Fatalf("comments = %v", comments)
 	}
-	if _, err := s.DanmakuSearch(context.Background(), ""); err == nil {
+	if _, err := s.DanmakuSearch(context.Background(), "", "3"); err == nil {
 		t.Fatal("empty keyword accepted")
+	}
+}
+
+func TestDanmakuSearchKeepsTitleAndEpisodeSeparate(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("anime") != "示例剧" || q.Get("episode") != "3" {
+			t.Errorf("search query = %v, want the title and episode as separate arguments", q)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		io.WriteString(w, danmakuSearchOneSeries)
+	}))
+	defer server.Close()
+	s := danmakuTestService(t, server)
+	candidates, err := s.DanmakuSearch(context.Background(), " 示例剧 ", "第3集")
+	if err != nil || len(candidates) != 1 || candidates[0].ID != "103" {
+		t.Fatalf("candidates = %v, error = %v, want episode 103 alone", candidates, err)
 	}
 }
 

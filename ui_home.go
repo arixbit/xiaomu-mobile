@@ -92,11 +92,9 @@ func (s *shell) homeHeader(c *ui.Context) {
 			}
 			ui.Text(c, "小幕").FontSize(19).Bold().LetterSpacing(1.1).TextColor(colText).Shrink(0)
 		})
-		bg, border := floatingChrome(c)
 		box := ui.Row(c).Grow(1).Basis(0).Height(38).AlignItems(ui.Center).Gap(8).
-			Background(bg).Border(1, border).Radius(999).
-			Padding(0, 13)
-		box.Children(func() {
+			Radius(999).Padding(0, 13)
+		liquidGlassChrome(c, box).Children(func() {
 			iconBox(c, 20, colMuted, iconSearch)
 			ui.Text(c, "搜索影片、演员…").FontSize(13.5).TextColor(colMuted).SingleLine().MaxLines(1)
 		})

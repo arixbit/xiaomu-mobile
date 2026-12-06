@@ -428,7 +428,7 @@ func TestFullscreenControlsAndPanelsStayReachable(t *testing.T) {
 	}
 	tt := ui.NewTester(s.view, 568, 320)
 	tt.SetInsets(0, 30, 16, 20)
-	for _, label := range []string{"退出全屏", "锁屏", "上一集", "下一集", "选集", "更多"} {
+	for _, label := range []string{"退出全屏", s.player.displayTitle(), "锁屏", "上一集", "下一集", "选集", "更多"} {
 		bounds, ok := tt.Find(label)
 		if !ok || bounds.X < 20 || bounds.X+bounds.W > 538 || bounds.Y+bounds.H > 304 {
 			t.Fatalf("%q should fit inside the landscape safe area: %+v", label, bounds)
@@ -448,6 +448,13 @@ func TestFullscreenControlsAndPanelsStayReachable(t *testing.T) {
 		}
 		if s.player.panel != action.panel {
 			t.Fatalf("tap on %s opened panel %d, want %d", action.label, s.player.panel, action.panel)
+		}
+		if action.panel == panelEpisodes {
+			back, backOK := tt.Find("退出全屏")
+			close, closeOK := tt.Find("关闭面板")
+			if !backOK || !closeOK || back.Y != close.Y || back.H != close.H {
+				t.Fatalf("the episode drawer and back button should share the top row: back %+v, close %+v", back, close)
+			}
 		}
 	}
 	if err := tt.Click("倍速"); err != nil {
@@ -537,12 +544,74 @@ func TestDanmakuSearchFillsFromTheEpisode(t *testing.T) {
 	}
 }
 
+func TestPortraitDanmakuSheetLayoutAndDismissal(t *testing.T) {
+	s := fakeShell()
+	s.player = &playerState{
+		title: "示例影片", dmStatus: "自动匹配中…",
+		dmPrefs:      danmakuPrefs{Size: 22, Opacity: 0.85, ProtectSubtitle: true},
+		dmCandidates: []danmaku.Episode{{Anime: "示例影片", Name: "【B站】 第1集"}},
+	}
+	s.svc = app.NewService(nil)
+	tt := ui.NewTester(s.view, 320, 700)
+	tt.SetInsets(48, 0, 34, 0)
+	open := func() {
+		t.Helper()
+		if err := tt.Click("弹幕设置"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(durLarge)
+	}
+	open()
+	prevY := float32(48)
+	for _, label := range []string{
+		"关闭弹幕", "自动匹配中…", "片名", "B站", "稀疏", "大", "不透明度", "0.0s", "防挡字幕",
+	} {
+		r, ok := tt.Find(label)
+		if !ok || r.Y < prevY || r.Y+r.H > 700-34 || r.X < 16 || r.X+r.W > 320-16 {
+			t.Fatalf("%q should be inside the sheet in prototype order, after %.1f: %+v", label, prevY, r)
+		}
+		prevY = r.Y
+	}
+	if err := tt.Click("密集"); err != nil {
+		t.Fatal(err)
+	}
+	if s.player.dmPrefs.Density != "high" || s.player.panel != panelDanmaku {
+		t.Fatal("choosing a density should apply it and leave the sheet open")
+	}
+	if err := tt.Click("片名"); err != nil {
+		t.Fatal(err)
+	}
+	tt.SetInsets(48, 0, 300, 0)
+	tt.Advance(durLarge)
+	if r, ok := tt.Find("搜索"); !ok || r.Y+r.H > 400 {
+		t.Fatalf("manual search should stay above the keyboard: %+v", r)
+	}
+	tt.SetInsets(48, 0, 34, 0)
+	if err := tt.Click("关闭弹幕"); err != nil || s.player.panel != panelNone {
+		t.Fatalf("close button did not dismiss the sheet: %v", err)
+	}
+	open()
+	tt.ClickAt(160, 60)
+	if s.player.panel != panelNone {
+		t.Fatal("tapping outside the sheet did not dismiss it")
+	}
+	open()
+	tt.Key(0, ui.KeyBack)
+	if s.player.panel != panelNone {
+		t.Fatal("system back did not dismiss the sheet")
+	}
+}
+
 func TestLandscapeDanmakuPanelClearsChrome(t *testing.T) {
 	s := fakeShell()
+	s.svc = app.NewService(nil)
 	s.player = &playerState{
 		title: "示例影片", fullscreen: true, rate: 1,
 		detail:       catalog.Detail{Sources: []catalog.Source{{Episodes: []catalog.Episode{{Name: "第1集"}}}}},
-		dmCandidates: []danmaku.Episode{{Anime: "示例影片", Name: "【B站】 第1集"}},
+		dmSource:     "B站 · 示例影片 (2026) 第1集",
+		dmSourceID:   "1",
+		dmRaw:        []danmaku.Comment{{Text: "示例弹幕"}},
+		dmCandidates: []danmaku.Episode{{ID: "1", Anime: "示例影片 (2026) 【动漫】 from bilibili1", Name: "【B站】 第1集"}},
 	}
 	s.player.vp.Width, s.player.vp.Height = 1920, 1080
 	tt := ui.NewTester(s.view, 844, 390)
@@ -551,20 +620,102 @@ func TestLandscapeDanmakuPanelClearsChrome(t *testing.T) {
 	if !ok || badge.X < 700 {
 		t.Fatalf("quality badge should sit on the picture's right, got %+v", badge)
 	}
-	s.player.panel = panelMore
-	tt = ui.NewTester(s.view, 844, 390)
-	tt.SetInsets(0, 24, 12, 36)
+	if err := tt.Click("更多"); err != nil {
+		t.Fatal(err)
+	}
 	if tt.HasText("1080P") {
 		t.Fatal("the quality badge should hide while the match drawer covers that corner")
 	}
 	closeBtn, closeOK := tt.Find("关闭面板")
+	backBtn, backOK := tt.Find("退出全屏")
 	speed, speedOK := tt.Find("倍速")
-	use, useOK := tt.Find("使用")
-	if !closeOK || !speedOK || !useOK || !tt.HasText("弹幕设置") || !tt.HasText("B站") {
-		t.Fatal("landscape match drawer should list a result and the compact settings")
+	use, useOK := tt.Find("使用 B站 示例影片 (2026) 第1集")
+	if !closeOK || !speedOK || !useOK || closeBtn.Y != 12 || closeBtn.W != 34 || closeBtn.X+closeBtn.W != 804 {
+		t.Fatalf("landscape match drawer should use the right pane's safe area: close %+v, use %+v", closeBtn, use)
+	}
+	if !backOK || backBtn.Y != closeBtn.Y || backBtn.H != closeBtn.H {
+		t.Fatalf("the fullscreen back button and drawer close button should line up: back %+v, close %+v", backBtn, closeBtn)
 	}
 	if use.Y+use.H > speed.Y {
 		t.Fatalf("match drawer runs into the bottom bar: use %+v speed %+v close %+v", use, speed, closeBtn)
+	}
+	for _, label := range []string{"当前弹幕", "弹幕 1", "片名", "集数", "弹幕设置", "稀疏", "大", "防挡字幕", "字幕", "音轨"} {
+		if !tt.HasText(label) {
+			t.Errorf("landscape match drawer is missing %q", label)
+		}
+	}
+	searchWithCard, _ := tt.Find("搜索")
+	s.player.dmStatus = danmakuStatusText(app.DanmakuCandidates, 0, nil)
+	tt.Frame()
+	if search, ok := tt.Find("搜索"); !ok || search.Y >= searchWithCard.Y || tt.HasText(s.player.dmStatus) || !tt.HasText("B站") {
+		t.Fatal("when manual selection is needed, the search and candidates should appear without a status card")
+	}
+	if err := tt.Click("更多"); err != nil || s.player.panel != panelNone {
+		t.Fatalf("More should close the open drawer: %v", err)
+	}
+	if err := tt.Click("更多"); err != nil {
+		t.Fatal(err)
+	}
+	tt.ClickAt(200, 160)
+	if s.player.panel != panelNone {
+		t.Fatal("a tap outside should close the landscape drawer")
+	}
+	for i := range 10 {
+		s.player.dmCandidates = append(s.player.dmCandidates, danmaku.Episode{
+			Anime: "示例影片", Name: fmt.Sprintf("【优酷】 第%d集", i+2),
+		})
+	}
+	if err := tt.Click("更多"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Scroll(730, 210, 0, 2000)
+	if audio, ok := tt.Find("音轨"); !ok || audio.Y < 12 || audio.Y+audio.H > 390-12-60 || audio.H <= 0 {
+		t.Fatalf("the audio row should scroll into the drawer above the transport bar: %+v", audio)
+	}
+	if !tt.HasText("倍速") || s.player.panel != panelMore {
+		t.Fatal("scrolling the drawer should leave playback controls visible")
+	}
+	if closeAfterScroll, ok := tt.Find("关闭面板"); !ok || closeAfterScroll != closeBtn {
+		t.Fatalf("the drawer header should stay aligned when its content scrolls: before %+v, after %+v", closeBtn, closeAfterScroll)
+	}
+	if err := tt.Click("密集"); err != nil || s.player.dmPrefs.Density != "high" || s.player.panel != panelMore {
+		t.Fatalf("selecting a density should apply it while keeping the landscape drawer open: %v", err)
+	}
+}
+
+func TestLandscapeDrawersSplitPictureAndRestoreFullscreen(t *testing.T) {
+	s := fakeShell()
+	s.player = &playerState{fullscreen: true, title: "示例影片"}
+	width := landscapePictureWidth(844, 36, 24)
+	if width != 36+0.65*(844-36-24) {
+		t.Fatalf("the video should get 65%% of the usable width: %v", width)
+	}
+	if compact := landscapePictureWidth(568, 20, 30); 568-30-compact < 224 {
+		t.Fatalf("the controls need a minimum width on compact screens: %v", compact)
+	}
+	for _, panel := range []int{panelEpisodes, panelMore} {
+		s.player.panel = panel
+		tt := ui.NewTester(s.view, 844, 390)
+		tt.SetInsets(0, 24, 12, 36)
+		img := tt.Image()
+		if video := img.RGBAAt(int(width)-4, 215); video != (color.RGBA{A: 255}) {
+			t.Fatalf("panel %d should leave the picture area clear: %v", panel, video)
+		}
+		if sidebar := img.RGBAAt(int(width)+4, 215); sidebar != (color.RGBA{R: colGlassPanel.R, G: colGlassPanel.G, B: colGlassPanel.B, A: 255}) {
+			t.Fatalf("panel %d should start at the split and have its own background: %v", panel, sidebar)
+		}
+		if err := tt.Click("关闭面板"); err != nil {
+			t.Fatal(err)
+		}
+		if video := tt.Image().RGBAAt(int(width)+4, 215); s.player.panel != panelNone || video != (color.RGBA{A: 255}) {
+			t.Fatalf("closing panel %d should restore the fullscreen picture: %v", panel, video)
+		}
+	}
+	s.player.panel = panelMore
+	tt := ui.NewTester(s.view, 568, 320)
+	tt.SetInsets(0, 30, 160, 20)
+	if search, ok := tt.Find("搜索"); !ok || search.Y+search.H > 160 || tt.HasText("倍速") {
+		t.Fatalf("manual search should stay above the landscape keyboard and clear of the transport row: %+v", search)
 	}
 }
 
@@ -602,6 +753,13 @@ func TestPortraitPlayerEpisodeStripScrolls(t *testing.T) {
 		detail: catalog.Detail{Sources: []catalog.Source{{Name: "线路一", Episodes: episodes}}},
 	}
 	tt := ui.NewTester(s.view, 320, 700)
+	tt.SetInsets(48, 0, 34, 0)
+	if back, ok := tt.Find("返回"); !ok || back.Y < 48 {
+		t.Fatalf("the back button should stay inside the safe area: %+v", back)
+	}
+	if !tt.HasText(s.player.title) || tt.HasText(s.player.displayTitle()) {
+		t.Fatal("the portrait title should appear below the picture, without a duplicate episode title in the controls")
+	}
 	first, ok := tt.Find("5")
 	if !ok {
 		t.Fatal("missing initial episode in the strip")
