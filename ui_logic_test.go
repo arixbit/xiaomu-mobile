@@ -330,6 +330,32 @@ func TestFormatClockAndRate(t *testing.T) {
 	}
 }
 
+func TestEstimatedMediaPosition(t *testing.T) {
+	now := time.Now()
+	p := &playerState{rate: 2}
+	p.vp.Playing = true
+	p.vp.Position = time.Second
+	p.anchorPos = time.Second
+	p.anchorAt = now
+	if got, want := p.estimatedMediaPosition(now.Add(100*time.Millisecond)), time.Second+200*time.Millisecond; got != want {
+		t.Fatalf("playing clock = %v, want %v", got, want)
+	}
+	if got := p.estimatedMediaPosition(now.Add(5 * time.Second)); got != time.Second+danmakuClockLead {
+		t.Fatalf("lead cap = %v, want %v", got, time.Second+danmakuClockLead)
+	}
+	p.vp.Playing = false
+	if got := p.estimatedMediaPosition(now.Add(time.Second)); got != time.Second {
+		t.Fatalf("paused clock = %v", got)
+	}
+	p.vp.Playing = true
+	p.anchorPos = time.Second
+	p.anchorAt = time.Now()
+	p.setPlaybackRate(1)
+	if p.rate != 1 || p.anchorPos < time.Second || p.anchorPos > time.Second+20*time.Millisecond {
+		t.Fatalf("rate change anchor = %v at %v", p.anchorPos, p.rate)
+	}
+}
+
 func TestDanmakuPrefsAndFilter(t *testing.T) {
 	p := danmakuPrefs{Size: 99, Opacity: 2, Speed: 9, Area: 0, Density: "x"}.normalized()
 	if p.Size != danmakuDefaultSize || p.Opacity != danmakuDefaultOpacity || p.Speed != 0.5 || p.Area != 0.5 || p.Density != "" {

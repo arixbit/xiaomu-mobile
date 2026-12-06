@@ -69,14 +69,29 @@ func (s *shell) view(c *ui.Context) {
 	if s.canGoBack() && (c.Shortcut(0, ui.KeyBack) || c.Shortcut(0, ui.KeyEscape)) {
 		s.goBack()
 	}
-	// The root paints the safe area too, including above native video and camera views.
+	// The window root is padded by the safe area. Pages draw in an
+	// overlay so their surfaces reach the physical edges; controls
+	// stay inside the padding applied below.
 	theme := appTheme(c)
 	if s.player != nil && s.player.fullscreen {
 		theme.Background = colVideoBG
 	}
 	c.SetTheme(theme)
-	ui.Column(c.Key("shell")).Fill().Children(func() {
-		ui.Column(c).Fill().Draw(drawBackdrop).TextColor(colText).Children(func() {
+	top, right, bottom, left := c.SafeArea()
+	ui.Overlay(c, func() {
+		page := ui.Column(c.Key("shell")).Absolute().Left(0).Right(0).Top(0).Bottom(0).TextColor(colText)
+		switch {
+		case s.player != nil && s.player.fullscreen:
+			page.Background(colVideoBG)
+		case s.player != nil:
+			// The page still reaches the physical edges. The picture
+			// itself starts under the status bar; only the gesture bar
+			// stays clear of the scrolling page.
+			page.Padding(0, 0, bottom, 0).Draw(drawBackdrop)
+		default:
+			page.Padding(top, right, bottom, left).Draw(drawBackdrop)
+		}
+		page.Children(func() {
 			// Overlay pages replace the tabs wholesale; the tab
 			// states underneath stay alive for the return.
 			if s.player != nil {
@@ -124,8 +139,10 @@ func (s *shell) tabBar(c *ui.Context) {
 		return
 	}
 	// Live backdrop effects force Metal to redraw the whole frame.
+	// Absolute edges are the window's, so the bar has to clear the
+	// gesture area itself.
 	bg, border := floatingChrome(c)
-	bar := ui.Row(c).Absolute().Left(20).Right(20).Bottom(10).
+	bar := ui.Row(c).Absolute().Left(20).Right(20).Bottom(10+bottom).
 		Background(bg).Border(1, border).Radius(999).
 		Padding(5, 5).Gap(4).Role(ui.RoleTabList)
 	bar.Children(func() {

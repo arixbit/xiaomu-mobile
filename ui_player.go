@@ -85,9 +85,17 @@ type playerState struct {
 	dmEp         string
 	dmSearching  bool
 	dmOffset     float64 // seconds, session-only
-	layouts      map[string]*ui.TextLayout
-	layoutSize   float32
-	layoutFrame  uint64
+	// anchorPos was vp.Position at anchorAt. Between the player's
+	// few-times-a-second reports, danmaku keeps moving from this.
+	anchorPos     time.Duration
+	anchorAt      time.Time
+	dmWidths      map[string]float32
+	dmWidthSize   float32
+	dmMeasureSize float32
+	dmStamps      map[dmStampKey]*dmStamp
+	dmStampScale  float32
+	dmStampSize   float32
+	dmStampGen    uint32
 }
 
 // openPlayerFromDetail starts playback of the detail page's
@@ -240,6 +248,8 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 			return
 		}
 		p.vp = st
+		p.anchorPos = st.Position
+		p.anchorAt = time.Now()
 		p.seekPos = st.Position.Seconds()
 		if p.recorder != nil {
 			p.recorder.Progress(st.Position.Seconds(), st.Duration.Seconds(), st.Ended)
@@ -420,6 +430,7 @@ func (s *shell) loadDanmaku(p *playerState, opened *playback.Opened) {
 func (s *shell) setDanmakuComments(p *playerState, comments []danmaku.Comment) {
 	p.dmRaw = comments
 	p.dmScreen.Reset(filterDanmaku(comments, p.dmPrefs))
+	p.dmStamps = nil
 }
 
 // refilterDanmaku reapplies display filters after a prefs change.
@@ -441,16 +452,29 @@ func (s *shell) playerView(c *ui.Context) {
 		s.playerStage(c, p, true)
 		return
 	}
-	ui.Column(c).Fill().Children(func() {
+	if s.player != p {
+		return
+	}
+	// Status bar, title and picture share one black block. The
+	// title stays transparent on that black, above the picture,
+	// so the system status never covers the frame.
+	top, _, _, _ := c.SafeArea()
+	ui.Column(c).FillWidth().Shrink(0).Background(colVideoBG).Children(func() {
+		if top > 0 {
+			ui.Box(c).FillWidth().Height(top).Shrink(0)
+		}
 		s.portraitPlayerHeader(c, p)
 		if s.player != p {
 			return
 		}
 		s.playerStage(c, p, false)
-		pageScroll(c).Children(func() {
-			ui.Column(c).FillWidth().Padding(0, 0, 28, 0).Children(func() {
-				s.playerBelow(c, p)
-			})
+	})
+	if s.player != p {
+		return
+	}
+	pageScroll(c).Children(func() {
+		ui.Column(c).FillWidth().Padding(0, 0, 28, 0).Children(func() {
+			s.playerBelow(c, p)
 		})
 	})
 	if p.panel == panelDanmaku {
@@ -465,6 +489,7 @@ func (s *shell) playerStage(c *ui.Context, p *playerState, fullscreen bool) {
 	if fullscreen {
 		stage.Fill()
 	} else {
+		// Full width, directly under the status-bar black.
 		stage.AspectRatio(16.0 / 9.0).Shrink(0)
 	}
 	stage.Children(func() {
@@ -488,7 +513,8 @@ func (s *shell) playerStage(c *ui.Context, p *playerState, fullscreen bool) {
 			}
 		}
 		if p.locked {
-			ui.Column(c).Absolute().Top(0).Bottom(0).Left(12).Justify(ui.Center).PassThrough().Children(func() {
+			_, _, _, left := c.SafeArea()
+			ui.Column(c).Absolute().Top(0).Bottom(0).Left(12 + left).Justify(ui.Center).PassThrough().Children(func() {
 				if playerAction(c, "解锁", false).Background(colGlassPanel).Radius(999).Clicked() {
 					p.locked = false
 					p.controlsUntil = time.Now().Add(4 * time.Second)
@@ -527,9 +553,9 @@ func playerVideo(c *ui.Context, p *playerState, fullscreen bool) {
 	}
 	// Native video is composited through its view. Keep the letterbox in the
 	// painted stage so it uses the player's black background.
+	// The stage is already the edge-to-edge picture. Fit the
+	// native view inside it; do not inset it by the safe area again.
 	width, height := c.Size()
-	top, right, bottom, left := c.SafeArea()
-	width, height = width-left-right, height-top-bottom
 	if !fullscreen {
 		height = width * 9 / 16
 	}
@@ -589,7 +615,8 @@ func (p *playerState) displayTitle() string {
 }
 
 func (s *shell) portraitPlayerHeader(c *ui.Context, p *playerState) {
-	ui.Row(c).FillWidth().Padding(6, 12, 8, 12).Gap(10).AlignItems(ui.Center).Children(func() {
+	_, right, _, left := c.SafeArea()
+	ui.Row(c).FillWidth().Padding(6, 12+right, 8, 12+left).Gap(10).AlignItems(ui.Center).Children(func() {
 		if backControl(c, "返回").Clicked() {
 			s.closePlayer()
 		}
@@ -599,7 +626,8 @@ func (s *shell) portraitPlayerHeader(c *ui.Context, p *playerState) {
 }
 
 func (s *shell) fullscreenTopBar(c *ui.Context, p *playerState) {
-	ui.Row(c).Absolute().Left(0).Right(0).Top(0).Padding(8, 14, 12, 14).
+	top, right, _, left := c.SafeArea()
+	ui.Row(c).Absolute().Left(left).Right(right).Top(top).Padding(8, 14, 12, 14).
 		Gap(10).AlignItems(ui.Center).LinearGradient(topBarGradient).Children(func() {
 		if backControl(c, "退出全屏").Clicked() {
 			s.exitFullscreen(p)
@@ -616,10 +644,11 @@ func (s *shell) fullscreenTopBar(c *ui.Context, p *playerState) {
 }
 
 func (s *shell) playerBottomBar(c *ui.Context, p *playerState, fullscreen bool) {
+	_, right, bottom, left := c.SafeArea()
 	bar := ui.Column(c).Absolute().Left(0).Right(0).Bottom(0).
 		LinearGradient(botBarGradient).Padding(4, 10, 6, 10).Gap(2)
 	if fullscreen {
-		bar.Left(14).Right(14).Bottom(8).Background(colGlassPanel).Border(1, colGlassBrd12).
+		bar.Left(left+14).Right(right+14).Bottom(bottom+8).Background(colGlassPanel).Border(1, colGlassBrd12).
 			Radius(18).Padding(6, 12, 4, 12)
 	}
 	bar.Children(func() {
@@ -837,7 +866,8 @@ func (s *shell) fullscreenPanel(c *ui.Context, p *playerState) {
 	if mask.Clicked() {
 		p.panel = panelNone
 	}
-	panel := ui.Column(c).Absolute().Right(10).Top(8).Bottom(8).Width(340).MaxWidthPercent(84).
+	top, right, bottom, _ := c.SafeArea()
+	panel := ui.Column(c).Absolute().Right(right+10).Top(top+8).Bottom(bottom+8).Width(340).MaxWidthPercent(84).
 		Background(colFlat).Border(1, colGlassBorder).Radius(18).Clip().
 		Padding(10, 12, 12, 12).Gap(8)
 	panel.Children(func() {
@@ -884,7 +914,7 @@ func (s *shell) panelBody(c *ui.Context, p *playerState) {
 		for i, rate := range rateOptions {
 			rate := rate
 			if optRow(c.Key(i), rateLabel(rate), "", rate == p.rate).Clicked() {
-				p.rate = rate
+				p.setPlaybackRate(rate)
 				if p.player != nil {
 					p.player.SetRate(rate)
 				}
@@ -1052,26 +1082,10 @@ func (s *shell) danmakuOverlay(c *ui.Context, p *playerState) {
 			if area.W <= 0 || area.H < size*1.4 {
 				return
 			}
-			position := p.vp.Position + clampDanmakuOffset(time.Duration(p.dmOffset*float64(time.Second)))
-			p.layoutFrame++
-			sprites := p.dmScreen.Frame(position, area.W, area.H, size, float32(prefs.Speed), func(text string) float32 {
-				w, _ := p.layoutFor(text, size).Size()
-				return w
-			})
-			outline := ui.RGBA(0, 0, 0, float32(prefs.Opacity)*0.85)
-			paint.Clip(area, 0, func() {
-				for _, sprite := range sprites {
-					layout := p.layoutFor(sprite.Text, size)
-					color := ui.RGBA(uint8(sprite.Color>>16), uint8(sprite.Color>>8), uint8(sprite.Color), float32(prefs.Opacity))
-					x, y := area.X+sprite.X, area.Y+sprite.Y
-					paint.TextLayout(layout, x-1, y, outline)
-					paint.TextLayout(layout, x+1, y, outline)
-					paint.TextLayout(layout, x, y-1, outline)
-					paint.TextLayout(layout, x, y+1, outline)
-					paint.TextLayout(layout, x, y, color)
-				}
-			})
-			p.pruneLayouts(len(sprites))
+			position := p.estimatedMediaPosition(paint.Now()) + clampDanmakuOffset(time.Duration(p.dmOffset*float64(time.Second)))
+			p.dmMeasureSize = size
+			sprites := p.dmScreen.Frame(position, area.W, area.H, size, float32(prefs.Speed), p.measureDanmaku)
+			p.paintDanmaku(paint, area, sprites, size, float32(prefs.Opacity))
 			if p.vp.Playing {
 				if len(sprites) > 0 {
 					paint.AnimationFrameRate(60)
@@ -1081,30 +1095,6 @@ func (s *shell) danmakuOverlay(c *ui.Context, p *playerState) {
 				}
 			}
 		})
-}
-
-func (p *playerState) layoutFor(text string, size float32) *ui.TextLayout {
-	if p.layoutSize != size {
-		p.layouts = nil
-		p.layoutSize = size
-	}
-	if p.layouts == nil {
-		p.layouts = make(map[string]*ui.TextLayout)
-	}
-	if layout, ok := p.layouts[text]; ok {
-		return layout
-	}
-	layout := ui.ShapeText(text, ui.Font{Size: size}, 0)
-	p.layouts[text] = layout
-	return layout
-}
-
-// pruneLayouts bounds the layout cache (the desktop prunes by
-// frame age; a coarse size cap is enough for the minimal overlay).
-func (p *playerState) pruneLayouts(visible int) {
-	if len(p.layouts) > 512 {
-		p.layouts = make(map[string]*ui.TextLayout)
-	}
 }
 
 // fitRect letterboxes a video of w×h pixels inside r.

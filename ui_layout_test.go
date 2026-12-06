@@ -52,7 +52,7 @@ func TestPageHeadersUseTopInsetOnce(t *testing.T) {
 
 			bg := tt.Image().RGBAAt(160, topInset/4)
 			want := colBG
-			if s.player != nil && s.player.fullscreen {
+			if s.player != nil {
 				want = colVideoBG
 			}
 			// The detail hero intentionally paints behind the status bar.
