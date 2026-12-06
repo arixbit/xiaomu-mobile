@@ -523,12 +523,17 @@ func (s *shell) playerStage(c *ui.Context, p *playerState, fullscreen bool) {
 		height = width * 9 / 16
 	}
 	stage.Children(func() {
-		picture := ui.Box(c.Key("player-picture")).Absolute().Left(0).Top(0).Bottom(0).Width(pictureWidth).Clip()
+		frameTop, frameBottom := float32(0), float32(0)
+		if split {
+			frameTop = landscapeHeaderBand
+			frameBottom = landscapeFrameBottom(bottom)
+		}
+		picture := ui.Box(c.Key("player-picture")).Absolute().Left(0).Top(frameTop).Bottom(frameBottom).Width(pictureWidth).Clip()
 		picture.Children(func() {
 			if blocked {
 				s.playerStageNotice(c, p)
 			} else if p.player != nil {
-				playerVideo(c, p, pictureWidth, height)
+				playerVideo(c, p, pictureWidth, max(0, height-frameTop-frameBottom))
 				if p.dmPrefs.Enabled && !p.live {
 					s.danmakuOverlay(c, p)
 				}
@@ -554,11 +559,9 @@ func (s *shell) playerStage(c *ui.Context, p *playerState, fullscreen bool) {
 			if !blocked && !s.controlsVisible(p) {
 				return
 			}
-			titleRight := right
-			if split {
-				titleRight = 0
+			if !split {
+				s.playerTitleRow(c, p, fullscreen, right)
 			}
-			s.playerTitleRow(c, p, fullscreen, titleRight)
 			if p.panel == panelNone {
 				s.playerQualityBadge(c, p)
 			}
@@ -570,6 +573,9 @@ func (s *shell) playerStage(c *ui.Context, p *playerState, fullscreen bool) {
 			return
 		}
 		if split && p.hasLandscapeDrawer() {
+			ui.Box(c).Absolute().Left(0).Right(0).Top(0).Height(landscapeHeaderBand).
+				Background(colVideoBG).PassThrough()
+			s.playerTitleRow(c, p, true, width-pictureWidth)
 			s.landscapeDrawer(c, p, pictureWidth)
 			if bottom > 120 {
 				return // Keep the transport row clear of the drawer while typing.
@@ -645,6 +651,10 @@ func (p *playerState) displayTitle() string {
 const (
 	landscapeHeaderTop  = 12
 	landscapeHeaderSize = 34
+	landscapeHeaderBand = landscapeHeaderTop + landscapeHeaderSize
+	// landscapeTransportBar matches the fullscreen transport row:
+	// 10px top padding, 36px controls, 12px bottom padding.
+	landscapeTransportBar = 58
 )
 
 func (s *shell) playerTitleRow(c *ui.Context, p *playerState, fullscreen bool, right float32) {
@@ -1178,24 +1188,30 @@ func landscapePictureWidth(width, left, right float32) float32 {
 	return left + usable - panel
 }
 
+func landscapeFrameBottom(bottom float32) float32 {
+	if bottom > 120 {
+		return bottom + 8
+	}
+	return bottom + 12 + landscapeTransportBar
+}
+
 func (s *shell) landscapeDrawer(c *ui.Context, p *playerState, pictureWidth float32) {
 	_, right, bottom, _ := c.SafeArea()
-	contentBottom := bottom + 60
-	if bottom > 120 {
-		contentBottom = bottom + 8
-	}
 	title := "弹幕匹配"
 	if p.panel == panelEpisodes {
 		title = "选集"
 	}
-	// The pane owns this part of the screen, including the system inset.
-	bg := colGlassPanel
-	bg.A = 255
-	ui.Column(c.Key(p.panel)).Absolute().Left(pictureWidth).Right(0).Top(0).Bottom(0).
-		Padding(landscapeHeaderTop, 16+right, contentBottom, 16).Gap(8).
-		Background(bg).BorderWidth(0, 0, 0, 1).BorderColor(colLine).Clip().
-		Role(ui.RoleGroup).Label(title).Children(func() {
+	ui.Row(c).Absolute().Left(pictureWidth).Right(0).Top(0).Height(landscapeHeaderBand).
+		Padding(landscapeHeaderTop, 16+right, 0, 16).AlignItems(ui.Start).Children(func() {
 		s.panelHeader(c, p, title, landscapeHeaderSize)
+	})
+	// The body lines up with the picture. Its black is only a light veil;
+	// the header band above stays solid black with the title row.
+	ui.Column(c.Key(p.panel)).Absolute().Left(pictureWidth).Right(0).
+		Top(landscapeHeaderBand).Bottom(landscapeFrameBottom(bottom)).
+		Padding(8, 16+right, 4, 16).
+		Background(ui.RGBA(0, 0, 0, 0.10)).Clip().
+		Role(ui.RoleGroup).Label(title).Children(func() {
 		pageScroll(c).Scrollbars(false).Children(func() {
 			ui.Column(c).FillWidth().Children(func() { s.panelBody(c, p) })
 		})

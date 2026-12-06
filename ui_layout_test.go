@@ -698,11 +698,18 @@ func TestLandscapeDrawersSplitPictureAndRestoreFullscreen(t *testing.T) {
 		tt := ui.NewTester(s.view, 844, 390)
 		tt.SetInsets(0, 24, 12, 36)
 		img := tt.Image()
-		if video := img.RGBAAt(int(width)-4, 215); video != (color.RGBA{A: 255}) {
+		black := color.RGBA{A: 255}
+		if video := img.RGBAAt(int(width)-4, 215); video != black {
 			t.Fatalf("panel %d should leave the picture area clear: %v", panel, video)
 		}
-		if sidebar := img.RGBAAt(int(width)+4, 215); sidebar != (color.RGBA{R: colGlassPanel.R, G: colGlassPanel.G, B: colGlassPanel.B, A: 255}) {
-			t.Fatalf("panel %d should start at the split and have its own background: %v", panel, sidebar)
+		if sidebar := img.RGBAAt(int(width)+4, 215); sidebar != black {
+			t.Fatalf("panel %d body should be a black veil over the stage: %v", panel, sidebar)
+		}
+		if header := img.RGBAAt(int(width)+4, 20); header != black {
+			t.Fatalf("panel %d should share the black title band: %v", panel, header)
+		}
+		if below := img.RGBAAt(int(width)+4, 330); below != black {
+			t.Fatalf("panel %d should stop above the transport bar: %v", panel, below)
 		}
 		if err := tt.Click("关闭面板"); err != nil {
 			t.Fatal(err)
