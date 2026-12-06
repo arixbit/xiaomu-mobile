@@ -11,6 +11,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
 	"github.com/arixbit/xiaomu-mobile/internal/iptv"
 	"github.com/arixbit/xiaomu-mobile/internal/library"
+	"github.com/arixbit/xiaomu-mobile/internal/playback"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
 
@@ -201,6 +202,36 @@ func TestPanRowsOf(t *testing.T) {
 	}
 }
 
+func TestPixelQualityTextUsesTheRealFrame(t *testing.T) {
+	for _, tc := range []struct {
+		w, h int
+		want string
+	}{
+		{0, 0, ""},
+		{1920, 1080, "1080P"},
+		{1080, 1920, "1080P"},
+		{1280, 720, "720P"},
+		{1920, 800, "800P"},
+		{2560, 1440, "2K"},
+		{3840, 2160, "4K"},
+		{854, 480, "480P"},
+	} {
+		if got := pixelQualityText(tc.w, tc.h); got != tc.want {
+			t.Errorf("pixelQualityText(%d,%d) = %q, want %q", tc.w, tc.h, got, tc.want)
+		}
+	}
+	p := &playerState{}
+	p.vp.Width, p.vp.Height = 1280, 720
+	p.opened = &playback.Opened{Stream: 0, Streams: []catalog.Stream{{Quality: "1080p", Label: "高清"}}}
+	if p.qualityBadge() != "720P" {
+		t.Fatalf("measured frame should beat the source label, got %q", p.qualityBadge())
+	}
+	p.vp.Width, p.vp.Height = 0, 0
+	if p.qualityBadge() != "1080P" {
+		t.Fatalf("before a frame, the source quality should show, got %q", p.qualityBadge())
+	}
+}
+
 func TestQualityAndDensityIndex(t *testing.T) {
 	if qualityIndex("") != 0 || qualityIndex("auto") != 0 || qualityIndex("1080P") != 3 || qualityIndex("original") != 4 || qualityIndex("720p") != 0 {
 		t.Error("quality index mapping wrong")
@@ -289,13 +320,13 @@ func TestResumeSelection(t *testing.T) {
 }
 
 func TestPlayButtonLabel(t *testing.T) {
-	if playButtonLabel("第3集", true) != "继续播放" {
-		t.Error("resume label wrong")
+	if playButtonLabel("第12集", 11, true) != "继续播放 第12集" {
+		t.Error("resume label should name the saved episode")
 	}
-	if playButtonLabel("03", false) != "播放第3集" {
+	if playButtonLabel("03", 2, false) != "播放第3集" {
 		t.Error("numeric label wrong")
 	}
-	if playButtonLabel("第3集", false) != "播放第3集" || playButtonLabel("", false) != "播放" {
+	if playButtonLabel("第3集", 2, false) != "播放第3集" || playButtonLabel("", 0, false) != "播放第1集" || playButtonLabel("正片", 0, false) != "播放第1集" {
 		t.Error("plain label wrong")
 	}
 }

@@ -73,21 +73,18 @@ func (s *shell) view(c *ui.Context) {
 	// overlay so their surfaces reach the physical edges; controls
 	// stay inside the padding applied below.
 	theme := appTheme(c)
-	if s.player != nil && s.player.fullscreen {
-		theme.Background = colVideoBG
-	}
 	c.SetTheme(theme)
 	top, right, bottom, left := c.SafeArea()
 	ui.Overlay(c, func() {
 		page := ui.Column(c.Key("shell")).Absolute().Left(0).Right(0).Top(0).Bottom(0).TextColor(colText)
 		switch {
 		case s.player != nil && s.player.fullscreen:
-			page.Background(colVideoBG)
+			// The picture starts under the status inset. That strip keeps
+			// the page gradient; the stage itself stays black.
+			page.Padding(top, 0, 0, 0).Draw(drawBackdrop)
 		case s.player != nil:
-			// The page still reaches the physical edges. The picture
-			// itself starts under the status bar; only the gesture bar
-			// stays clear of the scrolling page.
-			page.Padding(0, 0, bottom, 0).Draw(drawBackdrop)
+			// Same top strip. The gesture inset stays clear of the page.
+			page.Padding(top, 0, bottom, 0).Draw(drawBackdrop)
 		default:
 			page.Padding(top, right, bottom, left).Draw(drawBackdrop)
 		}

@@ -53,20 +53,6 @@ func skelCWStrip(c *ui.Context) {
 	})
 }
 
-func skelDetailActions(c *ui.Context) {
-	ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(0, 18, 6, 18).Gap(10).Children(func() {
-		ui.Box(c).FillWidth().Height(47).Radius(999).Background(colPlaceholder)
-		ui.Box(c).Size(88, 38).Radius(999).Background(colPlaceholder)
-	})
-}
-
-func skelDetailEpisodes(c *ui.Context) {
-	sectionTitle(c, "选集")
-	ui.Row(c).FillWidth().Gap(10).Padding(8, 16).Clip().Children(func() {
-		skelChoiceChips(c, 4, 52, 40, 14)
-	})
-}
-
 func skelChoiceChips(c *ui.Context, count int, width, height, radius float32) {
 	for i := range count {
 		ui.Box(c.Key(i)).Size(width, height).Radius(radius).Background(colPlaceholder).Shrink(0)

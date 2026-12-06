@@ -640,20 +640,24 @@ func resumeSelection(d catalog.Detail, h store.History, hasHistory bool) (lineId
 	return 0, 0
 }
 
-// playButtonLabel is the detail page's main button: 继续播放 when
-// the selected episode is the resume point, else 播放 + episode.
-func playButtonLabel(episodeName string, isResume bool) string {
+// playButtonLabel is the detail page's main button. A saved
+// episode reads 继续播放 第N集; anything else, including a new title
+// with no history, reads 播放第N集. N comes from the episode name,
+// or from its place in the line when the name has no number (第1集
+// for the first).
+func playButtonLabel(episodeName string, episodeIndex int, isResume bool) string {
+	n := episodeNumberOf(episodeName)
+	if n <= 0 {
+		if episodeIndex < 0 {
+			episodeIndex = 0
+		}
+		n = episodeIndex + 1
+	}
+	label := fmt.Sprintf("第%d集", n)
 	if isResume {
-		return "继续播放"
+		return "继续播放 " + label
 	}
-	name := strings.TrimSpace(episodeName)
-	if name == "" {
-		return "播放"
-	}
-	if isAllDigits(name) {
-		return "播放第" + strings.TrimLeft(name, "0") + "集"
-	}
-	return "播放" + name
+	return "播放" + label
 }
 
 // detailErrorText is the detail page's load failure line.

@@ -104,23 +104,34 @@ var (
 
 // The ambient gradient varies only vertically. Sample it once so a scroll
 // frame can use a texture instead of evaluating the stops for every pixel.
-var backdrop = func() *ui.Bitmap {
-	stops := [...]ui.GradientStop{
-		{Color: colBG, At: 0},
-		{Color: ui.Hex("#1e2846"), At: 0.42},
-		{Color: ui.Hex("#4d3047"), At: 0.76},
-		{Color: ui.Hex("#1b1422"), At: 1},
+var backdropStops = [...]ui.GradientStop{
+	{Color: colBG, At: 0},
+	{Color: ui.Hex("#1e2846"), At: 0.42},
+	{Color: ui.Hex("#4d3047"), At: 0.76},
+	{Color: ui.Hex("#1b1422"), At: 1},
+}
+
+// backdropColor is the page gradient at at, 0 at the top and 1 at the bottom.
+func backdropColor(at float32) ui.Color {
+	if at <= 0 {
+		return backdropStops[0].Color
 	}
+	if at >= 1 {
+		return backdropStops[len(backdropStops)-1].Color
+	}
+	i := 0
+	for i+1 < len(backdropStops) && at > backdropStops[i+1].At {
+		i++
+	}
+	from, to := backdropStops[i], backdropStops[i+1]
+	return from.Color.Mix(to.Color, (at-from.At)/(to.At-from.At))
+}
+
+var backdrop = func() *ui.Bitmap {
 	const height = 512
 	img := image.NewRGBA(image.Rect(0, 0, 1, height))
-	i := 0
 	for y := range height {
-		at := float32(y) / (height - 1)
-		if at > stops[i+1].At {
-			i++
-		}
-		from, to := stops[i], stops[i+1]
-		c := from.Color.Mix(to.Color, (at-from.At)/(to.At-from.At))
+		c := backdropColor(float32(y) / (height - 1))
 		img.SetRGBA(0, y, color.RGBA{R: c.R, G: c.G, B: c.B, A: c.A})
 	}
 	return ui.NewBitmap(img)

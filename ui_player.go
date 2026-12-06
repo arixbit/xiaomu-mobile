@@ -1,18 +1,19 @@
-// The player page （播放页）: portrait 16:9 stage with slim controls
-// over title/lines/episodes below; fullscreen rotates landscape
-// with the floating glass bar (seek row on its own row above, flat
-// white icon+text buttons below — YiYi's 2026-12-04 final). Video
-// goes through the official videoplayer plugin (AVPlayer /
-// MediaPlayer) fed with the local proxy URL from playback.Open;
-// danmaku is display-only (auto-match + manual search + display
-// settings, portrait bottom sheet / landscape right drawer).
-// Live channels play in the same page shape; closing returns to
-// the live list.
+// The player page （播放页）follows index-v2.html scheme B.
+// Portrait: the 16:9 stage runs to the physical top, with the title
+// and a slim bar (play, progress, danmaku, fullscreen) over the
+// picture; below it are the title, a danmaku capsule, episodes and
+// sources. Fullscreen is landscape: a center play+lock pair and one
+// bottom row, no glass bar. Danmaku on the stage only toggles once
+// comments are loaded; matching lives in the capsule (portrait
+// sheet) and the more drawer (landscape). Video goes through the
+// official videoplayer plugin fed by playback.Open. Live channels
+// use the same stage without episodes, sources or danmaku.
 package main
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -25,7 +26,6 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/danmaku"
 	"github.com/arixbit/xiaomu-mobile/internal/library"
 	"github.com/arixbit/xiaomu-mobile/internal/playback"
-	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
 
 const (
@@ -38,17 +38,20 @@ const (
 
 type playerState struct {
 	// What is playing (VOD).
-	title    string
-	pic      string
-	detail   catalog.Detail
-	sources  []detailSource
-	srcIdx   int
-	lineIdx  int
-	epIdx    int
-	epsOpen  bool
-	epScroll ui.ScrollState
-	fav      bool
-	fromTab  int
+	title      string
+	pic        string
+	detail     catalog.Detail
+	sources    []detailSource
+	srcIdx     int
+	lineIdx    int
+	epIdx      int
+	epsOpen    bool
+	srcOpen    bool
+	lineOpen   bool
+	epRevealed int
+	epScroll   ui.ScrollState
+	fav        bool
+	fromTab    int
 
 	// Live playback (no episodes, no history, no danmaku match).
 	live     bool
@@ -83,6 +86,7 @@ type playerState struct {
 	dmCandidates []danmaku.Episode
 	dmQuery      string
 	dmEp         string
+	dmQueryKey   string
 	dmSearching  bool
 	dmOffset     float64 // seconds, session-only
 	// anchorPos was vp.Position at anchorAt. Between the player's
@@ -116,7 +120,7 @@ func (s *shell) openPlayerFromDetail(d *detailState) {
 		controlsUntil: time.Now().Add(4 * time.Second),
 	}
 	s.player = p
-	scrollToEpisode(&p.epScroll, p.epIdx)
+	p.epRevealed = -1
 	s.loadDanmakuPrefs(p)
 	s.openCurrentEpisode(p)
 	_ = ep
@@ -330,7 +334,7 @@ func (s *shell) switchPlayerSource(idx int) {
 					}
 				}
 			}
-			scrollToEpisode(&p.epScroll, p.epIdx)
+			p.epRevealed = -1
 			s.openCurrentEpisode(p)
 		})
 	}()
@@ -455,94 +459,84 @@ func (s *shell) playerView(c *ui.Context) {
 	if s.player != p {
 		return
 	}
-	// Status bar, title and picture share one black block. The
-	// title stays transparent on that black, above the picture,
-	// so the system status never covers the frame.
-	top, _, _, _ := c.SafeArea()
-	ui.Column(c).FillWidth().Shrink(0).Background(colVideoBG).Children(func() {
-		if top > 0 {
-			ui.Box(c).FillWidth().Height(top).Shrink(0)
-		}
-		s.portraitPlayerHeader(c, p)
-		if s.player != p {
-			return
-		}
-		s.playerStage(c, p, false)
-	})
+	// The page padding has already cleared the status inset, so the
+	// 16:9 stage starts on the gradient rather than under the clock.
+	s.playerStage(c, p, false)
 	if s.player != p {
 		return
 	}
-	pageScroll(c).Children(func() {
+	// The indicator is an overlay, so a visible bar slices the
+	// danmaku capsule and the section actions on the right.
+	pageScroll(c).Scrollbars(false).Children(func() {
 		ui.Column(c).FillWidth().Padding(0, 0, 28, 0).Children(func() {
 			s.playerBelow(c, p)
 		})
 	})
-	if p.panel == panelDanmaku {
+	if p.panel == panelDanmaku || p.panel == panelMore {
 		s.danmakuSheet(c, p)
 	}
 }
 
 // playerStage is the video area with danmaku overlay and controls.
-// Portrait: 16:9 on top. Fullscreen: fills the (landscape) window.
+// Portrait: 16:9 at the top of the page. Fullscreen: the landscape window.
 func (s *shell) playerStage(c *ui.Context, p *playerState, fullscreen bool) {
 	stage := ui.Box(c).FillWidth().Background(colVideoBG).Clip()
 	if fullscreen {
 		stage.Fill()
 	} else {
-		// Full width, directly under the status-bar black.
 		stage.AspectRatio(16.0 / 9.0).Shrink(0)
 	}
 	stage.Children(func() {
-		if p.opening || p.openErr != "" || p.vp.Error != "" {
-			s.playerStageNotice(c, p, fullscreen)
-			return
-		}
-		if p.player != nil {
+		blocked := p.opening || p.openErr != "" || p.vp.Error != ""
+		if blocked {
+			s.playerStageNotice(c, p)
+		} else if p.player != nil {
 			playerVideo(c, p, fullscreen)
+			if p.dmPrefs.Enabled && !p.live {
+				s.danmakuOverlay(c, p)
+			}
 		}
-		if p.dmPrefs.Enabled && !p.live {
-			s.danmakuOverlay(c, p)
-		}
-		// Tap layer: toggles the control chrome.
-		tap := ui.Box(c).Absolute().Left(0).Right(0).Top(0).Bottom(0)
-		if tap.Clicked() && !p.locked {
-			if time.Now().Before(p.controlsUntil) && p.vp.Playing {
-				p.controlsUntil = time.Time{}
-			} else {
-				p.controlsUntil = time.Now().Add(4 * time.Second)
+		playerScrims(c)
+		if !blocked && !p.locked {
+			tap := ui.Box(c).Absolute().Left(0).Right(0).Top(0).Bottom(0)
+			if tap.Clicked() {
+				if time.Now().Before(p.controlsUntil) && p.vp.Playing {
+					p.controlsUntil = time.Time{}
+				} else {
+					p.controlsUntil = time.Now().Add(4 * time.Second)
+				}
 			}
 		}
 		if p.locked {
-			_, _, _, left := c.SafeArea()
-			ui.Column(c).Absolute().Top(0).Bottom(0).Left(12 + left).Justify(ui.Center).PassThrough().Children(func() {
-				if playerAction(c, "解锁", false).Background(colGlassPanel).Radius(999).Clicked() {
-					p.locked = false
-					p.controlsUntil = time.Now().Add(4 * time.Second)
-				}
-			})
+			s.playerUnlock(c, p)
 			return
 		}
-		if !s.controlsVisible(p) {
+		show := blocked || s.controlsVisible(p)
+		if !show {
+			return
+		}
+		s.playerTitleRow(c, p, fullscreen)
+		// The badge sits on the picture's top-right, not inside the
+		// title row, and hides while a drawer covers that corner.
+		if p.panel == panelNone {
+			s.playerQualityBadge(c, p)
+		}
+		if blocked {
 			return
 		}
 		if fullscreen {
-			s.fullscreenTopBar(c, p)
+			s.playerCenterControls(c, p)
 		}
 		s.playerBottomBar(c, p, fullscreen)
-		if p.vp.Ready && !p.vp.Playing {
-			stageCenter(c).Children(func() {
-				play := ui.Row(c).Size(56, 56).AlignItems(ui.Center).Justify(ui.Center).
-					Background(colBarShade).Radius(28).Role(ui.RoleButton).Label("继续播放")
-				play.Children(func() { ui.Text(c, "▶").FontSize(24).TextColor(colText) })
-				if play.Clicked() {
-					s.togglePlay(p)
-				}
-			})
-		}
 		if fullscreen && p.panel != panelNone {
 			s.fullscreenPanel(c, p)
 		}
 	})
+}
+
+func playerScrims(c *ui.Context) {
+	ui.Box(c).Absolute().Left(0).Right(0).Top(0).Height(64).LinearGradient(topBarGradient).PassThrough()
+	ui.Box(c).Absolute().Left(0).Right(0).Bottom(0).Height(72).LinearGradient(botBarGradient).PassThrough()
 }
 
 func playerVideo(c *ui.Context, p *playerState, fullscreen bool) {
@@ -556,7 +550,12 @@ func playerVideo(c *ui.Context, p *playerState, fullscreen bool) {
 	// The stage is already the edge-to-edge picture. Fit the
 	// native view inside it; do not inset it by the safe area again.
 	width, height := c.Size()
-	if !fullscreen {
+	top, _, _, _ := c.SafeArea()
+	if fullscreen {
+		// The stage already starts below the status inset and still
+		// reaches the physical bottom. Fit the picture to that stage.
+		height -= top
+	} else {
 		height = width * 9 / 16
 	}
 	ratio := float32(p.vp.Width) / float32(p.vp.Height)
@@ -569,7 +568,7 @@ func stageCenter(c *ui.Context) ui.Element {
 		AlignItems(ui.Center).Justify(ui.Center).Gap(8).PassThrough()
 }
 
-func (s *shell) playerStageNotice(c *ui.Context, p *playerState, fullscreen bool) {
+func (s *shell) playerStageNotice(c *ui.Context, p *playerState) {
 	stageCenter(c).Children(func() {
 		message := p.openErr
 		if p.opening {
@@ -583,9 +582,6 @@ func (s *shell) playerStageNotice(c *ui.Context, p *playerState, fullscreen bool
 			s.openCurrentEpisode(p)
 		}
 	})
-	if fullscreen {
-		s.fullscreenTopBar(c, p)
-	}
 }
 
 func (s *shell) controlsVisible(p *playerState) bool {
@@ -614,125 +610,323 @@ func (p *playerState) displayTitle() string {
 	return p.title
 }
 
-func (s *shell) portraitPlayerHeader(c *ui.Context, p *playerState) {
+func (s *shell) playerTitleRow(c *ui.Context, p *playerState, fullscreen bool) {
 	_, right, _, left := c.SafeArea()
-	ui.Row(c).FillWidth().Padding(6, 12+right, 8, 12+left).Gap(10).AlignItems(ui.Center).Children(func() {
-		if backControl(c, "返回").Clicked() {
-			s.closePlayer()
+	backLabel := "返回"
+	if fullscreen {
+		backLabel = "退出全屏"
+	}
+	// The stage itself begins below the status inset, so this row
+	// only keeps the notch clear on the sides.
+	ui.Row(c).Absolute().Left(left).Right(right).Top(0).Padding(8, 14, 8, 14).
+		Gap(10).AlignItems(ui.Center).PassThrough().Children(func() {
+		if backControl(c, backLabel).Clicked() {
+			if fullscreen {
+				s.exitFullscreen(p)
+			} else {
+				s.closePlayer()
+			}
 		}
-		ui.Text(c, p.title).FontSize(17).Bold().TextColor(colText).
-			Grow(1).Basis(0).MinWidth(0).SingleLine().MaxLines(1)
+		ui.Text(c, p.displayTitle()).FontSize(14).Bold().TextColor(colText).
+			TextShadow(0, 1, 4, colTextSh).Grow(1).Basis(0).MinWidth(0).SingleLine().MaxLines(1)
 	})
 }
 
-func (s *shell) fullscreenTopBar(c *ui.Context, p *playerState) {
-	top, right, _, left := c.SafeArea()
-	ui.Row(c).Absolute().Left(left).Right(right).Top(top).Padding(8, 14, 12, 14).
-		Gap(10).AlignItems(ui.Center).LinearGradient(topBarGradient).Children(func() {
-		if backControl(c, "退出全屏").Clicked() {
-			s.exitFullscreen(p)
+func (s *shell) playerQualityBadge(c *ui.Context, p *playerState) {
+	if p.opening || p.openErr != "" || p.vp.Error != "" {
+		return
+	}
+	label := p.qualityBadge()
+	if label == "" {
+		return
+	}
+	_, right, _, _ := c.SafeArea()
+	ui.Text(c, label).FontSize(11).Bold().TextColor(colText).LetterSpacing(0.4).
+		Background(ui.RGBA(13, 17, 28, 0.55)).Radius(6).Padding(3, 8).
+		Absolute().Right(right + 14).Top(12)
+}
+
+// qualityBadge is the real picture class, never the mock's fixed 1080P.
+// Once the player reports a frame size, that size wins. Before then, a
+// source that named the rendition (4K, 原画, 高清) can stand in.
+func (p *playerState) qualityBadge() string {
+	if text := pixelQualityText(p.vp.Width, p.vp.Height); text != "" {
+		return text
+	}
+	if p.opened == nil || p.opened.Stream < 0 || p.opened.Stream >= len(p.opened.Streams) {
+		return ""
+	}
+	stream := p.opened.Streams[p.opened.Stream]
+	if text := canonicalQuality(stream.Quality); text != "" {
+		return text
+	}
+	if stream.IsOriginal {
+		return "原画"
+	}
+	return strings.TrimSpace(stream.Label)
+}
+
+func canonicalQuality(q string) string {
+	switch strings.ToLower(strings.TrimSpace(q)) {
+	case "original", "origin", "raw":
+		return "原画"
+	case "4k", "uhd", "2160p":
+		return "4K"
+	case "2k", "qhd", "1440p":
+		return "2K"
+	case "fhd", "1080p", "1080":
+		return "1080P"
+	case "720p", "720":
+		return "720P"
+	case "480p", "480":
+		return "480P"
+	default:
+		return ""
+	}
+}
+
+// pixelQualityText names a frame by its short side. Only sizes that
+// actually sit on a standard step use that step's name.
+func pixelQualityText(w, h int) string {
+	if w <= 0 || h <= 0 {
+		return ""
+	}
+	lines := min(w, h)
+	switch {
+	case lines >= 2000:
+		return "4K"
+	case lines >= 1400 && lines < 1700:
+		return "2K"
+	case lines >= 1000 && lines <= 1200:
+		return "1080P"
+	case lines >= 700 && lines <= 780:
+		return "720P"
+	case lines >= 460 && lines <= 500:
+		return "480P"
+	default:
+		return fmt.Sprintf("%dP", lines)
+	}
+}
+
+func (s *shell) playerUnlock(c *ui.Context, p *playerState) {
+	_, _, _, left := c.SafeArea()
+	ui.Column(c).Absolute().Top(0).Bottom(0).Left(12 + left).Justify(ui.Center).PassThrough().Children(func() {
+		btn := playerCircleButton(c, 38, "解锁", func() { iconBox(c, 18, colText, iconLock) })
+		if btn.Clicked() {
+			p.locked = false
+			p.controlsUntil = time.Now().Add(4 * time.Second)
 		}
-		ui.Text(c, p.displayTitle()).FontSize(15).Bold().TextColor(colText).
-			TextShadow(0, 1, 3, colTextSh).Grow(1).Basis(0).MinWidth(0).SingleLine().MaxLines(1)
-		if !p.opening && p.openErr == "" && p.vp.Error == "" {
-			if playerAction(c, "锁屏", false).Background(colGlassPanel).Radius(999).Clicked() {
-				p.locked = true
-				p.panel = panelNone
-			}
+	})
+}
+
+func (s *shell) playerCenterControls(c *ui.Context, p *playerState) {
+	ui.Row(c).Absolute().Left(0).Right(0).Top(0).Bottom(0).AlignItems(ui.Center).Justify(ui.Center).
+		Gap(20).PassThrough().Children(func() {
+		glyph, label := iconPlay, "播放"
+		if p.vp.Playing {
+			glyph, label = iconPause, "暂停"
+		}
+		play := playerCircleButton(c, 64, label, func() { iconFill(c, 28, colText, glyph) })
+		if play.Clicked() {
+			s.togglePlay(p)
+		}
+		lock := playerCircleButton(c, 48, "锁屏", func() { iconBox(c, 20, colText, iconLock) })
+		if lock.Clicked() {
+			p.locked = true
+			p.panel = panelNone
 		}
 	})
 }
 
 func (s *shell) playerBottomBar(c *ui.Context, p *playerState, fullscreen bool) {
 	_, right, bottom, left := c.SafeArea()
-	bar := ui.Column(c).Absolute().Left(0).Right(0).Bottom(0).
-		LinearGradient(botBarGradient).Padding(4, 10, 6, 10).Gap(2)
+	bar := ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Padding(10, 16, 12, 16).
+		Gap(14).AlignItems(ui.Center).PassThrough()
 	if fullscreen {
-		bar.Left(left+14).Right(right+14).Bottom(bottom+8).Background(colGlassPanel).Border(1, colGlassBrd12).
-			Radius(18).Padding(6, 12, 4, 12)
+		bar.Left(left + 14).Right(right + 14).Bottom(bottom + 12).Gap(12)
 	}
 	bar.Children(func() {
-		s.seekRow(c, p)
-		ui.Row(c).FillWidth().Gap(3).AlignItems(ui.Center).Children(func() {
-			s.transportControls(c, p)
-			ui.Box(c).Grow(1).Basis(0).MinWidth(0)
+		if fullscreen && !p.live {
+			s.playerSkip(c, p, -1)
+		}
+		s.playerPlayButton(c, p)
+		if fullscreen && !p.live {
+			s.playerSkip(c, p, 1)
+		}
+		s.playerSeek(c, p)
+		if p.live {
 			if fullscreen {
-				width, _ := c.Size()
-				_, right, _, left := c.SafeArea()
-				if !p.live {
-					if width-left-right >= 540 {
-						if playerAction(c, rateLabel(p.rate), false).Clicked() {
-							p.panel = panelSpeed
-						}
-						if playerAction(c, "弹幕", p.dmPrefs.Enabled).Clicked() {
-							s.toggleDanmaku(p)
-						}
-					}
-					if playerAction(c, "选集", false).Clicked() {
-						p.panel = panelEpisodes
-					}
-					if playerAction(c, "更多", false).Clicked() {
-						p.panel = panelMore
-					}
+				if playerGlyphButton(c, "退出全屏", iconFullscreen, false).Clicked() {
+					s.exitFullscreen(p)
 				}
-				return
-			}
-			if !p.live && playerAction(c, "弹幕", p.dmPrefs.Enabled).Clicked() {
-				s.toggleDanmaku(p)
-			}
-			if playerIconControl(c, "⛶", "全屏").Clicked() {
+			} else if playerGlyphButton(c, "全屏", iconFullscreen, false).Clicked() {
 				s.enterFullscreen(p)
 			}
-		})
+			return
+		}
+		s.playerDanmakuButton(c, p)
+		if fullscreen {
+			rate := ui.Text(c, playerRateText(p.rate)).FontSize(13).Bold().TextColor(colText).
+				Padding(8, 4).Shrink(0).Role(ui.RoleButton).Label("倍速")
+			if rate.Clicked() {
+				s.cycleRate(p)
+			}
+			if ui.Text(c, "选集").FontSize(13).Bold().TextColor(colText).Padding(8, 4).Shrink(0).
+				Role(ui.RoleButton).Clicked() {
+				p.panel = panelEpisodes
+			}
+			if playerGlyphButton(c, "更多", iconMore, true).Clicked() {
+				p.panel = panelMore
+			}
+			if playerGlyphButton(c, "退出全屏", iconFullscreen, false).Clicked() {
+				s.exitFullscreen(p)
+			}
+			return
+		}
+		if playerGlyphButton(c, "全屏", iconFullscreen, false).Clicked() {
+			s.enterFullscreen(p)
+		}
 	})
 }
 
-func (s *shell) transportControls(c *ui.Context, p *playerState) {
-	line, _ := p.currentLine()
-	hasEpisodes := !p.live && len(line.Episodes) > 1
-	if hasEpisodes && playerIconControl(c, "⏮", "上一集").Disabled(p.epIdx <= 0).Clicked() {
-		s.switchPlayerEpisode(p.epIdx - 1)
-	}
-	text, label := "▶", "播放"
+func (s *shell) playerPlayButton(c *ui.Context, p *playerState) {
+	glyph, label := iconPlay, "播放"
 	if p.vp.Playing {
-		text, label = "⏸", "暂停"
+		glyph, label = iconPause, "暂停"
 	}
-	if playerIconControl(c, text, label).Clicked() {
+	if playerGlyphButton(c, label, glyph, true).Clicked() {
 		s.togglePlay(p)
-	}
-	if hasEpisodes && playerIconControl(c, "⏭", "下一集").Disabled(p.epIdx+1 >= len(line.Episodes)).Clicked() {
-		s.switchPlayerEpisode(p.epIdx + 1)
 	}
 }
 
-func (s *shell) seekRow(c *ui.Context, p *playerState) {
+func (s *shell) playerSkip(c *ui.Context, p *playerState, dir int) {
+	line, _ := p.currentLine()
+	n := len(line.Episodes)
+	label, glyph := "上一集", iconPrev
+	disabled := p.epIdx <= 0
+	next := p.epIdx - 1
+	if dir > 0 {
+		label, glyph = "下一集", iconNext
+		disabled = n == 0 || p.epIdx+1 >= n
+		next = p.epIdx + 1
+	}
+	btn := playerGlyphButton(c, label, glyph, true)
+	if disabled {
+		btn.Disabled(true).Opacity(0.35)
+	} else if btn.Clicked() {
+		s.switchPlayerEpisode(next)
+	}
+}
+
+func (s *shell) playerSeek(c *ui.Context, p *playerState) {
 	if p.live {
+		ui.Box(c).Grow(1).Basis(0).MinWidth(0)
 		return
 	}
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, formatClock(p.vp.Position)).FontSize(12).TextColor(colText).Shrink(0)
-		seek := ui.Slider(c, &p.seekPos, 0, max(p.vp.Duration.Seconds(), 1)).
-			Grow(1).Basis(0).MinWidth(0).Label("播放进度")
+	ui.Row(c).Grow(1).Basis(0).MinWidth(0).Gap(10).AlignItems(ui.Center).Children(func() {
+		hi := max(p.vp.Duration.Seconds(), 1)
+		fraction := min(max(p.seekPos/hi, 0), 1)
+		seek := ui.SliderBase(c, &p.seekPos, 0, hi).Grow(1).Basis(0).MinWidth(0).
+			Height(22).PaddingX(7).Label("播放进度")
+		seek.Draw(func(paint *ui.Painter, r ui.Rect) {
+			x0, x1 := r.X+7, r.X+r.W-7
+			width := max(x1-x0, 0)
+			trackY := r.Y + (r.H-4)/2
+			paint.Fill(ui.Rect{X: x0, Y: trackY, W: width, H: 4}, ui.RGBA(255, 255, 255, 0.28), 2)
+			fillW := width * float32(fraction)
+			paint.Fill(ui.Rect{X: x0, Y: trackY, W: fillW, H: 4}, colAccent, 2)
+			paint.Fill(ui.Rect{X: x0 + fillW - 6.5, Y: r.Y + (r.H-13)/2, W: 13, H: 13}, ui.RGB(255, 255, 255), 6.5)
+		})
 		if seek.Changed() && p.player != nil {
 			p.player.Seek(time.Duration(p.seekPos * float64(time.Second)))
 			p.controlsUntil = time.Now().Add(4 * time.Second)
 		}
-		ui.Text(c, formatClock(p.vp.Duration)).FontSize(12).TextColor(colMuted).Shrink(0)
+		ui.Text(c, formatClock(p.vp.Position)+"/"+formatClock(p.vp.Duration)).FontSize(11).
+			TextColor(ui.RGBA(255, 255, 255, 0.85)).Shrink(0)
 	})
 }
 
-func playerIconControl(c *ui.Context, text, label string) ui.Element {
-	return ui.Text(c, text).FontSize(18).TextColor(colText).TextAlign(ui.Center).
-		Size(40, 40).Padding(7, 0).Shrink(0).Role(ui.RoleButton).Label(label)
+func (s *shell) playerDanmakuButton(c *ui.Context, p *playerState) {
+	ready := len(p.dmRaw) > 0
+	on := ready && p.dmPrefs.Enabled
+	btn := ui.Box(c).Size(36, 36).Shrink(0).Role(ui.RoleButton).Label("弹幕")
+	if !ready {
+		btn.Opacity(0.45)
+	}
+	btn.Children(func() {
+		ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).PassThrough().Children(func() {
+			iconBox(c, 21, colText, iconDanmaku)
+		})
+		if !ready || on {
+			dot := colGold
+			if on {
+				dot = ui.RGB(74, 222, 128)
+			}
+			ui.Box(c).Size(8, 8).Radius(4).Background(dot).Border(1.5, ui.RGBA(0, 0, 0, 0.4)).
+				Absolute().Right(2).Top(2).PassThrough()
+		}
+	})
+	if btn.Clicked() && ready {
+		s.toggleDanmaku(p)
+	}
 }
 
-func playerAction(c *ui.Context, label string, on bool) ui.Element {
-	fg := colText
-	if on {
-		fg = colAccentLt
+func playerGlyphButton(c *ui.Context, label string, draw iconDraw, filled bool) ui.Element {
+	btn := ui.Column(c).Size(36, 36).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).
+		Role(ui.RoleButton).Label(label)
+	btn.Children(func() {
+		if filled {
+			iconFill(c, 20, colText, draw)
+		} else {
+			iconBox(c, 21, colText, draw)
+		}
+	})
+	return btn
+}
+
+func playerCircleButton(c *ui.Context, size float32, label string, glyph func()) ui.Element {
+	btn := ui.Column(c).Size(size, size).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).
+		Background(ui.RGBA(13, 17, 28, 0.45)).Border(1, colGlassBrd12).Radius(size / 2).
+		Role(ui.RoleButton).Label(label)
+	btn.Children(glyph)
+	return btn
+}
+
+// playerRateCycle is the fullscreen speed button order (index-v2.html).
+var playerRateCycle = []float64{1, 1.25, 1.5, 2, 0.5, 0.75}
+
+func playerRateText(rate float64) string {
+	switch rate {
+	case 0.5:
+		return "0.5x"
+	case 0.75:
+		return "0.75x"
+	case 1:
+		return "1.0x"
+	case 1.25:
+		return "1.25x"
+	case 1.5:
+		return "1.5x"
+	case 2:
+		return "2.0x"
+	default:
+		return rateLabel(rate)
 	}
-	return ui.Text(c, label).FontSize(13).TextColor(fg).
-		Padding(11, 10).Shrink(0).SingleLine().Role(ui.RoleButton)
+}
+
+func (s *shell) cycleRate(p *playerState) {
+	next := playerRateCycle[0]
+	for i, rate := range playerRateCycle {
+		if rate == p.rate {
+			next = playerRateCycle[(i+1)%len(playerRateCycle)]
+			break
+		}
+	}
+	p.setPlaybackRate(next)
+	if p.player != nil {
+		p.player.SetRate(next)
+	}
+	p.controlsUntil = time.Now().Add(4 * time.Second)
 }
 
 func (s *shell) enterFullscreen(p *playerState) {
@@ -757,122 +951,187 @@ func (s *shell) toggleDanmaku(p *playerState) {
 	}
 }
 
-// playerBelow keeps the episode selector and playback options below the video.
+// playerBelow is the portrait page under the stage: title, the
+// danmaku capsule, episodes and sources (index-v2.html).
 func (s *shell) playerBelow(c *ui.Context, p *playerState) {
 	if p.live {
 		ui.Text(c, "直播").FontSize(13).TextColor(colMuted).Padding(14, 16, 0, 16)
 		return
 	}
-	ui.Row(c).FillWidth().Padding(14, 16, 0, 16).Gap(10).AlignItems(ui.Center).Children(func() {
-		ui.Column(c).Grow(1).Basis(0).Gap(3).Children(func() {
-			if ep, ok := p.currentEpisode(); ok {
-				ui.Text(c, ep.Name).FontSize(18).Bold().TextColor(colText).SingleLine().MaxLines(1)
-			}
-			if line, ok := p.currentLine(); ok && line.Name != "" {
-				ui.Text(c, line.Name).FontSize(12).TextColor(colMuted).SingleLine().MaxLines(1)
-			}
-		})
-		favLabel := "＋ 追剧"
-		if p.fav {
-			favLabel = "已追剧"
-		}
-		if playerAction(c, favLabel, p.fav).Background(colGlassPanel).Border(1, colGlassBorder).Radius(12).Clicked() {
-			s.togglePlayerFavorite(p)
-		}
+	ui.Row(c).FillWidth().Padding(14, 16, 2, 16).Gap(10).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, p.title).FontSize(17).Bold().TextColor(colText).
+			Grow(1).Basis(0).MinWidth(0).SingleLine().MaxLines(1)
+		s.playerDanmakuCapsule(c, p)
 	})
-	d := p.asDetail()
-	s.episodesSection(c, d, p)
-	s.syncFromDetail(p, d)
-	s.sourcesSection(c, d)
-	s.syncFromDetail(p, d)
+	s.playerEpisodes(c, p)
+	s.playerSources(c, p)
+}
 
-	status := ui.Row(c).Margin(14, 16, 0, 16).Padding(12, 14).Gap(10).AlignItems(ui.Center).
-		Background(colGlassPanel).Border(1, colGlassBorder).Radius(12).Role(ui.RoleButton)
-	status.Children(func() {
-		ui.Text(c, "弹幕设置").FontSize(14).TextColor(colText).Shrink(0)
-		ui.Text(c, p.dmStatus).FontSize(13).TextColor(colMuted).Grow(1).Basis(0).SingleLine().MaxLines(1)
-		ui.Text(c, "›").FontSize(15).TextColor(colFaint)
+func (s *shell) playerDanmakuCapsule(c *ui.Context, p *playerState) {
+	ready := len(p.dmRaw) > 0
+	on := ready && p.dmPrefs.Enabled
+	fg, border := colMuted, ui.RGBA(255, 255, 255, 0.16)
+	if on {
+		fg, border = colAccent, colAccent
+	}
+	chip := ui.Column(c).Size(30, 30).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).
+		Background(ui.RGBA(255, 255, 255, 0.08)).Border(1, border).Radius(15).
+		Role(ui.RoleButton).Label("弹幕")
+	if ready && !on {
+		chip.Opacity(0.55)
+	}
+	chip.Children(func() {
+		ui.Text(c, "弹").FontSize(13).Bold().TextColor(fg)
 	})
-	if status.Clicked() {
+	if chip.Clicked() {
 		p.panel = panelDanmaku
 	}
 }
 
-// asDetail exposes the player's selection through the detail
-// page's section renderers; syncFromDetail reads back taps.
-func (p *playerState) asDetail() *detailState {
-	return &detailState{
-		sources: p.sources, srcIdx: p.srcIdx, detail: p.detail,
-		lineIdx: p.lineIdx, epIdx: p.epIdx, epsOpen: p.epsOpen,
+func (s *shell) playerEpisodes(c *ui.Context, p *playerState) {
+	line, _ := p.currentLine()
+	playerSection(c, "选集", p.epsOpen, func() { p.epsOpen = !p.epsOpen })
+	if len(line.Episodes) == 0 {
+		ui.Text(c, "这个源没有剧集").FontSize(13).TextColor(colMuted).Padding(4, 16, 0, 16)
+		return
+	}
+	if p.epsOpen {
+		ui.Grid(c).Columns(5).Gap(8).Padding(2, 16, 0, 16).FillWidth().Children(func() {
+			for i, ep := range line.Episodes {
+				s.playerEpisodeChip(c.Key(i), p, i, ep.Name, true, false, 0)
+			}
+		})
+		return
+	}
+	chipW := fiveChipWidth(c)
+	if p.epRevealed != p.epIdx {
+		p.epRevealed = p.epIdx
+		scrollEpisodeStrip(&p.epScroll, p.epIdx, chipW)
+	}
+	ui.ScrollHorizontal(c).FillWidth().Gap(8).Padding(2, 16).Clip().Scrollbars(false).TrackScroll(&p.epScroll).Children(func() {
+		for i, ep := range line.Episodes {
+			s.playerEpisodeChip(c.Key(i), p, i, ep.Name, false, false, chipW)
+		}
+	})
+}
+
+func (s *shell) playerEpisodeChip(c *ui.Context, p *playerState, i int, name string, fill, closePanel bool, chipW float32) {
+	bg, fg, border := ui.RGBA(255, 255, 255, 0.07), colText, ui.RGBA(255, 255, 255, 0.08)
+	if i == p.epIdx {
+		bg, fg, border = colAccentSft, colAccentLt, colAccentBrd
+	}
+	chip := ui.Row(c).AlignItems(ui.Center).Justify(ui.Center).Background(bg).
+		Border(1, border).Radius(12).Padding(10, 4).Shrink(0)
+	chip.Children(func() {
+		label := ui.Text(c, episodeChipLabel(name)).FontSize(13).TextColor(fg).
+			TextAlign(ui.Center).SingleLine().MaxLines(1)
+		if i == p.epIdx {
+			label.Bold()
+		}
+	})
+	if fill {
+		chip.FillWidth()
+	} else {
+		chip.Width(chipW)
+	}
+	if chip.Clicked() && i != p.epIdx {
+		if closePanel {
+			p.panel = panelNone
+		}
+		s.switchPlayerEpisode(i)
 	}
 }
 
-func (s *shell) syncFromDetail(p *playerState, d *detailState) {
-	p.epsOpen = d.epsOpen
-	if d.srcIdx != p.srcIdx {
-		s.switchPlayerSource(d.srcIdx)
+func playerSection(c *ui.Context, title string, open bool, toggle func()) {
+	action := "全部 ›"
+	if open {
+		action = "收起 ›"
+	}
+	ui.Row(c).FillWidth().Padding(14, 16, 8, 16).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, title).FontSize(13).Bold().TextColor(colText)
+		ui.Box(c).Grow(1).Basis(0)
+		if ui.Text(c, action).FontSize(11).TextColor(colMuted).Clicked() {
+			toggle()
+		}
+	})
+}
+
+func (s *shell) playerSources(c *ui.Context, p *playerState) {
+	if len(p.sources) == 0 && len(p.detail.Sources) <= 1 {
 		return
 	}
-	if d.lineIdx != p.lineIdx {
-		keep := ""
-		if ep, ok := p.currentEpisode(); ok {
-			keep = ep.Name
-		}
-		p.lineIdx = d.lineIdx
-		p.epIdx = 0
-		if line, ok := p.currentLine(); ok {
-			if ei := episodeIndexByName(line.Episodes, keep); ei >= 0 {
-				p.epIdx = ei
+	if len(p.sources) > 0 {
+		playerSection(c, "可选源", p.srcOpen, func() { p.srcOpen = !p.srcOpen })
+		choices := func() {
+			for i, src := range p.sources {
+				label := src.label
+				if ms := latencyText(src.latency); ms != "" {
+					label += " " + ms
+				}
+				if chip(c.Key(i), label, i == p.srcIdx).Clicked() && i != p.srcIdx {
+					s.switchPlayerSource(i)
+				}
 			}
 		}
-		scrollToEpisode(&p.epScroll, p.epIdx)
-		s.teardownEngine(p)
-		s.openCurrentEpisode(p)
+		if p.srcOpen {
+			ui.Row(c).FillWidth().Wrap().Gap(8).Padding(2, 16, 0, 16).Children(choices)
+		} else {
+			ui.ScrollHorizontal(c).FillWidth().Gap(8).Padding(2, 16).Children(choices)
+		}
+	}
+	if len(p.detail.Sources) <= 1 {
 		return
 	}
-	p.epIdx = d.epIdx
+	playerSection(c, "线路", p.lineOpen, func() { p.lineOpen = !p.lineOpen })
+	choices := func() {
+		for i, line := range p.detail.Sources {
+			if chip(c.Key(i), line.Name, i == p.lineIdx).Clicked() && i != p.lineIdx {
+				s.selectPlayerLine(p, i)
+			}
+		}
+	}
+	if p.lineOpen {
+		ui.Row(c).FillWidth().Wrap().Gap(8).Padding(2, 16, 0, 16).Children(choices)
+	} else {
+		ui.ScrollHorizontal(c).FillWidth().Gap(8).Padding(2, 16).Children(choices)
+	}
 }
 
-func (s *shell) togglePlayerFavorite(p *playerState) {
-	src, ok := p.currentSource()
-	if !ok || p.title == "" {
-		return
+func (s *shell) selectPlayerLine(p *playerState, idx int) {
+	keep := ""
+	if ep, ok := p.currentEpisode(); ok {
+		keep = ep.Name
 	}
-	p.fav = !p.fav
-	go func() {
-		var err error
-		if p.fav {
-			err = s.svc.AddFavorite(store.Favorite{
-				Name: p.title, Pic: p.pic, ConfigID: src.configID,
-				SiteKey: src.entry.Site.Key, EntryKey: src.entry.Key(), VideoID: src.videoID,
-			})
-		} else {
-			err = s.svc.RemoveFavorite(p.title)
+	p.lineIdx = idx
+	p.epIdx = 0
+	if line, ok := p.currentLine(); ok {
+		if ei := episodeIndexByName(line.Episodes, keep); ei >= 0 {
+			p.epIdx = ei
 		}
-		if err != nil {
-			s.update(func() { p.fav = !p.fav })
-			return
-		}
-		s.update(func() { s.loadFavorites() })
-	}()
+	}
+	p.epRevealed = -1
+	p.startPos = 0
+	s.teardownEngine(p)
+	s.openCurrentEpisode(p)
 }
 
 // --- panels ---
 
-// fullscreenPanel is the landscape right drawer （弹幕/换源选集/
-// 倍速/更多）; tapping the mask closes it.
+// fullscreenPanel is the landscape drawer from index-v2.html:
+// both 选集 and 弹幕匹配 sit directly on the picture (no glass
+// card), under the title and above the bottom row. A tap outside
+// closes it.
 func (s *shell) fullscreenPanel(c *ui.Context, p *playerState) {
-	mask := ui.Box(c).Absolute().Left(0).Right(0).Top(0).Bottom(0).Background(ui.RGBA(0, 0, 0, 0.35))
-	if mask.Clicked() {
+	catch := ui.Box(c).Absolute().Left(0).Right(0).Top(0).Bottom(0)
+	if catch.Clicked() {
 		p.panel = panelNone
 	}
-	top, right, bottom, _ := c.SafeArea()
-	panel := ui.Column(c).Absolute().Right(right+10).Top(top+8).Bottom(bottom+8).Width(340).MaxWidthPercent(84).
-		Background(colFlat).Border(1, colGlassBorder).Radius(18).Clip().
-		Padding(10, 12, 12, 12).Gap(8)
+	_, right, bottom, _ := c.SafeArea()
+	panel := ui.Column(c).Absolute().Right(right+14).Top(64).Bottom(bottom+78).
+		Width(340).MaxWidthPercent(86).Padding(8, 12, 12, 12).Gap(8).Clip()
 	panel.Children(func() {
 		s.panelHeader(c, p)
-		pageScroll(c).Children(func() {
+		pageScroll(c).Scrollbars(false).Children(func() {
 			ui.Column(c).FillWidth().Gap(8).Children(func() {
 				s.panelBody(c, p)
 			})
@@ -880,21 +1139,22 @@ func (s *shell) fullscreenPanel(c *ui.Context, p *playerState) {
 	})
 }
 
-// danmakuSheet is the portrait bottom sheet for danmaku settings
-// (prototype .sheet form via sheetShell).
+// danmakuSheet is the portrait bottom sheet opened from the title capsule.
 func (s *shell) danmakuSheet(c *ui.Context, p *playerState) {
 	sheetShell(c, "弹幕", func() { p.panel = panelNone }, func() {
-		s.danmakuPanelBody(c, p)
+		s.danmakuMatchBody(c, p, false)
 	})
 }
 
 func (s *shell) panelHeader(c *ui.Context, p *playerState) {
 	title := map[int]string{
-		panelDanmaku: "弹幕", panelEpisodes: "换源选集", panelSpeed: "倍速", panelMore: "更多",
+		panelDanmaku: "弹幕匹配", panelEpisodes: "选集", panelSpeed: "倍速", panelMore: "弹幕匹配",
 	}[p.panel]
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-		ui.Text(c, title).FontSize(16).Bold().TextColor(colText).Grow(1).Basis(0)
-		if playerIconControl(c, "✕", "关闭面板").Clicked() {
+	ui.Row(c).FillWidth().Height(34).Shrink(0).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, title).FontSize(14).Bold().TextColor(colText).Grow(1).Basis(0)
+		if ui.Text(c, "✕").FontSize(14).TextColor(colMuted).Size(30, 30).TextAlign(ui.Center).
+			Padding(4, 0).Background(colBackBtnBG).Border(1, colBackBtnBd).Radius(15).
+			Role(ui.RoleButton).Label("关闭面板").Clicked() {
 			p.panel = panelNone
 		}
 	})
@@ -902,18 +1162,23 @@ func (s *shell) panelHeader(c *ui.Context, p *playerState) {
 
 func (s *shell) panelBody(c *ui.Context, p *playerState) {
 	switch p.panel {
-	case panelDanmaku:
-		s.danmakuPanelBody(c, p)
+	case panelDanmaku, panelMore:
+		s.danmakuMatchBody(c, p, true)
 	case panelEpisodes:
-		d := p.asDetail()
-		s.sourcesSection(c, d)
-		s.syncFromDetail(p, d)
-		s.episodesSection(c, d, p)
-		s.syncFromDetail(p, d)
+		line, _ := p.currentLine()
+		if len(line.Episodes) == 0 {
+			ui.Text(c, "这个源没有剧集").FontSize(13).TextColor(colMuted)
+			return
+		}
+		ui.Grid(c).Columns(5).Gap(6).FillWidth().Children(func() {
+			for i, ep := range line.Episodes {
+				s.playerEpisodeChip(c.Key(i), p, i, ep.Name, true, true, 0)
+			}
+		})
 	case panelSpeed:
-		for i, rate := range rateOptions {
+		for i, rate := range playerRateCycle {
 			rate := rate
-			if optRow(c.Key(i), rateLabel(rate), "", rate == p.rate).Clicked() {
+			if optRow(c.Key(i), playerRateText(rate), "", rate == p.rate).Clicked() {
 				p.setPlaybackRate(rate)
 				if p.player != nil {
 					p.player.SetRate(rate)
@@ -921,100 +1186,168 @@ func (s *shell) panelBody(c *ui.Context, p *playerState) {
 				p.panel = panelNone
 			}
 		}
-	case panelMore:
-		if optRow(c, "倍速", rateLabel(p.rate), false).Clicked() {
-			p.panel = panelSpeed
-		}
-		if optRow(c, "弹幕开关", "", p.dmPrefs.Enabled).Clicked() {
-			s.toggleDanmaku(p)
-		}
-		if optRow(c, "弹幕设置", "", false).Clicked() {
-			p.panel = panelDanmaku
-		}
 	}
 }
 
-// danmakuPanelBody: match status + manual search + display
-// settings （密度/字号/不透明度/延迟偏移/防挡字幕/屏蔽词）.
-func (s *shell) danmakuPanelBody(c *ui.Context, p *playerState) {
-	ui.Text(c, "当前匹配").FontSize(13).TextColor(colMuted)
-	ui.Text(c, p.dmStatus).FontSize(15).TextColor(colText)
-	ui.Row(c).Gap(8).Children(func() {
-		if ui.Button(c, "重新匹配").Clicked() && p.opened != nil {
-			s.loadDanmaku(p, p.opened)
+// danmakuMatchBody follows index-v2.html: a match line, a title
+// and episode search, one row per result, then compact setting
+// rows. Landscape (the ··· drawer) adds the 弹幕设置 heading and
+// the empty subtitle/audio lines; portrait is the bottom sheet.
+func (p *playerState) syncDanmakuQuery() {
+	if p.live {
+		return
+	}
+	ep, ok := p.currentEpisode()
+	key := p.title
+	if ok {
+		key += "\n" + ep.Name
+	}
+	if key == "" || key == p.dmQueryKey {
+		return
+	}
+	p.dmQueryKey = key
+	p.dmQuery = p.title
+	n := p.epIdx + 1
+	if ok {
+		if got := episodeNumberOf(ep.Name); got > 0 {
+			n = got
 		}
+	}
+	if n < 1 {
+		n = 1
+	}
+	p.dmEp = fmt.Sprintf("%d", n)
+}
+
+func (s *shell) danmakuMatchBody(c *ui.Context, p *playerState, landscape bool) {
+	p.syncDanmakuQuery()
+	status := strings.TrimSpace(p.dmStatus)
+	if status == "" {
+		status = "自动匹配中…"
+	}
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Padding(7, 10).
+		Background(ui.RGBA(255, 255, 255, 0.06)).Border(1, ui.RGBA(255, 255, 255, 0.09)).Radius(12).Children(func() {
+		ui.Text(c, status).FontSize(12.5).TextColor(colText).Grow(1).Basis(0).MinWidth(0).MaxLines(2)
 	})
-	ui.Text(c, "手动搜索弹幕（匹配错了/没匹配到时用）").FontSize(13).TextColor(colMuted).Padding(8, 0, 0, 0)
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.TextInput(c, &p.dmQuery).Placeholder("输入片名搜各平台弹幕").
-			Background(colGlassSearch).Radius(9).Grow(1).Basis(0)
-		ui.TextInput(c, &p.dmEp).Placeholder("第几集").
-			Background(colGlassSearch).Radius(9).Width(76).Shrink(0)
-		if ui.Button(c, "搜索").Clicked() {
+	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.TextInput(c, &p.dmQuery).Placeholder("片名").Background(ui.RGBA(255, 255, 255, 0.07)).
+			Border(1, ui.RGBA(255, 255, 255, 0.12)).Radius(999).Padding(8, 14).Grow(1).Basis(0).MinWidth(0)
+		ui.TextInput(c, &p.dmEp).Placeholder("集").Background(ui.RGBA(255, 255, 255, 0.07)).
+			Border(1, ui.RGBA(255, 255, 255, 0.12)).Radius(999).Padding(8, 8).Width(52).Shrink(0).TextAlign(ui.Center)
+		if ui.Text(c, "搜索").FontSize(12.5).TextColor(colText).TextAlign(ui.Center).
+			Background(ui.RGBA(255, 255, 255, 0.12)).Radius(999).Padding(8, 16).Shrink(0).
+			Role(ui.RoleButton).Clicked() {
 			s.searchDanmaku(p)
 		}
 	})
 	if p.dmSearching {
-		ui.Text(c, "搜索中…").FontSize(13).TextColor(colMuted)
+		ui.Text(c, "搜索中…").FontSize(12.5).TextColor(colMuted)
 	}
 	for i, cand := range p.dmCandidates {
 		cand := cand
-		label := cand.Anime
-		if cand.Name != "" {
-			label += " · " + cand.Name
-		}
-		row := ui.Text(c.Key(i), label).FontSize(13).TextColor(colText).
-			Background(colFlat2).Radius(8).Padding(8, 10).SingleLine().MaxLines(1)
-		if row.Clicked() {
-			s.pickDanmakuCandidate(p, cand)
+		plat, title := danmakuCandidateLabel(cand)
+		ui.Row(c.Key(i)).FillWidth().AlignItems(ui.Center).Gap(8).Padding(6, 10).
+			Background(ui.RGBA(255, 255, 255, 0.05)).Border(1, ui.RGBA(255, 255, 255, 0.08)).Radius(12).Children(func() {
+			ui.Text(c, plat).FontSize(11).TextColor(colAccentLt).Background(colAccentSft).
+				Radius(999).Padding(3, 9).Shrink(0)
+			ui.Text(c, title).FontSize(12.5).TextColor(colText).Grow(1).Basis(0).MinWidth(0).SingleLine().MaxLines(1)
+			if ui.Text(c, "使用").FontSize(12).TextColor(ui.RGB(255, 255, 255)).TextAlign(ui.Center).
+				Background(colAccent).Radius(999).Padding(6, 14).Shrink(0).Role(ui.RoleButton).Clicked() {
+				s.pickDanmakuCandidate(p, cand)
+			}
+		})
+	}
+	if landscape {
+		ui.Text(c, "弹幕设置").FontSize(12).TextColor(colMuted).Padding(8, 0, 2, 0)
+	}
+	s.danmakuDensityRow(c, p)
+	s.danmakuSizeRow(c, p)
+	if !landscape {
+		danmakuValueRow(c, "不透明度", fmt.Sprintf("%d%%", int(p.dmPrefs.Opacity*100+0.5)))
+		danmakuValueRow(c, "延迟偏移", formatDanmakuOffset(clampDanmakuOffset(time.Duration(p.dmOffset*float64(time.Second)))))
+	}
+	protect := "关"
+	if p.dmPrefs.ProtectSubtitle {
+		protect = "开"
+	}
+	row := danmakuValueRow(c, "防挡字幕", protect)
+	if row.Clicked() {
+		p.dmPrefs.ProtectSubtitle = !p.dmPrefs.ProtectSubtitle
+		s.saveDanmakuSetting(app.SettingDanmakuProtectSubtitle, p.dmPrefs.ProtectSubtitle)
+	}
+	if landscape {
+		danmakuValueRow(c, "字幕", "暂无")
+		danmakuValueRow(c, "音轨", "暂无")
+	}
+}
+
+func danmakuCandidateLabel(ep danmaku.Episode) (plat, title string) {
+	name := strings.TrimSpace(ep.Name)
+	plat = "弹幕"
+	if strings.HasPrefix(name, "【") {
+		if end := strings.Index(name, "】"); end > len("【") {
+			plat = name[len("【"):end]
+			name = strings.TrimSpace(name[end+len("】"):])
 		}
 	}
-	ui.Text(c, "显示设置").FontSize(13).TextColor(colMuted).Padding(10, 0, 0, 0)
-	s.switchRow(c, "弹幕开关", &p.dmPrefs.Enabled, func(on bool) {
-		s.saveDanmakuSetting(app.SettingDanmakuEnabled, on)
-		if on && len(p.dmRaw) == 0 && p.opened != nil {
-			s.loadDanmaku(p, p.opened)
-		}
+	title = strings.TrimSpace(strings.TrimSpace(ep.Anime) + " " + name)
+	if title == "" {
+		title = plat
+	}
+	return plat, title
+}
+
+func danmakuValueRow(c *ui.Context, label, value string) ui.Element {
+	row := ui.Row(c).FillWidth().Padding(6, 0).AlignItems(ui.Center).
+		BorderWidth(0, 0, 1, 0).BorderColor(ui.RGBA(255, 255, 255, 0.06))
+	row.Children(func() {
+		ui.Text(c, label).FontSize(12.5).TextColor(colMuted)
+		ui.Box(c).Grow(1).Basis(0)
+		ui.Text(c, value).FontSize(12.5).TextColor(colText).Shrink(0)
 	})
-	densityIdx := danmakuDensityIndex(p.dmPrefs.Density)
-	ui.Column(c).FillWidth().Gap(6).Children(func() {
-		ui.Text(c, "弹幕密度").FontSize(14).TextColor(colText)
-		seg := ui.Segmented(c, &densityIdx, danmakuDensityLabels...)
-		if seg.Changed() {
-			p.dmPrefs.Density = danmakuDensityValues[densityIdx]
+	return row
+}
+
+func (s *shell) danmakuDensityRow(c *ui.Context, p *playerState) {
+	labels := []string{"稀疏", "适中", "密集"}
+	values := []string{"low", "", "high"}
+	idx := 1
+	for i, value := range values {
+		if value == p.dmPrefs.Density {
+			idx = i
+		}
+	}
+	ui.Row(c).FillWidth().Padding(6, 0).AlignItems(ui.Center).
+		BorderWidth(0, 0, 1, 0).BorderColor(ui.RGBA(255, 255, 255, 0.06)).Children(func() {
+		ui.Text(c, "密度").FontSize(12.5).TextColor(colMuted)
+		ui.Box(c).Grow(1).Basis(0)
+		seg := ui.Segmented(c, &idx, labels...).Shrink(0)
+		if seg.Changed() && idx >= 0 && idx < len(values) {
+			p.dmPrefs.Density = values[idx]
 			s.saveDanmakuSetting(app.SettingDanmakuDensity, p.dmPrefs.Density)
 			s.refilterDanmaku(p)
 		}
 	})
-	s.danmakuSlider(c, "弹幕字号", &p.dmPrefs.Size, 14, 36, func() {
-		s.saveDanmakuSetting(app.SettingDanmakuSize, p.dmPrefs.Size)
-	})
-	s.danmakuSlider(c, "不透明度", &p.dmPrefs.Opacity, 0.1, 1, func() {
-		s.saveDanmakuSetting(app.SettingDanmakuOpacity, p.dmPrefs.Opacity)
-	})
-	s.danmakuSlider(c, "延迟偏移 "+formatDanmakuOffset(clampDanmakuOffset(time.Duration(p.dmOffset*float64(time.Second)))), &p.dmOffset, -10, 10, nil)
-	s.switchRow(c, "防挡字幕", &p.dmPrefs.ProtectSubtitle, func(on bool) {
-		s.saveDanmakuSetting(app.SettingDanmakuProtectSubtitle, on)
-	})
-	ui.Column(c).FillWidth().Gap(6).Children(func() {
-		ui.Text(c, "屏蔽词（逗号或空格分隔）").FontSize(14).TextColor(colText)
-		in := ui.TextInput(c, &p.dmPrefs.Blocked).Placeholder("如 剧透,广告").
-			Background(colGlassSearch).Radius(9).FillWidth()
-		if in.Changed() {
-			s.saveDanmakuSetting(app.SettingDanmakuBlocked, p.dmPrefs.Blocked)
-			s.refilterDanmaku(p)
-		}
-	})
-	ui.Text(c, "弹幕只看不发：从腾讯/爱奇艺/芒果/B站公开接口按片名+集数自动匹配。").
-		FontSize(11).TextColor(colFaint).Padding(8, 0)
 }
 
-func (s *shell) danmakuSlider(c *ui.Context, label string, value *float64, min, max float64, save func()) {
-	ui.Column(c).FillWidth().Gap(6).Children(func() {
-		ui.Text(c, label).FontSize(14).TextColor(colText)
-		sl := ui.Slider(c, value, min, max)
-		if sl.Changed() && save != nil {
-			save()
+func (s *shell) danmakuSizeRow(c *ui.Context, p *playerState) {
+	labels := []string{"小", "中", "大"}
+	sizes := []float64{16, 22, 30}
+	idx := 1
+	switch {
+	case p.dmPrefs.Size < 19:
+		idx = 0
+	case p.dmPrefs.Size > 26:
+		idx = 2
+	}
+	ui.Row(c).FillWidth().Padding(6, 0).AlignItems(ui.Center).
+		BorderWidth(0, 0, 1, 0).BorderColor(ui.RGBA(255, 255, 255, 0.06)).Children(func() {
+		ui.Text(c, "字号").FontSize(12.5).TextColor(colMuted)
+		ui.Box(c).Grow(1).Basis(0)
+		seg := ui.Segmented(c, &idx, labels...).Shrink(0)
+		if seg.Changed() && idx >= 0 && idx < len(sizes) {
+			p.dmPrefs.Size = sizes[idx]
+			s.saveDanmakuSetting(app.SettingDanmakuSize, p.dmPrefs.Size)
 		}
 	})
 }

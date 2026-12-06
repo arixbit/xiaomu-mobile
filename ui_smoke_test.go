@@ -108,7 +108,7 @@ func TestRenderDetailAndPlayer(t *testing.T) {
 		{label: "源B"},
 	}
 	s.detail = &detailState{sources: sources, detail: detail, hint: "繁花"}
-	render(t, s, "源与线路")
+	render(t, s, "可选源")
 	s.detail = nil
 	s.player = &playerState{
 		title: "繁花", detail: detail, sources: sources, rate: 1,

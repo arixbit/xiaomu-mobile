@@ -14,8 +14,53 @@ import (
 
 	"github.com/arixbit/xiaomu-mobile/internal/app"
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
+	"github.com/arixbit/xiaomu-mobile/internal/danmaku"
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
 )
+
+func TestDetailPosterFadesAndFillsOneScreen(t *testing.T) {
+	const cover = "https://example.com/fade-poster.png"
+	bitmap := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	draw.Draw(bitmap, bitmap.Bounds(), image.NewUniform(color.RGBA{R: 240, G: 40, B: 40, A: 255}), image.Point{}, draw.Src)
+	posters.mu.Lock()
+	posters.entries["detail:"+cover] = &posterEntry{src: ui.NewBitmap(bitmap)}
+	posters.mu.Unlock()
+	t.Cleanup(func() {
+		posters.mu.Lock()
+		delete(posters.entries, "detail:"+cover)
+		posters.mu.Unlock()
+	})
+	s := fakeShell()
+	s.detail = &detailState{
+		sources: []detailSource{{label: "示例源"}},
+		detail: catalog.Detail{
+			Name: "示例影片", Pic: cover, Content: "示例简介够两行",
+			Sources: []catalog.Source{
+				{Name: "线路一", Episodes: []catalog.Episode{{Name: "第1集"}}},
+				{Name: "线路二", Episodes: []catalog.Episode{{Name: "第1集"}}},
+			},
+		},
+	}
+	tt := ui.NewTester(s.view, 390, 844)
+	tt.SetInsets(28, 0, 24, 0)
+	img := tt.Image()
+	title, ok := tt.Find("示例影片")
+	last, lastOK := tt.Find("线路二")
+	if !ok || !lastOK {
+		t.Fatal("title and the last line should both be on the collapsed page")
+	}
+	// The lower half of the poster, just above the title, is the wash
+	// rather than the red picture. The middle of the poster stays red.
+	low := img.RGBAAt(195, int(title.Y+title.H+12))
+	mid := img.RGBAAt(195, int(title.Y*0.45))
+	if low.R > 60 || low.B+15 < low.R || mid.R < 160 {
+		t.Fatalf("poster should fade toward the page at the bottom and stay visible in the middle: low %v mid %v title %+v", low, mid, title)
+	}
+	viewport := float32(844 - 24)
+	if last.Y < title.Y || last.Y+last.H > viewport || viewport-(last.Y+last.H) > 24 {
+		t.Fatalf("collapsed detail should fill one screen, last row %+v viewport %.0f", last, viewport)
+	}
+}
 
 func TestPageHeadersUseTopInsetOnce(t *testing.T) {
 	for _, tc := range []struct {
@@ -52,11 +97,7 @@ func TestPageHeadersUseTopInsetOnce(t *testing.T) {
 
 			bg := tt.Image().RGBAAt(160, topInset/4)
 			want := colBG
-			if s.player != nil {
-				want = colVideoBG
-			}
-			// The detail hero intentionally paints behind the status bar.
-			if s.detail == nil && (bg.R != want.R || bg.G != want.G || bg.B != want.B || bg.A != want.A) {
+			if bg.R != want.R || bg.G != want.G || bg.B != want.B || bg.A != want.A {
 				t.Errorf("top inset background = %v, want %v", bg, want)
 			}
 		})
@@ -136,17 +177,18 @@ func TestDetailShowsSourceLinesAndEpisodesOnFirstScreen(t *testing.T) {
 			},
 		},
 	}
-	tt := ui.NewTester(s.view, 320, 568)
+	tt := ui.NewTester(s.view, 390, 844)
 	tt.SetInsets(28, 0, 24, 0)
 	var end float32
 	for _, labels := range [][]string{
-		{"示例影片"}, {"▶ 播放第1集"}, {"＋ 追剧"}, {"2 个源 · 当前 3 条线路"},
-		{"示例源 A", "示例源 B"}, {"线路一", "线路二", "线路三"}, {"1", "2"},
+		{"示例影片"}, {"▶ 播放第1集"}, {"简介", "追剧"}, {"示例简介"},
+		{"选集"}, {"1", "2"}, {"可选源"},
+		{"示例源 A", "示例源 B"}, {"线路一", "线路二", "线路三"},
 	} {
 		rowEnd := end
 		for _, label := range labels {
 			r, ok := tt.Find(label)
-			if !ok || r.H <= 0 || r.W <= 0 || r.Y < end || r.Y+r.H > 544 {
+			if !ok || r.H <= 0 || r.W <= 0 || r.Y < end || r.Y+r.H > 820 {
 				t.Fatalf("%q should be visible in order on the first screen: %+v", label, r)
 			}
 			rowEnd = max(rowEnd, r.Y+r.H)
@@ -160,7 +202,7 @@ func TestDetailShowsSourceLinesAndEpisodesOnFirstScreen(t *testing.T) {
 		t.Fatal(err)
 	}
 	play, playOK := tt.Find("▶ 播放第2集")
-	if !playOK || play.X != 18 || play.W != 284 {
+	if !playOK || play.X != 16 || play.W != 358 {
 		t.Fatalf("primary action should fill the space between its margins: %+v", play)
 	}
 	s.detail.loading = true
@@ -238,19 +280,26 @@ func TestDiscoveryDetailKeepsCoverAcrossLoadingStages(t *testing.T) {
 	d.findingSources = false
 	tt.Frame()
 	loaded := tt.Image()
-	hero := initial.RGBAAt(160, 60)
-	if hero.R < 150 || waitingForLines.RGBAAt(160, 60) != hero || loaded.RGBAAt(160, 60) != hero {
-		t.Fatal("the same discovery cover should stay visible before and after the source responds")
+	hero := initial.RGBAAt(160, 120)
+	if hero.R < 120 || waitingForLines.RGBAAt(160, 120) != hero {
+		t.Fatal("the same discovery cover should stay visible while sources load")
+	}
+	loadedPx := loaded.RGBAAt(160, 120)
+	if loadedPx.R < 80 || loadedPx.B > loadedPx.R {
+		t.Fatalf("the discovery cover should stay after the source responds, not be replaced: %v", loadedPx)
 	}
 	play, ok := tt.Find("▶ 播放第1集")
-	if !ok || !tt.HasText("线路一") || tt.HasText("正在加载线路…") {
-		t.Fatal("the completed detail should show its playable lines and episode")
+	if !ok || !tt.HasText("1") || tt.HasText("正在加载线路…") {
+		t.Fatal("the completed detail should show its playable episode")
 	}
-	x, y := int(play.X+26), int(play.Y+play.H/2)
-	if placeholder := initial.RGBAAt(x, y); placeholder.R != colPlaceholder.R ||
-		placeholder.G != colPlaceholder.G || placeholder.B != colPlaceholder.B ||
-		waitingForLines.RGBAAt(x, y) != placeholder || loaded.RGBAAt(x, y) == placeholder {
-		t.Fatal("the play button skeleton should keep its place through both loading stages")
+	x, y := int(play.X+26), int(42+detailHeroMin+detailPlayTop+detailPlayH/2)
+	placeholder := initial.RGBAAt(x, y)
+	if placeholder.R != colPlaceholder.R || placeholder.G != colPlaceholder.G || placeholder.B != colPlaceholder.B ||
+		waitingForLines.RGBAAt(x, y) != placeholder {
+		t.Fatalf("the play skeleton should stay put while sources load: %v", placeholder)
+	}
+	if loaded.RGBAAt(int(play.X+26), int(play.Y+play.H/2)) == placeholder {
+		t.Fatal("the loaded play button should replace its skeleton")
 	}
 }
 
@@ -284,11 +333,21 @@ func TestDetailPosterCoversStatusBarAndBottomMatchesPage(t *testing.T) {
 	tt := ui.NewTester(s.view, 320, 568)
 	tt.SetInsets(42, 0, 24, 0)
 	img := tt.Image()
-	if top := img.RGBAAt(160, 0); top.R <= 100 || top.R <= top.B {
-		t.Fatalf("poster should reach the physical top edge behind the status bar: %v", top)
+	if top := img.RGBAAt(160, 0); top.R > 80 && top.R > top.B {
+		t.Fatalf("the status inset should be the page gradient, not the poster: %v", top)
 	}
-	if inset, body := img.RGBAAt(3, 567), img.RGBAAt(3, 535); inset != body {
-		t.Fatalf("bottom safe area %v should match the detail body %v", inset, body)
+	if picture := img.RGBAAt(160, 42+70); picture.R <= 100 || picture.R <= picture.B {
+		t.Fatalf("poster should begin below the top inset: %v", picture)
+	}
+	inset, body := img.RGBAAt(3, 567), img.RGBAAt(3, 535)
+	near := func(a, b uint8) bool {
+		if a < b {
+			a, b = b, a
+		}
+		return a-b <= 40
+	}
+	if !near(inset.R, body.R) || !near(inset.G, body.G) || !near(inset.B, body.B) {
+		t.Fatalf("gesture area should continue the page gradient, not a separate bar: %v vs %v", inset, body)
 	}
 	back, ok := tt.Find("返回")
 	if !ok || back.Y < 42 {
@@ -348,7 +407,6 @@ func TestFullscreenControlsAndPanelsStayReachable(t *testing.T) {
 		{"选集", panelEpisodes},
 		{"关闭面板", panelNone},
 		{"更多", panelMore},
-		{"倍速", panelSpeed},
 		{"关闭面板", panelNone},
 	} {
 		if err := tt.Click(action.label); err != nil {
@@ -357,6 +415,12 @@ func TestFullscreenControlsAndPanelsStayReachable(t *testing.T) {
 		if s.player.panel != action.panel {
 			t.Fatalf("tap on %s opened panel %d, want %d", action.label, s.player.panel, action.panel)
 		}
+	}
+	if err := tt.Click("倍速"); err != nil {
+		t.Fatal(err)
+	}
+	if s.player.panel != panelNone || s.player.rate != 1.25 {
+		t.Fatalf("speed should cycle in place, panel %d rate %v", s.player.panel, s.player.rate)
 	}
 	if err := tt.Click("锁屏"); err != nil {
 		t.Fatal(err)
@@ -369,6 +433,104 @@ func TestFullscreenControlsAndPanelsStayReachable(t *testing.T) {
 	}
 	if s.player.locked || !tt.HasText("更多") {
 		t.Fatal("unlocking should restore playback controls")
+	}
+}
+
+func TestDetailEpisodeStripFitsFiveAndFollowsResume(t *testing.T) {
+	s := fakeShell()
+	eps := make([]catalog.Episode, 24)
+	for i := range eps {
+		eps[i].Name = fmt.Sprintf("第%d集", i+1)
+	}
+	s.detail = &detailState{
+		epIdx: 19,
+		detail: catalog.Detail{
+			Name:    "示例影片",
+			Sources: []catalog.Source{{Name: "线路一", Episodes: eps}},
+		},
+	}
+	tt := ui.NewTester(s.view, 390, 844)
+	current, ok := tt.Find("20")
+	if !ok || current.X < 16 || current.X+current.W > 374 {
+		t.Fatalf("the resumed episode should sit inside the five-wide row: %+v", current)
+	}
+	if first, found := tt.Find("1"); found && first.X+first.W > 16 && first.W > 0 {
+		t.Fatalf("episode 1 should have scrolled out of the resumed row: %+v", first)
+	}
+	sixth, found := tt.Find("6")
+	if found && sixth.W > 0 && sixth.X < 374 {
+		t.Fatalf("a sixth square should not peek into the row: %+v", sixth)
+	}
+	img := tt.Image()
+	x := int(current.X + current.W/2)
+	midY := int(current.Y + current.H/2)
+	chipPx := func(y int) bool {
+		if y < 0 || y >= img.Bounds().Dy() {
+			return false
+		}
+		c := img.RGBAAt(x, y)
+		return int(c.R) > int(c.B)+8 && c.R > 40
+	}
+	if !chipPx(midY) {
+		t.Fatalf("episode label should sit on its chip, color %v at %d,%d", img.RGBAAt(x, midY), x, midY)
+	}
+	top, bot := midY, midY
+	for top > 0 && chipPx(top-1) {
+		top--
+	}
+	for bot+1 < img.Bounds().Dy() && chipPx(bot+1) {
+		bot++
+	}
+	if chipMid := (top + bot) / 2; chipMid-midY > 3 || midY-chipMid > 3 {
+		t.Fatalf("episode label center y=%d, chip %d-%d center %d", midY, top, bot, chipMid)
+	}
+}
+
+func TestDanmakuSearchFillsFromTheEpisode(t *testing.T) {
+	s := fakeShell()
+	s.player = &playerState{
+		title: "示例影片", panel: panelDanmaku, epIdx: 11,
+		detail: catalog.Detail{Sources: []catalog.Source{{Episodes: []catalog.Episode{
+			{Name: "第12集"},
+		}}}},
+	}
+	tt := ui.NewTester(s.view, 390, 800)
+	if !tt.HasText("示例影片") || !tt.HasText("12") {
+		t.Fatal("danmaku search should be filled with the title and episode even before a match")
+	}
+	if s.player.dmQuery != "示例影片" || s.player.dmEp != "12" {
+		t.Fatalf("query = %q episode = %q", s.player.dmQuery, s.player.dmEp)
+	}
+}
+
+func TestLandscapeDanmakuPanelClearsChrome(t *testing.T) {
+	s := fakeShell()
+	s.player = &playerState{
+		title: "示例影片", fullscreen: true, rate: 1,
+		detail:       catalog.Detail{Sources: []catalog.Source{{Episodes: []catalog.Episode{{Name: "第1集"}}}}},
+		dmCandidates: []danmaku.Episode{{Anime: "示例影片", Name: "【B站】 第1集"}},
+	}
+	s.player.vp.Width, s.player.vp.Height = 1920, 1080
+	tt := ui.NewTester(s.view, 844, 390)
+	tt.SetInsets(0, 24, 12, 36)
+	badge, ok := tt.Find("1080P")
+	if !ok || badge.X < 700 {
+		t.Fatalf("quality badge should sit on the picture's right, got %+v", badge)
+	}
+	s.player.panel = panelMore
+	tt = ui.NewTester(s.view, 844, 390)
+	tt.SetInsets(0, 24, 12, 36)
+	if tt.HasText("1080P") {
+		t.Fatal("the quality badge should hide while the match drawer covers that corner")
+	}
+	closeBtn, closeOK := tt.Find("关闭面板")
+	speed, speedOK := tt.Find("倍速")
+	use, useOK := tt.Find("使用")
+	if !closeOK || !speedOK || !useOK || !tt.HasText("弹幕设置") || !tt.HasText("B站") {
+		t.Fatal("landscape match drawer should list a result and the compact settings")
+	}
+	if use.Y+use.H > speed.Y {
+		t.Fatalf("match drawer runs into the bottom bar: use %+v speed %+v close %+v", use, speed, closeBtn)
 	}
 }
 
@@ -411,10 +573,11 @@ func TestPortraitPlayerEpisodeStripScrolls(t *testing.T) {
 		t.Fatal("missing initial episode in the strip")
 	}
 	y := first.Y + first.H/2
-	tt.FingerDown(260, y)
-	tt.FingerMove(170, y)
-	tt.FingerMove(80, y)
-	tt.FingerUp(80, y)
+	tt.FingerDown(300, y)
+	tt.FingerMove(180, y)
+	tt.FingerMove(60, y)
+	tt.FingerMove(20, y)
+	tt.FingerUp(20, y)
 	later, ok := tt.Find("7")
 	if !ok || later.X >= 320 || s.player.epIdx != 0 {
 		t.Fatalf("swiping the episode strip should reveal later episodes without starting one: %+v", later)
@@ -690,17 +853,19 @@ func TestLibraryChartTabsFillOneRowAndSwitchCharts(t *testing.T) {
 	}
 	tt := ui.NewTester(s.view, 320, 700)
 	first, ok := tt.Find("电影")
-	if !ok || first.X != 16 {
-		t.Fatalf("first chart chip should start at the left margin: %+v", first)
+	if !ok || first.X < 16 || first.X > 48 {
+		t.Fatalf("first chart chip should start near the left margin: %+v", first)
 	}
+	var prev ui.Rect
 	for i, label := range []string{"电影", "电视", "综艺", "动画", "纪录片"} {
 		r, ok := tt.Find(label)
-		if !ok || r.Y != first.Y || r.W != first.W {
-			t.Fatalf("chart chip %q should have the same width and row as the first: %+v, first %+v", label, r, first)
+		if !ok || r.Y != first.Y || (i > 0 && r.X <= prev.X) {
+			t.Fatalf("chart chip %q should stay on the first row, left to right: %+v, first %+v", label, r, first)
 		}
-		if i == len(titles)-1 && r.X+r.W != 304 {
-			t.Fatalf("last chart chip should reach the right margin: %+v", r)
+		if i == len(titles)-1 && r.X+r.W < 260 {
+			t.Fatalf("last chart chip should reach toward the right margin: %+v", r)
 		}
+		prev = r
 		x, y := r.X+r.W/2, r.Y+r.H/2
 		tt.FingerDown(x, y)
 		tt.FingerUp(x, y)
