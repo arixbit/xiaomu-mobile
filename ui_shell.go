@@ -2,7 +2,7 @@
 // 直播 / 设置） over one window, page state kept in the shell struct
 // so switching tabs never rebuilds a page (prototype: 返回回来源屏；
 // the keyed page box also keeps each tab's scroll, as in MyGo's
-// mobile example). The tab bar is the prototype's floating glass
+// mobile example). The tab bar is the prototype's floating translucent
 // capsule (self-drawn; mobile.BottomBar cannot take that shape).
 package main
 
@@ -10,7 +10,6 @@ import (
 	"context"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/app"
@@ -48,7 +47,6 @@ type shell struct {
 
 func newShell(svc *app.Service, pb *playback.Service) *shell {
 	sh := &shell{svc: svc, playback: pb}
-	posterRedraw = func() { sh.update(func() {}) }
 	pb.SetSniffer(sh.sniffPage)
 	return sh
 }
@@ -74,7 +72,7 @@ func (s *shell) view(c *ui.Context) {
 	// The root paints the safe area too, including above native video and camera views.
 	c.SetTheme(appTheme(c))
 	ui.Column(c.Key("shell")).Fill().Children(func() {
-		ui.Column(c).Fill().LinearGradient(backdrop).TextColor(colText).Children(func() {
+		ui.Column(c).Fill().Draw(drawBackdrop).TextColor(colText).Children(func() {
 			// Overlay pages replace the tabs wholesale; the tab
 			// states underneath stay alive for the return.
 			if s.player != nil {
@@ -121,9 +119,10 @@ func (s *shell) tabBar(c *ui.Context) {
 		(s.tab == tabLive && s.live.importOpen) {
 		return
 	}
+	// Live backdrop effects force Metal to redraw the whole frame.
+	bg, border := floatingChrome(c)
 	bar := ui.Row(c).Absolute().Left(20).Right(20).Bottom(10).
-		Material(glass.Glass{}).Border(1, ui.Transparent).Radius(999).
-		Shadow(0, 18, 40, 0, colGlassShadow).
+		Background(bg).Border(1, border).Radius(999).
 		Padding(5, 5).Gap(4).Role(ui.RoleTabList)
 	bar.Children(func() {
 		for i, t := range shellTabs {
@@ -199,7 +198,7 @@ func (s *shell) goBack() {
 	case s.detail != nil:
 		s.detail = nil
 	case s.search.open:
-		s.search.open = false
+		s.closeSearch()
 	case s.settings.panOpen:
 		s.settings.panOpen = false
 	case s.live.importOpen:

@@ -201,7 +201,7 @@ func (s *shell) detailHeader(c *ui.Context, d *detailState) {
 	_, height := c.Size()
 	top, _, bottom, _ := c.SafeArea()
 	headerHeight := min(220, max(96, (height-top-bottom)*0.36))
-	head := ui.Box(c).FillWidth().Height(headerHeight).Shrink(0).Clip().Background(colPlaceholder)
+	head := ui.Box(c).FillWidth().Height(headerHeight).Shrink(0).Clip().Cache().Background(colPlaceholder)
 	head.Children(func() {
 		if pic != "" {
 			posterImage(c, pic, 900).

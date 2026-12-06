@@ -1,11 +1,12 @@
 // Design tokens from the finalized mobile prototype
 // (~/workspace/xiaomu/mobile-prototype/index.html + MOTION.md) and the
 // desktop palette (xiaomu-desktop cmd/xiaomu/theme.go). Style A:
-// Apple-native, Liquid Glass on the home search and floating tab bar,
-// with translucent tints on the other floating surfaces.
+// Apple-native floating controls with translucent tints.
 package main
 
 import (
+	"image"
+	"image/color"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -41,15 +42,12 @@ var (
 	colGlassBorder = ui.RGBA(255, 255, 255, 0.13)
 	colGlassBrd12  = ui.RGBA(255, 255, 255, 0.12) // --glass-brd (tabbar)
 	colGlassHi     = ui.RGBA(255, 255, 255, 0.38) // --glass-hi top inset
-	colGlassShadow = ui.RGBA(2, 6, 24, 0.42)      // tabbar drop shadow
 
 	// Sheet / mask / detail-header tints (prototype .sheet/.mask/.dhead).
 	colMask      = ui.RGBA(4, 4, 12, 0.38)
 	colSheetTop  = ui.RGB(24, 30, 48)
 	colSheetBot  = ui.RGB(13, 17, 28)
 	colSheetBrd  = ui.RGBA(255, 255, 255, 0.16)
-	colSheetHi   = ui.RGBA(255, 255, 255, 0.30)
-	colSheetSh   = ui.RGBA(2, 6, 24, 0.40)
 	colHandle    = ui.RGBA(255, 255, 255, 0.50)
 	colBackBtnBG = ui.RGBA(10, 14, 26, 0.42)
 	colBackBtnBd = ui.RGBA(255, 255, 255, 0.16)
@@ -62,6 +60,18 @@ var (
 	colBarShade  = ui.RGBA(0, 0, 0, 0.45)
 	colBarShade2 = ui.RGBA(0, 0, 0, 0.50)
 )
+
+func floatingChrome(c *ui.Context) (bg, border ui.Color) {
+	prefs := c.Preferences()
+	bg, border = colGlassSearch, colGlassBorder
+	if prefs.ReduceTransparency {
+		bg = colFlat
+	}
+	if prefs.HighContrast {
+		border = colGlassHi
+	}
+	return bg, border
+}
 
 // sheetGradient is the bottom-sheet background (prototype .sheet).
 var sheetGradient = ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
@@ -91,14 +101,33 @@ var (
 	}}
 )
 
-// backdrop is the ambient page gradient (prototype --ambient's linear
-// part; desktop darkBackdrop stops verbatim).
-var backdrop = ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
-	{Color: colBG, At: 0},
-	{Color: ui.Hex("#1e2846"), At: 0.42},
-	{Color: ui.Hex("#4d3047"), At: 0.76},
-	{Color: ui.Hex("#1b1422"), At: 1},
-}}
+// The ambient gradient varies only vertically. Sample it once so a scroll
+// frame can use a texture instead of evaluating the stops for every pixel.
+var backdrop = func() *ui.Bitmap {
+	stops := [...]ui.GradientStop{
+		{Color: colBG, At: 0},
+		{Color: ui.Hex("#1e2846"), At: 0.42},
+		{Color: ui.Hex("#4d3047"), At: 0.76},
+		{Color: ui.Hex("#1b1422"), At: 1},
+	}
+	const height = 512
+	img := image.NewRGBA(image.Rect(0, 0, 1, height))
+	i := 0
+	for y := range height {
+		at := float32(y) / (height - 1)
+		if at > stops[i+1].At {
+			i++
+		}
+		from, to := stops[i], stops[i+1]
+		c := from.Color.Mix(to.Color, (at-from.At)/(to.At-from.At))
+		img.SetRGBA(0, y, color.RGBA{R: c.R, G: c.G, B: c.B, A: c.A})
+	}
+	return ui.NewBitmap(img)
+}()
+
+func drawBackdrop(p *ui.Painter, r ui.Rect) {
+	p.Image(backdrop, r, ui.FillBox)
+}
 
 // Motion tokens (MOTION.md §一). Durations only for now; the eased
 // transitions land with the animation pass.

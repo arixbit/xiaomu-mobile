@@ -43,7 +43,7 @@ sh scripts/mygo-android.sh build -platform android # 出 APK/AAB 到 dist/
 mygo build -platform ios     # 出 IPA 到 dist/（需 Mac + Xcode）
 ```
 
-Android 构建入口使用 `patch` 给当前 MyGo CLI 加上本机播放代理的 HTTP 放行规则，并让原生窗口沿用应用的启动背景色。
+Android 构建入口给固定版本的 MyGo 应用本地补丁，包含播放代理的 HTTP 放行、原生窗口背景色，以及降低滚动卡顿的 OpenGL ES 着色路径。
 
 桌面 GOOS 下 `go build ./...` 可做编译检查。
 

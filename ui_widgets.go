@@ -63,7 +63,6 @@ func sheetShell(c *ui.Context, title string, onClose func(), body func()) {
 	sheet := ui.Column(c).Absolute().Left(0).Right(0).Bottom(0).MaxHeightPercent(82).
 		LinearGradient(sheetGradient).Radius(32, 32, 0, 0).
 		BorderWidth(1, 0, 0, 0).BorderColor(colSheetBrd).
-		InsetShadow(0, 1, 0, 0, colSheetHi).Shadow(0, -18, 44, 0, colSheetSh).
 		Padding(16, 16, 16, 16).Gap(10)
 	sheet.Children(func() {
 		ui.Row(c).FillWidth().Shrink(0).Justify(ui.Center).Children(func() {

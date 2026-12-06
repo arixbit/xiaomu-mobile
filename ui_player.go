@@ -231,25 +231,27 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 		return
 	}
 	p.player = player
+	win := s.win
 	player.OnState(func(st videoplayer.State) {
-		s.update(func() {
-			if s.player != p || p.player != player {
-				return
-			}
-			p.vp = st
-			p.seekPos = st.Position.Seconds()
-			if p.recorder != nil {
-				p.recorder.Progress(st.Position.Seconds(), st.Duration.Seconds(), st.Ended)
-			}
-			if !p.seeked && st.Ready && p.startPos > 3 && st.Duration > 0 &&
-				p.startPos < st.Duration.Seconds()-5 {
-				player.Seek(time.Duration(p.startPos * float64(time.Second)))
-				p.seeked = true
-			}
-			if st.Ended && !p.live {
-				s.advanceEpisode(p)
-			}
-		})
+		// OnState runs on the UI thread. Invalidate coalesces status changes
+		// with the frame already requested by controls or danmaku.
+		if s.player != p || p.player != player || p.vp == st {
+			return
+		}
+		p.vp = st
+		p.seekPos = st.Position.Seconds()
+		if p.recorder != nil {
+			p.recorder.Progress(st.Position.Seconds(), st.Duration.Seconds(), st.Ended)
+		}
+		if !p.seeked && st.Ready && p.startPos > 3 && st.Duration > 0 &&
+			p.startPos < st.Duration.Seconds()-5 {
+			p.seeked = true
+			player.Seek(time.Duration(p.startPos * float64(time.Second)))
+		}
+		if st.Ended && !p.live {
+			s.advanceEpisode(p)
+		}
+		win.Invalidate()
 	})
 }
 
@@ -587,7 +589,6 @@ func (s *shell) playerTopBar(c *ui.Context, p *playerState, fullscreen bool) {
 			Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(8).MaxWidthPercent(75).MinWidth(0).
 				Background(colGlassPanel).Border(1, colGlassBrd12).Radius(999).
-				InsetShadow(0, 1, 0, 0, colGlassHi).Shadow(0, 12, 32, 0, ui.RGBA(2, 6, 24, 0.35)).
 				Padding(6, 16, 6, 10).Children(func() {
 				if ui.Text(c, "‹").FontSize(24).TextColor(colText).Padding(0, 2).Shrink(0).Clicked() {
 					s.exitFullscreen(p)
@@ -598,7 +599,6 @@ func (s *shell) playerTopBar(c *ui.Context, p *playerState, fullscreen bool) {
 			})
 			ui.Text(c, "投屏").FontSize(13).TextColor(colText).Shrink(0).
 				Background(colGlassPanel).Border(1, colGlassBrd12).Radius(999).
-				InsetShadow(0, 1, 0, 0, colGlassHi).Shadow(0, 12, 32, 0, ui.RGBA(2, 6, 24, 0.35)).
 				Padding(9, 16)
 		})
 		return
@@ -624,7 +624,6 @@ func (s *shell) playerBottomBar(c *ui.Context, p *playerState, fullscreen bool) 
 	if fullscreen {
 		ui.Column(c).Absolute().Left(24).Right(24).Bottom(14).
 			Background(colGlassPanel).Border(1, colGlassBrd12).Radius(20).
-			InsetShadow(0, 1, 0, 0, colGlassHi).Shadow(0, 12, 32, 0, ui.RGBA(2, 6, 24, 0.35)).
 			Padding(10, 14, 8, 14).Gap(2).Children(func() {
 			s.seekRow(c, p, true)
 			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {

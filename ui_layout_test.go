@@ -176,7 +176,18 @@ func TestHomePostersScrollBehindTabBar(t *testing.T) {
 	if !ok {
 		t.Fatal("missing tab bar")
 	}
-	tt.Scroll(190, 500, 0, 100)
+	first, ok := tt.Find("示例 1")
+	if !ok {
+		t.Fatal("missing first poster")
+	}
+	tt.FingerDown(190, 500)
+	tt.FingerMove(190, 440)
+	tt.FingerMove(190, 400)
+	tt.FingerUp(190, 400)
+	moved, ok := tt.Find("示例 1")
+	if !ok || moved.Y >= first.Y || s.search.open {
+		t.Fatalf("swiping up should move the grid without opening a poster: before %+v, after %+v", first, moved)
+	}
 	x, y := int(tab.X+tab.W/4), int(tab.Y+tab.H*0.75)
 	withPoster := tt.Image().RGBAAt(x, y)
 
@@ -187,7 +198,7 @@ func TestHomePostersScrollBehindTabBar(t *testing.T) {
 	}
 	withoutPoster := tt.Image().RGBAAt(x, y)
 	if int(withPoster.R)-int(withoutPoster.R) < 25 {
-		t.Fatalf("red poster should show through the glass: with poster %v, at scroll end %v", withPoster, withoutPoster)
+		t.Fatalf("red poster should show through the tab bar: with poster %v, at scroll end %v", withPoster, withoutPoster)
 	}
 
 	tt.Scroll(190, 500, 0, -2000)
@@ -196,7 +207,7 @@ func TestHomePostersScrollBehindTabBar(t *testing.T) {
 	tt.FingerUp(float32(x), float32(y))
 	tt.Frame()
 	if s.tab != tabLibrary || s.search.open {
-		t.Fatal("tap on the glass should open the tab above the poster")
+		t.Fatal("tap on the tab bar should open the tab above the poster")
 	}
 }
 
@@ -291,5 +302,47 @@ func TestCompactSearchKeepsSourceLabelVisible(t *testing.T) {
 		if !ok || r.W < 28 || r.X+r.W > 304 {
 			t.Errorf("search label %q needs room inside the page margins: %+v", label, r)
 		}
+	}
+	if err := tt.Click("按源分组"); err != nil {
+		t.Fatal(err)
+	}
+	if s.search.mode != searchModeSrc || !tt.HasText("示例影片") {
+		t.Fatal("switching to source groups should show the same result")
+	}
+}
+
+func TestLongListsReachTheirLastResult(t *testing.T) {
+	for _, page := range []string{"live", "search-by-title", "search-by-source"} {
+		t.Run(page, func(t *testing.T) {
+			s := fakeShell()
+			const last = "最后一项"
+			switch page {
+			case "live":
+				s.tab = tabLive
+				for i := range 500 {
+					s.live.groups[0].Channels = append(s.live.groups[0].Channels, liveChannelRow{Name: fmt.Sprintf("频道 %d", i)})
+				}
+				s.live.groups = append(s.live.groups, liveGroupVM{Name: "尾部分组", Channels: []liveChannelRow{{Name: last}}})
+			default:
+				s.search.open, s.search.searching, s.search.searchDone = true, true, true
+				if page == "search-by-source" {
+					s.search.mode = searchModeSrc
+				}
+				g := searchGroup{Site: "示例站点"}
+				for i := range 500 {
+					g.Videos = append(g.Videos, searchVideo{Title: fmt.Sprintf("结果 %d", i)})
+				}
+				g.Videos = append(g.Videos, searchVideo{Title: last})
+				s.search.groups = []searchGroup{g}
+			}
+			tt := ui.NewTester(s.view, 390, 844)
+			if tt.HasText(last) {
+				t.Fatal("offscreen result was built before scrolling")
+			}
+			tt.Scroll(175, 350, 0, 100000)
+			if !tt.HasText(last) {
+				t.Fatal("last result is missing after scrolling to the end")
+			}
+		})
 	}
 }

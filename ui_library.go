@@ -120,16 +120,15 @@ func (s *shell) favCardView(c *ui.Context, card favCard) {
 	const w = 104
 	col := ui.Column(c).Width(w).Shrink(0).Gap(4)
 	col.Children(func() {
-		poster := ui.Box(c).Width(w).AspectRatio(3.0 / 4.2).Radius(9).Clip().Background(colPlaceholder)
-		poster.Children(func() {
-			if card.Pic != "" {
-				posterImage(c, card.Pic, 300).Fill()
-			}
-			if card.Badge != "" {
+		if card.Badge == "" {
+			posterImage(c, card.Pic, 300).Width(w).AspectRatio(3.0 / 4.2).Radius(9)
+		} else {
+			ui.Box(c).Width(w).AspectRatio(3.0 / 4.2).Children(func() {
+				posterImage(c, card.Pic, 300).Fill().Radius(9)
 				ui.Text(c, card.Badge).FontSize(10).Bold().TextColor(colText).
 					Background(colAccent).Radius(6).Padding(2, 6).Margin(6)
-			}
-		})
+			})
+		}
 		ui.Text(c, card.Title).FontSize(12).TextColor(colText).SingleLine().MaxLines(1)
 		if card.Progress != "" {
 			ui.Text(c, card.Progress).FontSize(11).TextColor(colMuted).SingleLine().MaxLines(1)

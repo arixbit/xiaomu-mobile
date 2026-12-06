@@ -9,6 +9,7 @@
 package main
 
 import (
+	"container/list"
 	"context"
 	"io"
 	"log/slog"
@@ -24,77 +25,109 @@ import (
 )
 
 type posterEntry struct {
-	src     ui.ImageSource
-	started bool
-	failed  bool
+	src    ui.ImageSource
+	recent *list.Element
+	bytes  int
 }
 
 type posterCache struct {
 	mu      sync.Mutex
 	entries map[string]*posterEntry
 	client  *http.Client
+	loads   chan struct{}
+	recent  list.List
+	bytes   int
+	pending int
 }
 
 var posters = &posterCache{
 	entries: map[string]*posterEntry{},
 	client:  &http.Client{Timeout: 30 * time.Second},
+	loads:   make(chan struct{}, 4),
 }
 
 const posterUA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
 
-// posterRedraw asks the shell to render again after a poster lands;
-// set once by newShell.
-var posterRedraw func()
+const (
+	posterCacheMaxEntries = 192
+	posterCacheMaxBytes   = 32 << 20
+	posterPrefetchMargin  = 120
+	posterMaxPending      = 24
+)
 
 // posterImage renders the cover at rawURL, or a placeholder box while
 // it loads (or after it failed). maxSide bounds the decoded bitmap.
 func posterImage(c *ui.Context, rawURL string, maxSide int) ui.Element {
-	if rawURL == "" {
-		return ui.Box(c).Background(colPlaceholder).Role(ui.RoleImage)
-	}
-	posters.mu.Lock()
-	e := posters.entries[rawURL]
-	if e == nil {
-		e = &posterEntry{}
-		posters.entries[rawURL] = e
-	}
-	src, failed := e.src, e.failed
-	if src == nil && !failed && !e.started {
-		e.started = true
-		go fetchPoster(rawURL, maxSide)
-	}
-	posters.mu.Unlock()
-	if src == nil {
-		return ui.Box(c).Background(colPlaceholder).Role(ui.RoleImage)
-	}
-	return ui.Image(c, src).Fit(ui.Cover).Role(ui.RoleImage)
-}
-
-func fetchPoster(rawURL string, maxSide int) {
-	src, err := downloadPoster(rawURL, maxSide)
-	posters.mu.Lock()
-	if e := posters.entries[rawURL]; e != nil {
-		if err != nil {
-			e.failed = true
-		} else {
-			e.src = src
+	if rawURL != "" {
+		posters.mu.Lock()
+		e := posters.entries[rawURL]
+		if e != nil && e.recent != nil {
+			posters.recent.MoveToFront(e.recent)
+		}
+		var src ui.ImageSource
+		if e != nil {
+			src = e.src
+		}
+		posters.mu.Unlock()
+		if src != nil {
+			return ui.Image(c, src).Fit(ui.Cover).Role(ui.RoleImage)
+		}
+		if e == nil {
+			placeholder := ui.Box(c).Background(colPlaceholder).Role(ui.RoleImage)
+			if placeholder.InViewMargin(posterPrefetchMargin) {
+				posters.start(rawURL, maxSide, c.Services())
+			}
+			return placeholder
 		}
 	}
-	posters.mu.Unlock()
+	return ui.Box(c).Background(colPlaceholder).Role(ui.RoleImage)
+}
+
+func (p *posterCache) start(rawURL string, maxSide int, window ui.Services) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.entries[rawURL] == nil && p.pending < posterMaxPending {
+		p.entries[rawURL] = &posterEntry{}
+		p.pending++
+		go p.fetch(rawURL, maxSide, window)
+	}
+}
+
+func (p *posterCache) fetch(rawURL string, maxSide int, window ui.Services) {
+	// Bound both downloads and decoding so a new grid cannot start them all at once.
+	p.loads <- struct{}{}
+	src, err := p.download(rawURL, maxSide)
+	<-p.loads
+	p.mu.Lock()
+	p.pending--
+	if e := p.entries[rawURL]; e != nil {
+		e.src = src
+		if bmp, ok := src.(*ui.Bitmap); ok {
+			w, h := bmp.Size()
+			e.bytes = w * h * 4
+		}
+		p.bytes += e.bytes
+		e.recent = p.recent.PushFront(rawURL)
+		for p.recent.Len() > posterCacheMaxEntries || p.bytes > posterCacheMaxBytes {
+			last := p.recent.Back()
+			key := last.Value.(string)
+			p.bytes -= p.entries[key].bytes
+			delete(p.entries, key)
+			p.recent.Remove(last)
+		}
+	}
+	p.mu.Unlock()
 	if err != nil {
 		attrs := []slog.Attr{logging.Err(err)}
 		if u, perr := url.Parse(rawURL); perr == nil {
 			attrs = append(attrs, logging.URL(u))
 		}
 		logging.Warn(context.Background(), "poster load failed", attrs...)
-		return
 	}
-	if posterRedraw != nil {
-		posterRedraw()
-	}
+	window.Invalidate()
 }
 
-func downloadPoster(rawURL string, maxSide int) (ui.ImageSource, error) {
+func (p *posterCache) download(rawURL string, maxSide int) (ui.ImageSource, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -105,7 +138,7 @@ func downloadPoster(rawURL string, maxSide int) (ui.ImageSource, error) {
 	if u, err := url.Parse(rawURL); err == nil && u.Host != "" {
 		req.Header.Set("Referer", u.Scheme+"://"+u.Host+"/")
 	}
-	resp, err := posters.client.Do(req)
+	resp, err := p.client.Do(req)
 	if err != nil {
 		return nil, err
 	}
