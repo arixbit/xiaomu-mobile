@@ -37,7 +37,7 @@
 
 ### Android
 
-当前发布的是 [**v0.0.2 安卓测试版**](https://github.com/arixbit/xiaomu-mobile/releases/tag/v0.0.2)，需要 Android 8.0 或以上版本和 ARM64 设备。
+安卓测试版需要 Android 8.0 或以上版本和 ARM64 设备。最新安装包见 [GitHub Releases](https://github.com/arixbit/xiaomu-mobile/releases)。
 
 1. 到 [GitHub Releases](https://github.com/arixbit/xiaomu-mobile/releases) 下载 APK。发布页附有 `SHA256SUMS` 校验文件。
 2. 在手机上打开 APK，按系统提示安装。如果系统询问，允许当前浏览器或文件管理器安装此来源的应用。
