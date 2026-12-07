@@ -7,6 +7,11 @@ package app
 
 import (
 	"context"
+	stdhtml "html"
+	"regexp"
+	"strings"
+
+	"golang.org/x/net/html"
 
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/importer"
@@ -22,7 +27,45 @@ func (s *Service) Detail(ctx context.Context, configID int64, entry library.Entr
 	if detailFn == nil {
 		detailFn = library.DetailSite
 	}
-	return detailFn(ctx, configID, s.platform, entry, videoID, "")
+	detail, err := detailFn(ctx, configID, s.platform, entry, videoID, "")
+	if err == nil {
+		detail.Content = detailSynopsis(detail.Content)
+	}
+	return detail, err
+}
+
+var brokenSynopsisSpace = regexp.MustCompile(`(?i)&?\b(?:pnbsp\b;?|nbsp;)`)
+
+// Sources may send HTML or remnants of a non-breaking space as plain text.
+func detailSynopsis(raw string) string {
+	if strings.Contains(raw, "<") && strings.Contains(raw, ">") {
+		tokens := html.NewTokenizer(strings.NewReader(raw))
+		var text strings.Builder
+		for kind := tokens.Next(); kind != html.ErrorToken; kind = tokens.Next() {
+			switch kind {
+			case html.TextToken:
+				text.Write(tokens.Text())
+			case html.StartTagToken, html.EndTagToken, html.SelfClosingTagToken:
+				tag, _ := tokens.TagName()
+				switch string(tag) {
+				case "p", "br", "div", "li":
+					text.WriteByte('\n')
+				}
+			}
+		}
+		raw = text.String()
+	} else {
+		raw = stdhtml.UnescapeString(raw)
+	}
+	raw = brokenSynopsisSpace.ReplaceAllString(raw, " ")
+	lines := strings.FieldsFunc(raw, func(r rune) bool { return r == '\n' || r == '\r' })
+	clean := lines[:0]
+	for _, line := range lines {
+		if words := strings.Fields(line); len(words) > 0 {
+			clean = append(clean, strings.Join(words, " "))
+		}
+	}
+	return strings.Join(clean, "\n")
 }
 
 // EntryByKey resolves a stored entry key (history/favorite rows

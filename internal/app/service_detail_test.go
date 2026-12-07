@@ -40,7 +40,10 @@ func TestDetailUsesInjectedFn(t *testing.T) {
 	if len(entries) == 0 {
 		t.Fatal("no entries imported")
 	}
-	want := catalog.Detail{Name: "示例剧", Sources: []catalog.Source{{Name: "线路一"}}}
+	want := catalog.Detail{
+		Name: "示例剧", Content: "<p>&nbsp;PNBSP 海边的故事。</p><p>A &amp; B</p>",
+		Sources: []catalog.Source{{Name: "线路一"}},
+	}
 	var gotVideo string
 	svc.detailFn = func(_ context.Context, gotConfig int64, _ string, entry library.Entry, videoID string, _ string) (catalog.Detail, error) {
 		if gotConfig != configID {
@@ -53,8 +56,22 @@ func TestDetailUsesInjectedFn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Detail: %v", err)
 	}
-	if detail.Name != want.Name || gotVideo != "v42" {
+	if detail.Name != want.Name || gotVideo != "v42" || detail.Content != "海边的故事。\nA & B" {
 		t.Fatalf("detail = %+v, video = %q", detail, gotVideo)
+	}
+}
+
+func TestDetailSynopsis(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{raw: "&#160; &amp;nbsp; &pnbsp;", want: ""},
+		{raw: "开头PNBSP正文<br />结尾", want: "开头 正文\n结尾"},
+		{raw: "<p><strong>标题</strong></p>\r\n<p>下一段</p>", want: "标题\n下一段"},
+		{raw: "<p>&amp;nbsp;A &amp;notion</p>", want: "A &notion"},
+		{raw: "普通简介，片名《PNBSPX》。\n1 < 2", want: "普通简介，片名《PNBSPX》。\n1 < 2"},
+	} {
+		if got := detailSynopsis(tc.raw); got != tc.want {
+			t.Errorf("detailSynopsis(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
 	}
 }
 
