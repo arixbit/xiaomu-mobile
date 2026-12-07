@@ -1,12 +1,9 @@
-// The live page （直播）: grouped channel cards from the current
-// config's live sources plus standalone imports, with per-source
-// failure lines and favorite marks — wired to app.Service with
-// async loads. The header chip opens the import-live sheet
-// (prototype sh-import-live).
+// The live page shows a flat channel list, with filters and favorite shortcuts.
 package main
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -19,31 +16,40 @@ type liveState struct {
 	failed  []string // human failure lines, one per failed source
 	err     string   // whole-load failure
 	notice  string
-	rows    []liveDisplayRow
+	query   string
+	filter  string
+	list    ui.ListState
 
-	importOpen bool
-	importURL  string
-	importing  bool
+	importOpen  bool
+	importURL   string
+	importing   bool
+	importError string
 }
 
-type liveDisplayRow struct {
-	heading string
-	channel *liveChannelRow
+const liveFavoritesFilter = "favorites"
+
+var liveSearchReplacer = strings.NewReplacer(" ", "", "-", "")
+
+func liveSearchKey(text string) string {
+	return liveSearchReplacer.Replace(strings.ToLower(strings.TrimSpace(text)))
 }
 
-func (l *liveState) channelRows() []liveDisplayRow {
-	if l.rows == nil {
-		l.rows = make([]liveDisplayRow, 0, liveChannelCount(l.groups)+len(l.groups))
-		for _, group := range l.groups {
-			if group.Name != "" {
-				l.rows = append(l.rows, liveDisplayRow{heading: group.Name})
+func (l *liveState) channelRows() (rows, favorites []liveChannelRow) {
+	query := liveSearchKey(l.query)
+	for _, group := range l.groups {
+		for _, ch := range group.Channels {
+			if ch.Favorite {
+				favorites = append(favorites, ch)
 			}
-			for i := range group.Channels {
-				l.rows = append(l.rows, liveDisplayRow{channel: &group.Channels[i]})
+			if l.filter != "" && l.filter != "group:"+group.Name && (l.filter != liveFavoritesFilter || !ch.Favorite) {
+				continue
+			}
+			if query == "" || strings.Contains(liveSearchKey(ch.Name), query) {
+				rows = append(rows, ch)
 			}
 		}
 	}
-	return l.rows
+	return rows, favorites
 }
 
 func (s *shell) loadLive() {
@@ -55,10 +61,20 @@ func (s *shell) loadLive() {
 			s.live.loading = false
 			if err != nil {
 				s.live.err = "频道列表没拉到，检查网络后重试"
+				s.live.groups = nil
 				return
 			}
 			s.live.groups = liveGroupsOf(result)
-			s.live.rows = nil
+			if strings.HasPrefix(s.live.filter, "group:") {
+				name := strings.TrimPrefix(s.live.filter, "group:")
+				s.live.filter = ""
+				for _, group := range s.live.groups {
+					if group.Name == name {
+						s.live.filter = "group:" + name
+						break
+					}
+				}
+			}
 			s.live.failed = s.live.failed[:0]
 			for _, f := range result.Failed {
 				s.live.failed = append(s.live.failed, liveFailureText(f.SourceName))
@@ -78,6 +94,7 @@ func (s *shell) liveView(c *ui.Context) {
 				ui.Text(c, "直播频道").FontSize(18).Bold().TextColor(colText)
 				ui.Box(c).Grow(1).Basis(0)
 				if chip(c, "导入频道表", false).Clicked() {
+					s.live.importError = ""
 					s.live.importOpen = true
 				}
 			})
@@ -85,7 +102,24 @@ func (s *shell) liveView(c *ui.Context) {
 				ui.Text(c, s.live.notice).FontSize(13).TextColor(colAccentLt).
 					Background(colAccentSft).Radius(8).Padding(8, 12).Margin(0, 16, 8, 16)
 			}
-			s.liveList(c)
+			before := s.live.query
+			ui.Row(c.Key("live-search")).AlignItems(ui.Center).Gap(7).
+				Background(colFlat).Border(1, colLineSoft).Radius(999).Padding(6, 12).Margin(6, 16, 6, 16).Shrink(0).
+				Children(func() {
+					iconBox(c, 16, colMuted, iconSearch)
+					ui.TextInput(c, &s.live.query).Label("搜索频道").Placeholder("搜台名，比如 CCTV-1").
+						FontSize(14).BorderWidth(0).Grow(1).Basis(0).MinWidth(0).Keyboard(ui.KeyboardSearch)
+				})
+			if s.live.query != before {
+				s.live.list.ScrollTo(0, ui.Start)
+			}
+			filter := s.live.filter
+			channels, favorites := s.live.channelRows()
+			s.liveFilters(c, len(favorites))
+			if s.live.filter != filter {
+				channels, _ = s.live.channelRows()
+			}
+			s.liveList(c, channels, favorites)
 		})
 		if s.live.importOpen {
 			s.importLiveSheet(c)
@@ -93,9 +127,43 @@ func (s *shell) liveView(c *ui.Context) {
 	})
 }
 
+func (s *shell) liveFilters(c *ui.Context, favorites int) {
+	ui.ScrollHorizontal(c.Key("live-filters")).FillWidth().Shrink(0).Gap(8).Padding(5, 16).Scrollbars(false).Children(func() {
+		filter := func(key, name string, count int) {
+			if chip(c.Key(key), fmt.Sprintf("%s %d", name, count), s.live.filter == key).Role(ui.RoleButton).Clicked() {
+				s.live.filter = key
+				s.live.list.ScrollTo(0, ui.Start)
+			}
+		}
+		filter("", "全部", liveChannelCount(s.live.groups))
+		filter(liveFavoritesFilter, "★ 收藏", favorites)
+		for _, group := range s.live.groups {
+			filter("group:"+group.Name, group.Name, len(group.Channels))
+		}
+	})
+}
+
+func (s *shell) liveFavoriteStrip(c *ui.Context, favorites []liveChannelRow) {
+	ui.Column(c).FillWidth().Padding(6, 0).Gap(5).Children(func() {
+		ui.Text(c, "我的收藏").FontSize(13).TextColor(colMuted).Padding(0, 16)
+		ui.ScrollHorizontal(c).FillWidth().Gap(8).Padding(2, 16).Scrollbars(false).Children(func() {
+			for i, ch := range favorites {
+				card := ui.Column(c.Key(i)).Width(66).Shrink(0).AlignItems(ui.Center).Gap(3).Role(ui.RoleButton).Label("播放收藏 " + ch.Name)
+				card.Children(func() {
+					liveChannelLogo(c, ch, 54)
+					ui.Text(c, ch.Name).FontSize(11).TextColor(colText).SingleLine().MaxLines(1)
+					ui.Text(c, "● 直播").FontSize(10).TextColor(colAccent)
+				})
+				if card.Clicked() {
+					s.openLivePlayer(ch)
+				}
+			}
+		})
+	})
+}
+
 // importLiveSheet is the prototype sh-import-live: address field,
-// clipboard paste, import. Import goes through ImportConfig, which
-// accepts live-only documents as standalone live sources.
+// clipboard paste and import.
 func (s *shell) importLiveSheet(c *ui.Context) {
 	sheetShell(c, "导入直播源", func() { s.live.importOpen = false }, func() {
 		fieldLabel(c, "直播源地址（M3U / TXT 频道表链接）")
@@ -111,7 +179,10 @@ func (s *shell) importLiveSheet(c *ui.Context) {
 		if accentButton(c, label).Clicked() || in.Submitted() {
 			s.startLiveImport()
 		}
-		ui.Text(c, "导入后直播 tab 的频道列表会换成这个源的频道。小幕不内置、不推荐任何直播源，只用你信得过的。").
+		if s.live.importError != "" {
+			ui.Text(c, s.live.importError).FontSize(13).TextColor(colAccentLt)
+		}
+		ui.Text(c, "启用的直播源会一起显示在直播页。可在设置里管理直播源。").
 			FontSize(12).TextColor(colMuted)
 	})
 }
@@ -122,12 +193,14 @@ func (s *shell) startLiveImport() {
 		return
 	}
 	s.live.importing = true
+	s.live.importError = ""
+	s.update(func() {})
 	go func() {
-		_, err := s.svc.ImportConfig(context.Background(), raw, false)
+		err := s.svc.ImportLiveSources(context.Background(), raw)
 		s.update(func() {
 			s.live.importing = false
 			if err != nil {
-				s.live.notice = importErrorText(err)
+				s.live.importError = importErrorText(err)
 				return
 			}
 			s.live.importURL = ""
@@ -139,33 +212,31 @@ func (s *shell) startLiveImport() {
 	}()
 }
 
-func (s *shell) liveList(c *ui.Context) {
-	empty := s.live.err != "" || liveChannelCount(s.live.groups) == 0
-	var channels []liveDisplayRow
-	if !empty {
-		channels = s.live.channelRows()
-	}
+func (s *shell) liveList(c *ui.Context, channels, favorites []liveChannelRow) {
+	empty := len(channels) == 0
+	showFavorites := len(favorites) > 0 && s.live.filter == "" && strings.TrimSpace(s.live.query) == ""
 	failures := len(s.live.failed)
-	count := failures + len(channels) + 1
+	firstChannel := failures
+	if showFavorites {
+		firstChannel++
+	}
+	count := firstChannel + len(channels) + 1
 	if empty {
 		count++
 	}
-	ui.List(c, nil, count).FillWidth().Grow(1).Basis(0).MinHeight(0).Rows(func(row ui.ListRow) {
+	ui.List(c, &s.live.list, count).FillWidth().Grow(1).Basis(0).MinHeight(0).Rows(func(row ui.ListRow) {
 		c, i := row.Context, row.Index
 		switch {
 		case i < failures:
 			ui.Text(c, s.live.failed[i]).FontSize(13).TextColor(colAccentLt).Padding(6, 16, 0, 16)
+		case i < firstChannel:
+			s.liveFavoriteStrip(c, favorites)
 		case i == count-1:
 			ui.Box(c).Height(tabPageBottomPadding)
 		case empty:
 			s.liveEmpty(c)
 		default:
-			item := channels[i-failures]
-			if item.channel == nil {
-				ui.Text(c, item.heading).FontSize(15).Bold().TextColor(colText).Padding(16, 16, 4, 16)
-			} else {
-				s.liveChannelRow(c, *item.channel)
-			}
+			s.liveChannelRow(c, channels[i-firstChannel])
 		}
 	})
 }
@@ -181,6 +252,10 @@ func (s *shell) liveEmpty(c *ui.Context) {
 				s.loadLive()
 			}
 		})
+	case strings.TrimSpace(s.live.query) != "":
+		ui.Text(c, "没有找到匹配的频道").FontSize(14).TextColor(colMuted).Padding(16)
+	case s.live.filter == liveFavoritesFilter:
+		ui.Text(c, "还没有收藏频道，点频道右侧的星标即可收藏").FontSize(14).TextColor(colMuted).Padding(16)
 	default:
 		ui.Text(c, "还没有直播频道，点右上导入频道表").FontSize(14).TextColor(colMuted).Padding(16, 16)
 	}
@@ -194,22 +269,14 @@ func (s *shell) liveChannelRow(c *ui.Context, ch liveChannelRow) {
 	row := ui.Row(c).Margin(8, 16, 0, 16).Padding(12, 12).Gap(10).AlignItems(ui.Center).
 		Background(colFlat).Border(1, colLineSoft).Radius(18)
 	row.Children(func() {
-		logo := ui.Box(c).Size(44, 44).Radius(14).Clip().Background(colFlat2).Border(1, colLine).Shrink(0)
-		logo.Children(func() {
-			if ch.Logo != "" {
-				posterImage(c, ch.Logo, 160).Fill()
-			} else {
-				ui.Text(c, firstRune(ch.Name)).FontSize(16).Bold().TextColor(colText).
-					Absolute().Left(0).Right(0).Top(0).Bottom(0).TextAlign(ui.Center).Padding(11, 0)
-			}
-		})
+		liveChannelLogo(c, ch, 44)
 		ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
 			ui.Text(c, ch.Name).FontSize(15).TextColor(colText).SingleLine().MaxLines(1)
-			// No EPG in the data yet: the source name stands in for
-			// the prototype's 正在播 line.
+			meta := fmt.Sprintf("%s · %d 条线路", ch.Group, len(ch.Streams))
 			if ch.SourceName != "" {
-				ui.Text(c, ch.SourceName).FontSize(12).TextColor(colMuted).SingleLine().MaxLines(1)
+				meta += " · " + ch.SourceName
 			}
+			ui.Text(c, meta).FontSize(12).TextColor(colMuted).SingleLine().MaxLines(1)
 		})
 		ui.Text(c, "● LIVE").FontSize(11).TextColor(colAccent).Shrink(0)
 		star := "☆"
@@ -218,7 +285,11 @@ func (s *shell) liveChannelRow(c *ui.Context, ch liveChannelRow) {
 			star = "★"
 			starColor = colGold
 		}
-		starEl := ui.Text(c, star).FontSize(16).TextColor(starColor).Padding(6, 2).Shrink(0)
+		action := "收藏 "
+		if ch.Favorite {
+			action = "取消收藏 "
+		}
+		starEl := ui.Text(c, star).FontSize(16).TextColor(starColor).Padding(6, 2).Shrink(0).Role(ui.RoleButton).Label(action + ch.Name)
 		if starEl.Clicked() {
 			s.toggleLiveFavorite(ch)
 		}
@@ -226,6 +297,17 @@ func (s *shell) liveChannelRow(c *ui.Context, ch liveChannelRow) {
 	if row.Clicked() {
 		s.openLivePlayer(ch)
 	}
+}
+
+func liveChannelLogo(c *ui.Context, ch liveChannelRow, size float32) {
+	ui.Column(c).Size(size, size).AlignItems(ui.Center).Justify(ui.Center).
+		Radius(14).Clip().Background(colFlat2).Border(1, colLine).Shrink(0).Children(func() {
+		if ch.Logo != "" {
+			posterImage(c, ch.Logo, 160).Fill()
+		} else {
+			ui.Text(c, firstRune(ch.Name)).FontSize(16).Bold().TextColor(colText)
+		}
+	})
 }
 
 // firstRune is the channel's first character for the logo block.

@@ -219,6 +219,8 @@ func (s *shell) goBack() {
 		s.settings.panOpen = false
 	case s.live.importOpen:
 		s.live.importOpen = false
+	case s.settings.sheet == setSheetImportLive:
+		s.settings.sheet = setSheetLiveSources
 	case s.settings.sheet != setSheetNone:
 		s.settings.sheet = setSheetNone
 	case s.tab != tabHome:

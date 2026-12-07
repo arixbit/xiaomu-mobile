@@ -18,7 +18,7 @@ import (
 )
 
 // SchemaVersion is the current schema version this build migrates to.
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 // Store is a handle to the local database.
 type Store struct {
@@ -55,6 +55,10 @@ func (s *Store) Close() error { return s.db.Close() }
 // transaction together with the user_version bump.
 var migrations = map[int][]string{
 	1: {schemaV1},
+	2: {`UPDATE live_sources
+		SET enabled = CASE WHEN config_id IN (SELECT id FROM configs WHERE is_current = 1 AND deleted_at IS NULL)
+			THEN enabled ELSE 0 END, config_id = NULL
+		WHERE config_id IS NOT NULL`},
 }
 
 func (s *Store) migrate() error {

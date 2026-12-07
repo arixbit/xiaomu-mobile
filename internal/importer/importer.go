@@ -22,8 +22,17 @@ import (
 // live channels — the same wording the desktop import dialog shows.
 var ErrNoSites = errors.New("这个地址里没有影视站点，也没有直播频道")
 
+type Kind int
+
+const (
+	All Kind = iota
+	VOD
+	Live
+)
+
 // Options controls one import.
 type Options struct {
+	Kind Kind
 	// Name overrides the display name; empty derives it from the
 	// depot line name or the config URL host.
 	Name string
@@ -58,7 +67,7 @@ func Import(ctx context.Context, st *store.Store, rawURL string, opts Options) (
 	if fetch == nil {
 		fetch = config.HTTPFetcher(nil)
 	}
-	results, err := importDoc(ctx, st, rawURL, opts.Name, fetch, 0)
+	results, err := importDoc(ctx, st, rawURL, opts.Name, fetch, opts.Kind, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -75,25 +84,67 @@ func Import(ctx context.Context, st *store.Store, rawURL string, opts Options) (
 	return results, nil
 }
 
-func importDoc(ctx context.Context, st *store.Store, rawURL, name string, fetch config.Fetcher, depth int) ([]Result, error) {
+func importDoc(ctx context.Context, st *store.Store, rawURL, name string, fetch config.Fetcher, kind Kind, depth int) ([]Result, error) {
 	if depth > 4 {
 		return nil, fmt.Errorf("配置仓库嵌套超过 4 层")
 	}
 	doc, err := config.Read(ctx, rawURL, fetch)
 	if err != nil {
-		recordError(st, rawURL, err)
+		if kind != Live {
+			recordError(st, rawURL, err)
+		}
 		return nil, err
 	}
 	if len(doc.Lines) > 0 && len(doc.Sites) == 0 {
 		var results []Result
+		var firstErr error
 		for _, line := range doc.Lines {
-			lineResults, err := importDoc(ctx, st, line.URL, line.Name, fetch, depth+1)
+			if err := ctx.Err(); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				break
+			}
+			lineResults, err := importDoc(ctx, st, line.URL, line.Name, fetch, kind, depth+1)
 			if err != nil {
-				return results, err
+				// A live depot is a menu of playlists. One dead line
+				// must not throw away the lines that did load.
+				if kind != Live {
+					return results, err
+				}
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
 			}
 			results = append(results, lineResults...)
 		}
+		if kind == Live && len(results) == 0 {
+			if firstErr != nil {
+				return nil, firstErr
+			}
+			return nil, errors.New("这个地址里没有直播频道")
+		}
 		return results, nil
+	}
+	if kind == Live {
+		if len(doc.Lives) == 0 {
+			return nil, errors.New("这个地址里没有直播频道")
+		}
+		result := Result{Name: displayName(name, doc.URL), URL: doc.URL}
+		added, err := st.AddStandaloneLiveSource(result.Name, doc.URL)
+		if err != nil {
+			return nil, err
+		}
+		if added {
+			result.LiveCount = 1
+		}
+		return []Result{result}, nil
+	}
+	if kind == VOD && len(doc.Sites) == 0 {
+		err := errors.New("这个地址里没有影视站点")
+		recordError(st, doc.URL, err)
+		return nil, err
 	}
 	if len(doc.Sites) == 0 && len(doc.Lives) == 0 {
 		recordError(st, doc.URL, ErrNoSites)
@@ -132,6 +183,9 @@ func importDoc(ctx context.Context, st *store.Store, rawURL, name string, fetch 
 		}
 		result.ConfigID = id
 		result.SiteCount = len(sites)
+		if kind == VOD {
+			return []Result{result}, nil
+		}
 		// Refresh this config's live sources wholesale, like its sites.
 		if err := deleteConfigLives(st, id); err != nil {
 			return nil, err

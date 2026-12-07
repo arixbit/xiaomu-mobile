@@ -252,6 +252,62 @@ func TestCheckFavorite(t *testing.T) {
 	}
 }
 
+func TestManageLiveSourcesIndependentlyOfVOD(t *testing.T) {
+	_, svc := newTestService(t)
+	ctx := context.Background()
+	const mixed = `{"sites":[{"key":"demo","type":1,"api":"https://example.com/api"}],"lives":[{"name":"测试直播","url":"https://example.com/list.m3u"}]}`
+	svc.fetch = func(_ context.Context, u string) (config.Response, error) {
+		body := mixed
+		if strings.HasSuffix(u, ".m3u") {
+			body = "#EXTM3U\n#EXTINF:-1,示例频道\nhttps://example.com/channel.m3u8\n"
+		}
+		return config.Response{Status: 200, Body: []byte(body), URL: u}, nil
+	}
+	vod, err := svc.ImportConfig(ctx, "https://example.com/config.json", true)
+	if err != nil || len(vod) != 1 || vod[0].LiveCount != 0 {
+		t.Fatalf("VOD import = %+v, %v", vod, err)
+	}
+	if err := svc.ImportLiveSources(ctx, "https://example.com/mixed.json"); err != nil {
+		t.Fatal(err)
+	}
+	configs, err := svc.Configs()
+	if err != nil || len(configs) != 1 || configs[0].ID != vod[0].ConfigID || !configs[0].IsCurrent {
+		t.Fatalf("live import changed the VOD configs: %+v, %v", configs, err)
+	}
+	sources, err := svc.LiveSources()
+	if err != nil || len(sources) != 1 || !sources[0].Enabled || sources[0].ConfigID != 0 {
+		t.Fatalf("live sources = %+v, %v", sources, err)
+	}
+	liveID := sources[0].ID
+	result, err := svc.LiveChannels(ctx)
+	if err != nil || len(result.Groups) != 1 || len(result.Groups[0].Channels) != 1 {
+		t.Fatalf("channels = %+v, %v", result, err)
+	}
+	if err := svc.SetLiveSourceEnabled(liveID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ImportLiveSources(ctx, "https://example.com/mixed.json"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DeleteConfig(vod[0].ConfigID); err != nil {
+		t.Fatal(err)
+	}
+	sources, err = svc.LiveSources()
+	if err != nil || len(sources) != 1 || sources[0].ID != liveID || sources[0].Enabled {
+		t.Fatalf("saved live source should stay disabled: %+v, %v", sources, err)
+	}
+	result, err = svc.LiveChannels(ctx)
+	if err != nil || len(result.Groups) != 0 {
+		t.Fatalf("disabled source loaded channels: %+v, %v", result, err)
+	}
+	if err := svc.DeleteLiveSource(liveID); err != nil {
+		t.Fatal(err)
+	}
+	if sources, err := svc.LiveSources(); err != nil || len(sources) != 0 {
+		t.Fatalf("deleted source still listed: %+v, %v", sources, err)
+	}
+}
+
 func TestLiveChannelsGroupingFavoritesAndFailure(t *testing.T) {
 	a, svc := newTestService(t)
 	m3u := "#EXTM3U\n" +

@@ -71,6 +71,51 @@ func TestOpenMigrateIdempotent(t *testing.T) {
 	}
 }
 
+func TestMigrateLiveSourcesKeepsFavoritesAndPreviouslyActiveSources(t *testing.T) {
+	s := openTestStore(t)
+	current, err := s.AddConfig(Config{Name: "当前", URL: "https://example.com/current", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.AddConfig(Config{Name: "备用", URL: "https://example.com/other", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetCurrentConfig(current); err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range []int64{current, other, 0} {
+		liveID, err := s.AddLiveSource(LiveSource{ConfigID: id, URL: fmt.Sprintf("https://example.com/%d.m3u", i), Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.AddLiveFavorite(LiveFavorite{LiveSourceID: liveID, ChannelName: "示例频道"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.Exec("PRAGMA user_version = 1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteConfig(current); err != nil {
+		t.Fatal(err)
+	}
+	sources, err := s.ListLiveSources()
+	if err != nil || len(sources) != 3 {
+		t.Fatalf("sources after upgrade and deleting VOD config = %+v, %v", sources, err)
+	}
+	for i, source := range sources {
+		if source.ConfigID != 0 || source.Enabled != (i != 1) {
+			t.Errorf("source %d was not migrated independently: %+v", i, source)
+		}
+	}
+	if favorites, err := s.ListLiveFavorites(0); err != nil || len(favorites) != 3 {
+		t.Fatalf("favorites after upgrade = %+v, %v", favorites, err)
+	}
+}
+
 func TestConfigSoftDeleteAndRestore(t *testing.T) {
 	s := openTestStore(t)
 	id, err := s.AddConfig(Config{Name: "示例配置", URL: "https://example.com/config.json", Enabled: true})

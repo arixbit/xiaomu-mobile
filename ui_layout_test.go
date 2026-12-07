@@ -112,7 +112,8 @@ func TestNarrowPageRowsStayInsideTheirMargins(t *testing.T) {
 		label string
 	}{
 		{"settings", tabSettings, "›"},
-		{"live", tabLive, "☆"},
+		{"live", tabLive, "收藏 CCTV-1"},
+		{"live search", tabLive, "搜索频道"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := fakeShell()
@@ -681,7 +682,7 @@ func TestLandscapeDanmakuPanelClearsChrome(t *testing.T) {
 	if use.Y+use.H > speed.Y {
 		t.Fatalf("match drawer runs into the bottom bar: use %+v speed %+v close %+v", use, speed, closeBtn)
 	}
-	for _, label := range []string{"当前弹幕", "弹幕 1", "片名", "集数", "弹幕设置", "稀疏", "大", "防挡字幕", "字幕", "音轨"} {
+	for _, label := range []string{"当前弹幕", "弹幕 1", "片名", "集数", "弹幕设置", "稀疏", "大", "防挡字幕"} {
 		if !tt.HasText(label) {
 			t.Errorf("landscape match drawer is missing %q", label)
 		}
@@ -721,8 +722,8 @@ func TestLandscapeDanmakuPanelClearsChrome(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Scroll(730, 210, 0, 2000)
-	if audio, ok := tt.Find("音轨"); !ok || audio.Y < 12 || audio.Y+audio.H > 390-12-60 || audio.H <= 0 {
-		t.Fatalf("the audio row should scroll into the drawer above the transport bar: %+v", audio)
+	if protect, ok := tt.Find("防挡字幕"); !ok || protect.Y < 12 || protect.Y+protect.H > 390-12-60 || protect.H <= 0 {
+		t.Fatalf("the subtitle protection row should scroll into the drawer above the transport bar: %+v", protect)
 	}
 	if !tt.HasText("倍速") || s.player.panel != panelMore {
 		t.Fatal("scrolling the drawer should leave playback controls visible")
@@ -892,6 +893,109 @@ func TestPortraitPlayerEpisodeStripScrolls(t *testing.T) {
 	later, ok := tt.Find("7")
 	if !ok || later.X >= 320 || s.player.epIdx != 0 {
 		t.Fatalf("swiping the episode strip should reveal later episodes without starting one: %+v", later)
+	}
+}
+
+func TestLivePageFiltersFlatListAndShowsFavoriteShortcuts(t *testing.T) {
+	s := fakeShell()
+	s.tab = tabLive
+	s.live.groups = []liveGroupVM{
+		{Name: "央视", Channels: []liveChannelRow{{Name: "CCTV 1", Group: "央视"}, {Name: "CCTV 6", Group: "央视", Favorite: true}}},
+		{Name: "卫视", Channels: []liveChannelRow{{Name: "湖南卫视", Group: "卫视"}}},
+	}
+	tt := ui.NewTester(s.view, 390, 844)
+	for _, label := range []string{"全部 3", "★ 收藏 1", "央视 2", "卫视 1", "我的收藏", "播放收藏 CCTV 6", "CCTV 1", "湖南卫视"} {
+		if _, ok := tt.Find(label); !ok {
+			t.Errorf("missing %q", label)
+		}
+	}
+	for _, heading := range []string{"央视", "卫视"} {
+		if _, ok := tt.Find(heading); ok {
+			t.Fatalf("the flat list should not have a heading for %s", heading)
+		}
+	}
+	if err := tt.Click("卫视 1"); err != nil || tt.HasText("CCTV 1") || !tt.HasText("湖南卫视") {
+		t.Fatalf("the category should filter the flat list: %v", err)
+	}
+	if err := tt.Click("★ 收藏 1"); err != nil || tt.HasText("湖南卫视") || !tt.HasText("CCTV 6") {
+		t.Fatalf("the favorites filter should show the saved channel: %v", err)
+	}
+	if err := tt.Click("全部 3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("搜索频道"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("cctv-1")
+	if !tt.HasText("CCTV 1") || tt.HasText("CCTV 6") || tt.HasText("湖南卫视") {
+		t.Fatal("search should match a channel despite spacing and hyphens")
+	}
+}
+
+func TestLiveSourceDeleteViaSettings(t *testing.T) {
+	a, err := app.Bootstrap(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.Close() })
+	added, err := a.Store.AddStandaloneLiveSource("测试频道表", "https://example.com/live.m3u")
+	if err != nil || !added {
+		t.Fatalf("save playlist: %v", err)
+	}
+	sources, err := a.Service.LiveSources()
+	if err != nil || len(sources) != 1 || !sources[0].Enabled {
+		t.Fatalf("new source should be enabled by default: %+v, %v", sources, err)
+	}
+	s := fakeShell()
+	s.svc = a.Service
+	s.tab = tabSettings
+	s.settings.sheet = setSheetLiveSources
+	s.settings.liveSources = sources
+	tt := ui.NewTester(s.view, 390, 844)
+	for _, label := range []string{"删除", "取消", "删除"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !tt.HasText("确认删除") || s.settings.confirmLiveDelete != sources[0].ID {
+		t.Fatal("delete must expose confirmation for the selected source")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		s.deleteLiveSource(sources[0].ID)
+		synctest.Wait()
+	})
+	tt.Frame()
+	if tt.HasText("测试频道表") || !tt.HasText("已删除直播源") {
+		t.Fatal("deleting should immediately update the management sheet")
+	}
+	if sources, err = a.Service.LiveSources(); err != nil || len(sources) != 0 {
+		t.Fatalf("deleted source is still persisted: %+v, %v", sources, err)
+	}
+}
+
+func TestLiveImportFailureIsVisibleInsideSheet(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		start func(*shell)
+		view  func(*shell, *ui.Context)
+	}{
+		{"直播", (*shell).startLiveImport, (*shell).importLiveSheet},
+		{"设置", (*shell).startSettingsLiveImport, (*shell).importLiveSheetSettings},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := fakeShell()
+			s.svc = app.NewService(nil)
+			s.live.importURL = "https://example.com/live.m3u"
+			s.settings.importLiveURL = s.live.importURL
+			synctest.Test(t, func(t *testing.T) {
+				tc.start(s)
+				synctest.Wait()
+			})
+			tt := ui.NewTester(func(c *ui.Context) { tc.view(s, c) }, 390, 750)
+			if !tt.HasText(importErrorText(app.ErrNoStore)) {
+				t.Fatal("the open import sheet should show the error")
+			}
+		})
 	}
 }
 

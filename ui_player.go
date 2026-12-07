@@ -1478,18 +1478,11 @@ func (s *shell) danmakuMatchBody(c *ui.Context, p *playerState, landscape bool) 
 	if p.dmPrefs.ProtectSubtitle {
 		protect = "开"
 	}
-	row := danmakuValueRow(c, "防挡字幕", protect)
+	row := danmakuValueRow(c, "防挡字幕", protect).BorderWidth(0)
 	row.Role(ui.RoleCheckBox).Label("防挡字幕").Checked(p.dmPrefs.ProtectSubtitle)
-	if !landscape {
-		row.BorderWidth(0)
-	}
 	if row.Clicked() {
 		p.dmPrefs.ProtectSubtitle = !p.dmPrefs.ProtectSubtitle
 		s.saveDanmakuSetting(app.SettingDanmakuProtectSubtitle, p.dmPrefs.ProtectSubtitle)
-	}
-	if landscape {
-		danmakuValueRow(c, "字幕", "暂无")
-		danmakuValueRow(c, "音轨", "暂无").BorderWidth(0)
 	}
 }
 

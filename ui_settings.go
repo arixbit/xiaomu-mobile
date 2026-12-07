@@ -1,5 +1,5 @@
 // The settings page （设置）: brand block, three menu cards
-// （本地视频/源管理， 网盘账号， 播放与弹幕设置/检查更新/关于小幕）
+// （影视源、直播源、网盘账号、播放与弹幕设置、检查更新、关于小幕）
 // drilling into sheets and the pan subpage (prototype s-settings,
 // sh-sources, sh-import, sh-import-live, sh-pan, sh-settings) —
 // wired to app.Service with async loads. Pan login opens the
@@ -13,6 +13,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -38,6 +39,7 @@ const (
 const (
 	setSheetNone = iota
 	setSheetSources
+	setSheetLiveSources
 	setSheetImport
 	setSheetImportLive
 	setSheetPanLogin
@@ -62,17 +64,21 @@ type settingsState struct {
 	panOpen    bool
 	panSheetAt int // provider index for the login sheet
 
-	configs       []configRow
-	siteCounts    map[int64]int
-	liveSources   []store.LiveSource
-	importURL     string
-	importing     bool
-	importLiveURL string
-	importingLive bool
-	sitesFor      int64 // expanded config id; 0 = none
-	sites         []store.Site
-	sitesLoading  bool
-	confirmDelete int64 // config id armed for delete; 0 = none
+	configs           []configRow
+	siteCounts        map[int64]int
+	liveSources       []store.LiveSource
+	importURL         string
+	importing         bool
+	importLiveURL     string
+	importingLive     bool
+	importLiveError   string
+	liveNotice        string
+	liveBusy          bool
+	confirmLiveDelete int64
+	sitesFor          int64 // expanded config id; 0 = none
+	sites             []store.Site
+	sitesLoading      bool
+	confirmDelete     int64 // config id armed for delete; 0 = none
 
 	pan []app.PanProviderState
 
@@ -186,14 +192,6 @@ func (s *shell) pasteInto(dst *string) {
 	*dst = strings.TrimSpace(string(data))
 }
 
-// invalidateData refreshes the pages whose data depends on the
-// current config after a settings change: home's continue-watching
-// strip reloads now, the live page reloads on next visit.
-func (s *shell) invalidateData() {
-	s.loadContinueWatching()
-	s.live.started = false
-}
-
 // --- view ---
 
 func (s *shell) settingsView(c *ui.Context) {
@@ -210,6 +208,8 @@ func (s *shell) settingsView(c *ui.Context) {
 		switch s.settings.sheet {
 		case setSheetSources:
 			s.sourcesSheet(c)
+		case setSheetLiveSources:
+			s.liveSourcesSheet(c)
 		case setSheetImport:
 			s.importSheet(c)
 		case setSheetImportLive:
@@ -300,17 +300,26 @@ func menuRow(c *ui.Context, icon iconDraw, label, right string) ui.Element {
 
 func (s *shell) settingsMenus(c *ui.Context) {
 	menuCard(c, func() {
-		if menuRow(c, iconFilm, "本地视频", "").Clicked() {
-			s.settings.notice = "本地视频播放下一步接"
-		}
-		divider(c, colLineSoft)
 		total := 0
 		for _, n := range s.settings.siteCounts {
 			total += n
 		}
 		right := fmt.Sprintf("%d 个配置 · %d 个源", len(s.settings.configs), total)
-		if menuRow(c, iconLayers, "源管理", right).Clicked() {
+		if menuRow(c, iconLayers, "影视源", right).Clicked() {
+			s.settings.notice = ""
 			s.settings.sheet = setSheetSources
+		}
+		divider(c, colLineSoft)
+		enabled := 0
+		for _, source := range s.settings.liveSources {
+			if source.Enabled {
+				enabled++
+			}
+		}
+		if menuRow(c, iconTV, "直播源", fmt.Sprintf("%d/%d 已启用", enabled, len(s.settings.liveSources))).Clicked() {
+			s.settings.liveNotice = ""
+			s.settings.confirmLiveDelete = 0
+			s.settings.sheet = setSheetLiveSources
 		}
 	})
 	menuCard(c, func() {
@@ -357,10 +366,13 @@ func panSummaryText(states []app.PanProviderState) string {
 	}
 }
 
-// --- 源管理 sheet ---
+// --- Source settings sheets ---
 
 func (s *shell) sourcesSheet(c *ui.Context) {
-	sheetShell(c, "源管理", func() { s.settings.sheet = setSheetNone }, func() {
+	sheetShell(c, "管理影视源", func() { s.settings.sheet = setSheetNone }, func() {
+		if s.settings.notice != "" {
+			ui.Text(c, s.settings.notice).FontSize(13).TextColor(colAccentLt)
+		}
 		if s.settings.err != "" {
 			ui.Column(c).Gap(10).Children(func() {
 				ui.Text(c, s.settings.err).FontSize(14).TextColor(colMuted)
@@ -376,32 +388,92 @@ func (s *shell) sourcesSheet(c *ui.Context) {
 		for i, row := range s.settings.configs {
 			s.configOptRow(c.Key(i), row)
 		}
-		ui.Text(c, "一个还是多个配置可切换（已定：多个可切换）。jar 源仅安卓版有。").
-			FontSize(12).TextColor(colMuted).Padding(8, 4)
 		if accentButton(c, "＋ 导入配置").Clicked() {
+			s.settings.notice = ""
 			s.settings.sheet = setSheetImport
 		}
-		ui.Text(c, "直播源").FontSize(13).TextColor(colMuted).Padding(16, 0, 0, 0)
+	})
+}
+
+func (s *shell) liveSourcesSheet(c *ui.Context) {
+	sheetShell(c, "管理直播源", func() { s.settings.sheet = setSheetNone }, func() {
+		if s.settings.liveNotice != "" {
+			ui.Text(c, s.settings.liveNotice).FontSize(13).TextColor(colAccentLt)
+		}
 		if len(s.settings.liveSources) == 0 {
 			ui.Text(c, "还没导入直播源").FontSize(14).TextColor(colMuted).Padding(8, 4)
 		}
-		for i, src := range s.settings.liveSources {
-			name := src.Name
-			if name == "" {
-				name = "未命名直播源"
-			}
-			status := "未启用"
-			if src.Enabled {
-				status = "已启用"
-			}
-			optRow(c.Key(1000+i), name, status, src.Enabled)
+		for _, src := range s.settings.liveSources {
+			s.liveSourceRow(c.Key(src.ID), src)
 		}
-		ui.Text(c, "直播 tab 的频道列表来自这里导入的直播源（M3U/TXT 频道表）。").
-			FontSize(12).TextColor(colMuted).Padding(8, 4)
-		if ghostButton(c, "＋ 导入直播源").Clicked() {
+		if accentButton(c, "＋ 导入直播源").Disabled(s.settings.liveBusy).Clicked() {
+			s.settings.importLiveError = ""
 			s.settings.sheet = setSheetImportLive
 		}
 	})
+}
+
+func (s *shell) liveSourceRow(c *ui.Context, src store.LiveSource) {
+	name := src.Name
+	if name == "" {
+		name = "未命名直播源"
+	}
+	status, toggle := "已停用", "启用"
+	if src.Enabled {
+		status, toggle = "已启用", "停用"
+	}
+	ui.Column(c).FillWidth().Children(func() {
+		optRow(c, name, status, src.Enabled)
+		if u, err := url.Parse(src.URL); err == nil {
+			ui.Text(c, u.Host+u.EscapedPath()).FontSize(11).TextColor(colMuted).SingleLine().MaxLines(1).Padding(2, 4)
+		}
+		ui.Row(c).FillWidth().Padding(2, 4, 6, 4).Gap(16).Children(func() {
+			if s.settings.confirmLiveDelete == src.ID {
+				if chip(c, "确认删除", true).Role(ui.RoleButton).Clicked() {
+					s.deleteLiveSource(src.ID)
+				}
+				if chip(c, "取消", false).Role(ui.RoleButton).Clicked() {
+					s.settings.confirmLiveDelete = 0
+				}
+				return
+			}
+			if ui.Text(c, toggle).FontSize(13).TextColor(colText).Padding(8, 4).
+				Role(ui.RoleButton).Disabled(s.settings.liveBusy).Clicked() {
+				s.settings.confirmLiveDelete = 0
+				s.changeLiveSources(func() error { return s.svc.SetLiveSourceEnabled(src.ID, !src.Enabled) }, "已"+toggle+"直播源")
+			}
+			if chip(c, "删除", false).Role(ui.RoleButton).Disabled(s.settings.liveBusy).Clicked() {
+				s.settings.confirmLiveDelete = src.ID
+			}
+		})
+	})
+}
+
+func (s *shell) deleteLiveSource(id int64) {
+	s.settings.confirmLiveDelete = 0
+	s.changeLiveSources(func() error { return s.svc.DeleteLiveSource(id) }, "已删除直播源")
+}
+
+func (s *shell) changeLiveSources(change func() error, notice string) {
+	s.settings.liveBusy = true
+	s.settings.liveNotice = ""
+	go func() {
+		err := change()
+		var sources []store.LiveSource
+		if err == nil {
+			sources, err = s.svc.LiveSources()
+		}
+		s.update(func() {
+			s.settings.liveBusy = false
+			if err != nil {
+				s.settings.liveNotice = "更新直播源失败，稍后再试"
+				return
+			}
+			s.settings.liveNotice = notice
+			s.settings.liveSources = sources
+			s.live.started = false
+		})
+	}()
 }
 
 // configOptRow: tap switches the current config (prototype opt
@@ -462,13 +534,16 @@ func (s *shell) importSheet(c *ui.Context) {
 		if accentButton(c, label).Clicked() || in.Submitted() {
 			s.startImport()
 		}
+		if s.settings.notice != "" {
+			ui.Text(c, s.settings.notice).FontSize(13).TextColor(colAccentLt)
+		}
 		ui.Text(c, "小幕不内置、不推荐任何配置。导入谁的配置就运行谁的代码（JS/jar 蜘蛛同理），只用你信得过的。").
 			FontSize(12).TextColor(colMuted)
 	})
 }
 
 func (s *shell) importLiveSheetSettings(c *ui.Context) {
-	sheetShell(c, "导入直播源", func() { s.settings.sheet = setSheetNone }, func() {
+	sheetShell(c, "导入直播源", func() { s.settings.sheet = setSheetLiveSources }, func() {
 		fieldLabel(c, "直播源地址（M3U / TXT 频道表链接）")
 		in := fieldInput(c, &s.settings.importLiveURL, "https://…/channels.m3u")
 		in.Keyboard(ui.KeyboardURL).ReturnKey(ui.ReturnGo)
@@ -485,7 +560,10 @@ func (s *shell) importLiveSheetSettings(c *ui.Context) {
 		if accentButton(c, label).Clicked() || in.Submitted() {
 			s.startSettingsLiveImport()
 		}
-		ui.Text(c, "导入后直播 tab 的频道列表会换成这个源的频道。小幕不内置、不推荐任何直播源，只用你信得过的。").
+		if s.settings.importLiveError != "" {
+			ui.Text(c, s.settings.importLiveError).FontSize(13).TextColor(colAccentLt)
+		}
+		ui.Text(c, "启用的直播源会一起显示在直播页。").
 			FontSize(12).TextColor(colMuted)
 	})
 }
@@ -496,19 +574,23 @@ func (s *shell) startSettingsLiveImport() {
 		return
 	}
 	s.settings.importingLive = true
+	s.settings.importLiveError = ""
+	s.update(func() {})
 	go func() {
-		_, err := s.svc.ImportConfig(context.Background(), raw, false)
+		err := s.svc.ImportLiveSources(context.Background(), raw)
 		s.update(func() {
 			s.settings.importingLive = false
 			if err != nil {
-				s.settings.notice = importErrorText(err)
+				s.settings.importLiveError = importErrorText(err)
 				return
 			}
 			s.settings.importLiveURL = ""
-			s.settings.sheet = setSheetSources
-			s.settings.notice = "导入成功"
+			if s.settings.sheet == setSheetImportLive {
+				s.settings.sheet = setSheetLiveSources
+			}
+			s.settings.liveNotice = "直播源已保存"
 			s.reloadLiveSources()
-			s.invalidateData()
+			s.live.started = false
 		})
 	}()
 }
@@ -532,7 +614,7 @@ func (s *shell) startImport() {
 			s.settings.sheet = setSheetSources
 			s.settings.notice = "导入成功，已设为当前配置"
 			s.reloadConfigs()
-			s.invalidateData()
+			s.loadContinueWatching()
 		})
 	}()
 }
@@ -547,7 +629,7 @@ func (s *shell) switchConfig(id int64) {
 			}
 			s.settings.notice = "已切换当前配置"
 			s.reloadConfigs()
-			s.invalidateData()
+			s.loadContinueWatching()
 		})
 	}()
 }
@@ -563,7 +645,7 @@ func (s *shell) refreshConfig(id int64) {
 				s.settings.notice = "刷新成功"
 			}
 			s.reloadConfigs()
-			s.invalidateData()
+			s.loadContinueWatching()
 			if s.settings.sitesFor == id {
 				s.loadSites(id)
 			}
@@ -590,7 +672,7 @@ func (s *shell) deleteConfig(id int64) {
 				s.settings.sites = nil
 			}
 			s.reloadConfigs()
-			s.invalidateData()
+			s.loadContinueWatching()
 		})
 	}()
 }

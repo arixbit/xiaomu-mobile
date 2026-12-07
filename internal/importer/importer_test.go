@@ -258,3 +258,84 @@ func TestEntriesRoundTrip(t *testing.T) {
 		t.Fatalf("entries after disable = %+v", entries)
 	}
 }
+
+func TestImportLiveDepotSkipsBrokenLines(t *testing.T) {
+	st := openTestStore(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/depot.json", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"urls":[
+			{"name":"打不开","url":"/broken"},
+			{"name":"只有影视","url":"/vod.json"},
+			{"name":"直播甲","url":"/live-a.json"},
+			{"name":"直播乙","url":"/live-b.json"}
+		]}`))
+	})
+	mux.HandleFunc("/broken", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("<html><title>403 Forbidden</title></html>"))
+	})
+	mux.HandleFunc("/vod.json", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"sites":[{"key":"v","name":"影视站","type":1,"api":"https://example.com/vod"}]}`))
+	})
+	mux.HandleFunc("/live-a.json", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"lives":[{"name":"甲","url":"https://example.com/a.m3u"}]}`))
+	})
+	mux.HandleFunc("/live-b.json", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"lives":[{"name":"乙","url":"https://example.com/b.m3u"}]}`))
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+
+	results, err := Import(context.Background(), st, server.URL+"/depot.json", Options{Kind: Live})
+	if err != nil {
+		t.Fatalf("Import live depot: %v", err)
+	}
+	if len(results) != 2 || results[0].Name != "直播甲" || results[1].Name != "直播乙" {
+		t.Fatalf("results = %+v", results)
+	}
+	lives, err := st.ListLiveSources()
+	if err != nil {
+		t.Fatalf("ListLiveSources: %v", err)
+	}
+	if len(lives) != 2 || lives[0].URL != server.URL+"/live-a.json" || lives[1].URL != server.URL+"/live-b.json" {
+		t.Fatalf("lives = %+v", lives)
+	}
+	configs, err := st.ListConfigs()
+	if err != nil {
+		t.Fatalf("ListConfigs: %v", err)
+	}
+	if len(configs) != 0 {
+		t.Fatalf("live depot import stored VOD configs: %+v", configs)
+	}
+}
+
+func TestImportLiveDepotFailsWhenEveryLineFails(t *testing.T) {
+	st := openTestStore(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/depot.json", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"urls":[{"name":"坏线路","url":"/broken"}]}`))
+	})
+	mux.HandleFunc("/broken", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("<html>403</html>"))
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+
+	if _, err := Import(context.Background(), st, server.URL+"/depot.json", Options{Kind: Live}); err == nil {
+		t.Fatal("Import live depot = nil, want the broken line's error")
+	}
+	lives, err := st.ListLiveSources()
+	if err != nil {
+		t.Fatalf("ListLiveSources: %v", err)
+	}
+	if len(lives) != 0 {
+		t.Fatalf("lives = %+v, want none", lives)
+	}
+}

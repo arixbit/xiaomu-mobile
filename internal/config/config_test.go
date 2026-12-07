@@ -5,8 +5,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -342,6 +345,65 @@ func TestClassifyPanAndAListSites(t *testing.T) {
 	}
 	if by["guard2"].Kind != KindCSP || !by["guard2"].Kind.Unsupported() {
 		t.Fatalf("encrypted Guard must stay unsupported: %+v", by["guard2"])
+	}
+}
+
+func TestFailedIPv6Connection(t *testing.T) {
+	for _, tc := range []struct {
+		ip   string
+		want bool
+	}{
+		{"2001:db8::1", true},
+		{"192.0.2.1", false},
+		{"::ffff:192.0.2.1", false},
+		{"", false},
+	} {
+		err := &url.Error{Op: "Get", Err: &net.OpError{
+			Op: "read", Addr: &net.TCPAddr{IP: net.ParseIP(tc.ip)}, Err: errors.New("connection reset"),
+		}}
+		if got := failedIPv6Connection(err); got != tc.want {
+			t.Errorf("failedIPv6Connection(%q) = %v, want %v", tc.ip, got, tc.want)
+		}
+	}
+	if failedIPv6Connection(nil) || failedIPv6Connection(context.DeadlineExceeded) {
+		t.Fatal("a successful request or unclassified timeout must not trigger IPv4 fallback")
+	}
+}
+
+type configRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f configRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestConfigTLSHandshakeTimeoutRetriesOnlyAfterIPv6Connect(t *testing.T) {
+	for _, addr := range []string{"[2001:db8::1]:443", "192.0.2.1:443"} {
+		t.Run(addr, func(t *testing.T) {
+			primary := &http.Client{Transport: configRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				httptrace.ContextClientTrace(req.Context()).ConnectDone("tcp", addr, nil)
+				return nil, context.DeadlineExceeded
+			})}
+			fallback := &http.Client{Transport: configRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Host != "example.com" || req.Header.Get("User-Agent") != "config-test" {
+					t.Fatal("retry changed the hostname or headers")
+				}
+				return &http.Response{StatusCode: http.StatusOK}, nil
+			})}
+			req, err := http.NewRequest(http.MethodGet, "https://example.com/list.m3u", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("User-Agent", "config-test")
+			resp, err := getConfigResponse(primary, req, func() *http.Client { return fallback })
+			if addr[0] == '[' {
+				if err != nil || resp.StatusCode != http.StatusOK {
+					t.Fatalf("retry returned %v, %v", resp, err)
+				}
+				resp.Body.Close()
+			} else if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("IPv4 timeout should not retry, got %v", err)
+			}
+		})
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"log/slog"
 
 	"github.com/arixbit/xiaomu-mobile/internal/config"
+	"github.com/arixbit/xiaomu-mobile/internal/importer"
 	"github.com/arixbit/xiaomu-mobile/internal/iptv"
 	"github.com/arixbit/xiaomu-mobile/internal/logging"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
@@ -43,30 +44,37 @@ type LiveResult struct {
 	Failed []LiveSourceFailure
 }
 
-// LiveSources returns the live playlist sources in scope: the
-// current config's plus standalone user imports, in display order.
+// LiveSources returns the independently managed live playlists in display order.
 func (s *Service) LiveSources() ([]store.LiveSource, error) {
 	if s.store == nil {
 		return nil, nil
 	}
-	var currentID int64
-	if current, err := s.store.CurrentConfig(); err == nil {
-		currentID = current.ID
-	}
-	sources, err := s.store.ListLiveSources()
-	if err != nil {
-		return nil, err
-	}
-	out := make([]store.LiveSource, 0, len(sources))
-	for _, source := range sources {
-		if source.ConfigID == 0 || source.ConfigID == currentID {
-			out = append(out, source)
-		}
-	}
-	return out, nil
+	return s.store.ListLiveSources()
 }
 
-// LiveChannels loads and parses every enabled in-scope live source
+func (s *Service) ImportLiveSources(ctx context.Context, rawURL string) error {
+	if s.store == nil {
+		return ErrNoStore
+	}
+	_, err := importer.Import(ctx, s.store, rawURL, importer.Options{Kind: importer.Live, Fetch: s.fetch})
+	return err
+}
+
+func (s *Service) SetLiveSourceEnabled(id int64, enabled bool) error {
+	if s.store == nil {
+		return ErrNoStore
+	}
+	return s.store.SetLiveSourceEnabled(id, enabled)
+}
+
+func (s *Service) DeleteLiveSource(id int64) error {
+	if s.store == nil {
+		return ErrNoStore
+	}
+	return s.store.DeleteLiveSource(id)
+}
+
+// LiveChannels loads and parses every enabled live source
 // (config.LivePlaylist: fetch → M3U/TXT parse, logo template and
 // header merge included), marking favorites. One source failing
 // never discards the others: failures land in Result.Failed and are

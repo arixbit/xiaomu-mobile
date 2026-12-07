@@ -293,24 +293,6 @@ func iconSearch(p *ui.Path, r ui.Rect) {
 	p.LineTo(x, y)
 }
 
-func iconFilm(p *ui.Path, r ui.Rect) {
-	// rect x3 y4 w18 h16 rx2 + film perforations
-	x, y := pt(r, 3, 4)
-	p.MoveTo(x, y)
-	x, y = pt(r, 21, 4)
-	p.LineTo(x, y)
-	x, y = pt(r, 21, 20)
-	p.LineTo(x, y)
-	x, y = pt(r, 3, 20)
-	p.LineTo(x, y).Close()
-	for _, seg := range [][4]float32{{7, 4, 7, 20}, {17, 4, 17, 20}, {3, 9, 7, 9}, {3, 15, 7, 15}, {17, 9, 21, 9}, {17, 15, 21, 15}} {
-		x, y = pt(r, seg[0], seg[1])
-		p.MoveTo(x, y)
-		x, y = pt(r, seg[2], seg[3])
-		p.LineTo(x, y)
-	}
-}
-
 func iconLayers(p *ui.Path, r ui.Rect) {
 	// M12 3l9 5-9 5-9-5z; M3 13l9 5 9-5
 	x, y := pt(r, 12, 3)
