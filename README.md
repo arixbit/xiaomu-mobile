@@ -1,54 +1,136 @@
-# 小幕移动版（Xiaomu Mobile）
+<p align="center">
+  <img src="resources/icon.png" width="120" alt="小幕图标">
+</p>
 
-小幕的手机版，用 [MyGo](https://mygo.run) 移动端写，和桌面版
-[xiaomu-desktop](https://github.com/arixbit/xiaomu-desktop) 是姊妹项目：
-核心逻辑（源解析、本地代理、弹幕等）从桌面版移植，手机界面按已定稿的
-交互原型新写。两个仓库独立演进、各自发版。
+<h1 align="center">小幕移动版 Xiaomu Mobile</h1>
 
-小幕只是播放器。它不提供、不收录、不分发任何影视内容。配置和规则由
-使用者自己提供，使用后果也由使用者自己承担。
+<p align="center">一个入口，聚合你的所有片源。</p>
 
-## 分发口径
+<p align="center">
+  小幕移动版是一款原生手机播放器。导入自备的 TVBox 配置或 IPTV 频道表后，可以跨站搜索、选集、续播和看直播。横屏播放时，可以边看片边选集或调弹幕。小幕不内置片源或默认配置，片源由使用者自己提供。
+</p>
 
-不上任何应用商店，不交 Apple 开发者年费：
+<p align="center">
+  <a href="https://github.com/arixbit/xiaomu-mobile/releases"><img src="https://img.shields.io/github/v/release/arixbit/xiaomu-mobile?include_prereleases" alt="最新测试版"></a>
+  <img src="https://img.shields.io/badge/Android-8.0%2B%20ARM64-3DDC84?logo=android&amp;logoColor=white" alt="Android 8.0+ ARM64">
+  <a href="docs/ios-sideload.md"><img src="https://img.shields.io/badge/iOS-self--signing%20pending-555555?logo=apple" alt="iOS 自签包待发布"></a>
+  <a href="https://github.com/arixbit/xiaomu-mobile/actions/workflows/ci.yml"><img src="https://github.com/arixbit/xiaomu-mobile/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI 状态"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/arixbit/xiaomu-mobile" alt="开源协议"></a>
+</p>
 
-- **Android**：GitHub Releases 直发 APK，用户自己装。
-- **iOS**：发未签名 IPA，用户用自己的免费 Apple ID 自签安装
-  （SideStore / AltStore / Sideloadly，免费签名 7 天过期）。
+**小幕桌面版**　移动版从桌面版移植了片源解析、本地播放代理和弹幕核心，并为触屏重新设计了界面。两端各自独立安装、运行和发版。想在 macOS、Windows 或 Linux 上使用，见 [小幕桌面版](https://github.com/arixbit/xiaomu-desktop)。
 
-## 当前状态
+## 功能
 
-Android 测试版支持导入自备配置、搜索与播放、选集、续播和弹幕。
-安装需要支持 ARM64 的 Android 8.0 或以上设备。到 [GitHub Releases](https://github.com/arixbit/xiaomu-mobile/releases)
-下载 APK，打开后按系统提示安装。后续可在「设置 → 检查更新」找到新包。
-本轮测试从 `v0.0.2` 起使用固定签名。
-iOS 安装请等待真机自签包，当前进度见 [验证记录](docs/phase0.md)。
+- **自备片源**　粘贴配置链接或扫码导入 TVBox 配置，可保存和切换多套配置。
+- **跨站搜索**　在主页输入片名，各来源的结果陆续显示，同名影片会合并展示。
+- **选集与续播**　在播放页换来源、切线路或选集。首页「继续观看」可以接着上次的进度播放。
+- **触屏播放**　横竖屏均支持左右拖动画面调进度，右侧长按临时 2 倍速，左侧长按连续回退。横屏提供 10 秒快进、快退和锁屏。
+- **弹幕匹配**　可按片名和集数手动搜索，结果显示来源图标与可加载数量，选中后显示当前来源、片名和总数。
+- **IPTV 直播**　导入自备的 M3U 或 TXT 频道表，按分组浏览和收藏频道。
 
-已定方向（细节见 AGENTS.md）：
+**快速上手**　在「设置 → 源管理 → 导入配置」添加自备配置，再回到「主页」搜索片名。看直播则在「直播」页点「导入频道表」。
 
-- Android 版必须支持 jar 蜘蛛（Kotlin DexClassLoader 桥），iOS 物理上
-  跑不了 dex，明确不支持。
-- JS 蜘蛛（drpy2）引擎尽力而为，开发时验证。
-- 第一版不做 Emby、不做备份/恢复入口、不做导出日志入口
-  （数据格式与本地日志保留）。
+**测试版范围**　小幕移动版专注于在线播放，产品范围不含本地视频播放、字幕功能和手动切换音轨。第一版暂不提供 Emby、备份与恢复界面或日志导出。
 
-## 构建（开发用）
+## 下载与安装
 
-需要 Go 与 mygo CLI：
+### Android
+
+当前发布的是 [**v0.0.2 安卓测试版**](https://github.com/arixbit/xiaomu-mobile/releases/tag/v0.0.2)，需要 Android 8.0 或以上版本和 ARM64 设备。
+
+1. 到 [GitHub Releases](https://github.com/arixbit/xiaomu-mobile/releases) 下载 APK。发布页附有 `SHA256SUMS` 校验文件。
+2. 在手机上打开 APK，按系统提示安装。如果系统询问，允许当前浏览器或文件管理器安装此来源的应用。
+3. 后续在「设置 → 检查更新」查找新版，下载 APK 后由 Android 系统完成安装。
+
+安卓版本通过 GitHub 直发 APK。自 `v0.0.2` 起，发布包使用固定签名，以支持后续覆盖升级。
+
+### iPhone 与 iPad
+
+CI 已能构建 iOS 模拟器版本。真机 IPA 将在免费账号自签、安装、续签和播放验证通过后发布。项目不走 App Store，届时提供未签名 IPA，由用户用自己的免费 Apple Account 签名安装。见 [iOS 自签说明](docs/ios-sideload.md)。
+
+## 界面预览
+
+<table>
+  <tr>
+    <th>竖屏弹幕匹配</th>
+    <th>横屏选集</th>
+  </tr>
+  <tr>
+    <td width="33%"><a href="docs/screenshots/danmaku-portrait.png?raw=true"><img src="docs/screenshots/danmaku-portrait.png" alt="竖屏弹幕匹配，顶部展示当前来源，候选项展示平台图标和弹幕数量"></a></td>
+    <td width="67%"><a href="docs/screenshots/episodes-landscape.png?raw=true"><img src="docs/screenshots/episodes-landscape.png" alt="横屏播放画面与右侧选集分栏"></a></td>
+  </tr>
+</table>
+
+界面示意图使用示例片名、分集和弹幕数量。点图可查看原图。
+
+## 常见问题
+
+**安装后没有影片？** 小幕的片源由用户自己提供。导入配置后，先确认配置可以访问并含有可用站点，再到主页搜索。
+
+**播放卡住或失败？** 在播放页换一条线路或来源，也可以重新选择当前分集。片源是否可播取决于来源本身和设备支持的媒体格式。
+
+**弹幕没显示？** 先检查播放页的「弹」按钮，再到弹幕匹配页手动搜索。集数留空可搜索全部分集。候选数量会随着请求完成逐项显示。
+
+**怎么更新？** 在「设置 → 检查更新」查看新版本，也可从 [GitHub Releases](https://github.com/arixbit/xiaomu-mobile/releases) 手动下载。下载后按 Android 系统提示完成安装。
+
+**我的数据存在哪？** 配置、历史、收藏和播放偏好保存在本机。搜索、播放和弹幕匹配会访问对应服务。小幕不做遥测。
+
+## 参与开发
+
+欢迎通过 [Issues](https://github.com/arixbit/xiaomu-mobile/issues) 反馈问题，也欢迎提交 PR。报告问题时请写明手机型号、系统版本和复现步骤，省略配置地址、账号和其他凭证。
+
+移动版用 Go 和 [MyGo](https://github.com/egoist/mygo) 构建界面与安装包，播放由 MyGo 官方 videoplayer 插件驱动，媒体请求经本机代理转发。JS 规则由 Goja 执行，Android 的 jar 蜘蛛通过 Kotlin 桥接。
 
 ```sh
-go install github.com/egoist/mygo/cmd/mygo@latest
-mygo doctor            # 查本机构建环境
-sh scripts/mygo-android.sh dev -platform android   # 安卓真机/模拟器（需 Android SDK）
-mygo dev -platform ios       # iOS 模拟器（需 Mac + Xcode）
-sh scripts/mygo-android.sh build -platform android # 出 APK/AAB 到 dist/
-mygo build -platform ios     # 出 IPA 到 dist/（需 Mac + Xcode）
+go install github.com/egoist/mygo/cmd/mygo@v0.11.1
+mygo doctor
+sh scripts/mygo-android.sh dev -platform android
+sh scripts/mygo-android.sh build -platform android
+mygo build -platform ios/simulator
+go test ./...
+go vet ./...
 ```
 
-Android 构建入口给固定版本的 MyGo 应用本地补丁，包含播放代理的 HTTP 放行、原生窗口背景色，以及降低滚动卡顿的 OpenGL ES 着色路径。
+Android 构建需要 SDK、NDK 和 JDK。仓库脚本会应用针对当前 MyGo 版本的 Android 补丁。iOS 模拟器构建需要 macOS 与 Xcode。
 
-桌面 GOOS 下 `go build ./...` 可做编译检查。
+- [开发与提交约定](AGENTS.md)
+- [移动端验证记录](docs/phase0.md)
+- [片源接口](docs/source-interface.md)与[本机数据结构](docs/schema-v1.md)
+- [CI 与移动端构建记录](https://github.com/arixbit/xiaomu-mobile/actions)
+
+## 致谢
+
+- [小幕桌面版](https://github.com/arixbit/xiaomu-desktop)提供了片源解析、本地代理、弹幕核心与交互参考。
+- [MyGo](https://github.com/egoist/mygo)与 Egoist 提供了原生界面和移动端构建工具。
+- 弹幕来源标识来自社区图标集，见[平台标识来源与许可](docs/danmaku-platform-marks.md)。
+
+## 详细功能说明
+
+<details>
+<summary>展开查看详细功能说明</summary>
+
+- **配置与规则**　点播主要使用用户导入的 TVBox 配置。移动版实现了 XML/JSON CMS、drpy2 JS、XBPQ 等规则。Android 已接入 jar 蜘蛛桥，iOS 不支持 jar 蜘蛛。drpy2 和 jar 的可用性取决于具体规则与宿主依赖。
+- **播放与手势**　横拖时先预览目标时间，松手才跳转。左右长按分别临时快进和回退，松手恢复原倍速。横屏打开选集或弹幕设置时，右侧面板与视频并排显示。
+- **弹幕**　可以使用片源提供的弹幕，也可按片名和集数匹配。支持弹幕密度、字号、不透明度、延迟偏移和防挡字幕。也可以配置自己的弹弹play兼容服务。
+- **直播**　支持自备 M3U 和 TXT 频道列表。
+
+</details>
 
 ## 许可证
 
-MIT，见 [LICENSE](LICENSE)。
+除另有声明的第三方材料外，小幕移动版采用 [MIT 许可证](LICENSE)。
+
+## 免责声明
+
+小幕只是播放器。它不提供、不收录、不分发任何影视内容。配置和规则由使用者自己提供，使用后果也由使用者自己承担。
+
+## Star History
+
+<a href="https://star-history.com/#arixbit/xiaomu-mobile&amp;Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=arixbit/xiaomu-mobile&amp;type=Date&amp;theme=dark">
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=arixbit/xiaomu-mobile&amp;type=Date">
+    <img alt="小幕移动版 GitHub Star 历史" src="https://api.star-history.com/svg?repos=arixbit/xiaomu-mobile&amp;type=Date">
+  </picture>
+</a>
