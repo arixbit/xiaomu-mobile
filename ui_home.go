@@ -5,10 +5,13 @@ package main
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
@@ -23,7 +26,9 @@ type homeState struct {
 	hotLoading bool
 	hotErr     string
 
-	notice string
+	resumeRequest uint64
+	resumeNotice  string
+	resumeTitle   string
 }
 
 // loadHome kicks the first data loads (continue watching + hot
@@ -69,15 +74,27 @@ func (s *shell) loadHot() {
 func (s *shell) homeView(c *ui.Context) {
 	ui.Column(c).Fill().Children(func() {
 		s.homeHeader(c)
-		if s.home.notice != "" {
-			ui.Text(c, s.home.notice).FontSize(13).TextColor(colAccentLt).
-				Background(colAccentSft).Radius(8).Padding(8, 12).Margin(8, 16, 0, 16)
-		}
+		s.showResumeNotice(c)
 		pageScroll(c).Children(func() {
 			ui.Column(c).FillWidth().Padding(0, 0, tabPageBottomPadding, 0).Children(func() {
 				s.homeSections(c)
 			})
 		})
+	})
+}
+
+func (s *shell) showResumeNotice(c *ui.Context) {
+	if s.home.resumeNotice == "" {
+		return
+	}
+	ui.Column(c).FillWidth().AlignItems(ui.Start).Gap(6).Background(colAccentSft).
+		Radius(8).Padding(8, 12).Margin(8, 16, 0, 16).Children(func() {
+		ui.Text(c, s.home.resumeNotice).FontSize(13).TextColor(colAccentLt)
+		if s.home.resumeTitle != "" && ui.Button(c, "搜索同名影片").Clicked() {
+			title := s.home.resumeTitle
+			s.home.resumeNotice, s.home.resumeTitle = "", ""
+			s.searchTitle(title)
+		}
 	})
 }
 
@@ -175,24 +192,42 @@ func (s *shell) cwCardView(c *ui.Context, card cwCard) {
 // resumes directly). The entry is resolved from the stored key;
 // a gone site/config degrades to a notice.
 func (s *shell) resumeCard(card cwCard) {
+	s.home.resumeRequest++
+	request, fromSearch := s.home.resumeRequest, s.search.open
+	s.home.resumeTitle = strings.TrimSpace(card.Title)
+	s.home.resumeNotice = ""
 	if card.VideoID == "" || card.EntryKey == "" {
-		s.home.notice = "这条记录缺少站点信息，先搜一下再看"
+		s.home.resumeNotice = "这条记录缺少原片源信息"
 		return
 	}
-	s.home.notice = ""
 	go func() {
 		entry, err := s.svc.EntryByKey(card.ConfigID, card.EntryKey)
-		if err != nil {
-			s.update(func() { s.home.notice = "这个源已经不在了，去设置里看看配置" })
-			return
-		}
-		detail, err := s.svc.Detail(context.Background(), card.ConfigID, entry, card.VideoID)
-		s.update(func() {
+		var detail catalog.Detail
+		message := ""
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			message = "原片源已不可用"
+		case err != nil:
+			message = "原片源信息读取失败"
+		default:
+			detail, err = s.svc.Detail(context.Background(), card.ConfigID, entry, card.VideoID)
 			if err != nil {
-				s.home.notice = detailErrorText(err)
+				message = detailErrorText(err)
+			}
+		}
+		s.update(func() {
+			if s.home.resumeRequest != request || s.tab != tabHome || s.search.open != fromSearch || s.detail != nil || s.player != nil {
+				return
+			}
+			if message != "" {
+				s.home.resumeNotice = message
 				return
 			}
 			lineIdx, epIdx := resumeSelection(detail, storeHistoryOf(card), true)
+			if lineIdx >= len(detail.Sources) || epIdx >= len(detail.Sources[lineIdx].Episodes) {
+				s.home.resumeNotice = "原片源没有可播剧集"
+				return
+			}
 			p := &playerState{
 				title: detail.Name, pic: detail.Pic, detail: detail,
 				sources: []detailSource{{

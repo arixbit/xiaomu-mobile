@@ -28,9 +28,8 @@ type searchState struct {
 	query        string
 	pendingFocus bool
 
-	mode       int
-	filter     int // 0 全部 / 1 只看我的库 / 2 有弹幕 (prototype示意，未接过滤）
-	filterNote string
+	mode      int
+	submitted string
 
 	searching    bool
 	searchDone   bool
@@ -76,6 +75,7 @@ func (q *searchState) prepareResults() {
 
 // openSearch enters the search page (home search box tap).
 func (s *shell) openSearch() {
+	s.home.resumeRequest++
 	s.search.open = true
 	s.search.pendingFocus = true
 	s.loadSearchHistory()
@@ -83,6 +83,7 @@ func (s *shell) openSearch() {
 
 // closeSearch returns to the home tab, cancelling any live search.
 func (s *shell) closeSearch() {
+	s.home.resumeRequest++
 	s.cancelSearch()
 	s.search.open = false
 }
@@ -113,6 +114,7 @@ func (s *shell) runSearch() {
 	if keyword == "" {
 		return
 	}
+	s.home.resumeRequest++
 	if s.search.searchCancel != nil {
 		s.search.searchCancel()
 	}
@@ -124,8 +126,7 @@ func (s *shell) runSearch() {
 	s.search.resultRows = [2][]searchResultRow{}
 	s.search.total, s.search.searchCfgID = 0, 0
 	s.search.searchErr = ""
-	s.search.filterNote = ""
-	go func() { _ = s.svc.RecordSearch(keyword) }()
+	s.search.submitted = keyword
 	s.search.searchCancel = background(func(ctx context.Context) {
 		if cfg, err := s.svc.CurrentConfig(); err == nil {
 			sites, _ := s.svc.Sites(cfg.ID)
@@ -148,6 +149,7 @@ func (s *shell) runSearch() {
 			s.update(func() {
 				if ctx.Err() == nil {
 					s.search.groups = append(s.search.groups, g)
+					s.search.total = r.Total
 				}
 			})
 		})
@@ -163,8 +165,7 @@ func (s *shell) runSearch() {
 	})
 }
 
-// searchTitle opens the search page pre-filled with one title and
-// searches it for a favorite with no saved source.
+// searchTitle opens the search page and finds available sources for a title.
 func (s *shell) searchTitle(title string) {
 	s.tab = tabHome
 	s.search.query = title
@@ -221,6 +222,7 @@ func (s *shell) searchView(c *ui.Context) {
 
 // searchIdle: history chips, hot-search chips, continue-watching.
 func (s *shell) searchIdle(c *ui.Context) {
+	s.showResumeNotice(c)
 	if len(s.search.history) > 0 {
 		ui.Text(c, "搜索历史").FontSize(16).Bold().TextColor(colText).
 			TextShadow(0, 1, 4, colTextSh).Padding(16, 16, 4, 16)
@@ -262,22 +264,20 @@ func (s *shell) searchResults(c *ui.Context) {
 	q.prepareResults()
 	mode := q.mode
 	rows := q.resultRows[mode]
-	if q.searchErr != "" {
-		rows = nil
-	}
+	groups, titles := q.groups, q.resultTitles
 	ui.List(c.Key(mode), nil, len(rows)+2).FillWidth().Grow(1).Basis(0).MinHeight(0).Rows(func(row ui.ListRow) {
 		c, i := row.Context, row.Index
 		switch {
 		case i == 0:
-			s.searchResultHeader(c, mode, len(rows))
+			s.searchResultHeader(c, mode)
 		case i == len(rows)+1:
 			ui.Box(c).Height(16)
 		default:
 			item := rows[i-1]
 			if mode == searchModeSrc {
-				s.searchGroupedRow(c, q.groups[item.group], item.item)
+				s.searchGroupedRow(c, groups[item.group], item.item)
 			} else {
-				tg := q.resultTitles[item.group]
+				tg := titles[item.group]
 				if item.item < 0 {
 					s.searchTitleRow(c, tg)
 				} else {
@@ -288,10 +288,13 @@ func (s *shell) searchResults(c *ui.Context) {
 	})
 }
 
-func (s *shell) searchResultHeader(c *ui.Context, mode, rows int) {
+func (s *shell) searchResultHeader(c *ui.Context, mode int) {
 	// Mode chips + status line (prototype searchMain header).
-	timeouts := 0
+	timeouts, failures := 0, 0
 	for _, g := range s.search.groups {
+		if g.Failure != "" {
+			failures++
+		}
 		if g.Timeout {
 			timeouts++
 		}
@@ -306,36 +309,36 @@ func (s *shell) searchResultHeader(c *ui.Context, mode, rows int) {
 		ui.Text(c, searchStatusText(s.search.total, len(s.search.groups), timeouts, s.search.searchDone)).
 			FontSize(11).TextColor(colMuted).TextAlign(ui.End).MaxLines(2).MaxWidthPercent(100).Grow(1).Shrink(0)
 	})
-	// Filter chips (prototype示意； real filtering not wired yet).
-	ui.Row(c).FillWidth().Padding(10, 16, 0, 16).Gap(8).Children(func() {
-		labels := []string{"全部", "只看我的库", "有弹幕"}
-		for i, label := range labels {
-			if chip(c.Key(i), label, s.search.filter == i).Clicked() {
-				s.search.filter = i
-				if i == 0 {
-					s.search.filterNote = ""
-				} else {
-					s.search.filterNote = "这个筛选下一步接，先按全部显示"
-				}
+	count := len(s.search.resultTitles)
+	if s.search.searchDone {
+		message := s.search.searchErr
+		if message == "" {
+			switch {
+			case failures > 0 && failures == len(s.search.groups):
+				message = "所有片源搜索失败"
+			case failures > 0 && count == 0:
+				message = "已响应的片源没搜到结果，其余片源搜索失败"
+			case failures > 0:
+				message = "部分片源搜索失败"
+			case count == 0 && len(s.search.groups) == 0:
+				message = "当前配置没有可搜索的片源"
+			case count == 0:
+				message = "没搜到结果，换个词试试"
 			}
 		}
-	})
-	if s.search.filterNote != "" {
-		ui.Text(c, s.search.filterNote).FontSize(12).TextColor(colMuted).Padding(8, 16, 0, 16)
-	}
-	if s.search.searchErr != "" {
-		ui.Text(c, s.search.searchErr).FontSize(14).TextColor(colMuted).Padding(16, 16)
-		return
-	}
-	if rows == 0 {
-		if s.search.searchDone {
-			ui.Text(c, "没搜到结果，换个词试试").FontSize(14).TextColor(colMuted).Padding(16, 16)
+		if message != "" {
+			ui.Column(c).FillWidth().Padding(10, 16).Gap(6).AlignItems(ui.Start).Children(func() {
+				ui.Text(c, message).FontSize(13).TextColor(colMuted)
+				if failures > 0 && ui.Button(c, "重试搜索").Clicked() {
+					s.search.query = s.search.submitted
+					s.runSearch()
+				}
+			})
 		}
-		return
 	}
-	if mode == searchModeAgg {
+	if mode == searchModeAgg && count > 0 {
 		ui.Row(c).FillWidth().Padding(16, 16, 4, 16).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, fmt.Sprintf("找到 %d 部", len(s.search.resultTitles))).FontSize(16).Bold().TextColor(colText).
+			ui.Text(c, fmt.Sprintf("找到 %d 部", count)).FontSize(16).Bold().TextColor(colText).
 				TextShadow(0, 1, 4, colTextSh).Shrink(0)
 			ui.Text(c, "同名已合并 · 点源直接进，里面可换源").FontSize(12).TextColor(colMuted).
 				TextAlign(ui.End).MaxLines(2).Grow(1).Basis(0).MinWidth(0)

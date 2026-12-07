@@ -43,6 +43,8 @@ type shell struct {
 	detail *detailState
 	player *playerState
 	scan   *scanState
+
+	favoriteWrites map[string]*detailFavoriteWrite
 }
 
 func newShell(svc *app.Service, pb *playback.Service) *shell {

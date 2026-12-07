@@ -126,6 +126,9 @@ func (p *playerState) finishPictureGesture(now time.Time, engine picturePlayback
 		p.reanchorPlayback(now)
 		if !p.vp.Ended && p.vp.Error == "" {
 			// Setting a positive rate also resumes the player after rewind.
+			if p.pictureInput.mode == pictureRewind && p.playRequested() {
+				p.bufferAfter = now.Add(playerStartBufferDelay)
+			}
 			engine.SetRate(p.rate)
 		}
 	}
@@ -141,6 +144,10 @@ func (p *playerState) playbackTarget(pos time.Duration) time.Duration {
 
 func (p *playerState) seekPlayback(engine picturePlayback, pos time.Duration) {
 	pos = p.playbackTarget(pos)
+	now := time.Now()
+	if p.bufferAfter.After(now) {
+		p.bufferAfter = now.Add(playerStartBufferDelay)
+	}
 	p.seekPos = pos.Seconds()
 	engine.Seek(pos)
 }
