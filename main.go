@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	_ "github.com/arixbit/xiaomu-mobile/apkinstall"
 	"github.com/arixbit/xiaomu-mobile/internal/app"
 	"github.com/arixbit/xiaomu-mobile/internal/logging"
 	"github.com/arixbit/xiaomu-mobile/internal/secrets"
