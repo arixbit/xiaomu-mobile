@@ -51,18 +51,17 @@ CI 已能构建 iOS 模拟器版本。真机 IPA 将在免费账号自签、安�
 
 ## 界面预览
 
-<table>
-  <tr>
-    <th>竖屏弹幕匹配</th>
-    <th>横屏选集</th>
-  </tr>
-  <tr>
-    <td width="33%"><a href="docs/screenshots/danmaku-portrait.png?raw=true"><img src="docs/screenshots/danmaku-portrait.png" alt="竖屏弹幕匹配，顶部展示当前来源，候选项展示平台图标和弹幕数量"></a></td>
-    <td width="67%"><a href="docs/screenshots/episodes-landscape.png?raw=true"><img src="docs/screenshots/episodes-landscape.png" alt="横屏播放画面与右侧选集分栏"></a></td>
-  </tr>
-</table>
+### 横屏播放与选集
 
-界面示意图使用示例片名、分集和弹幕数量。点图可查看原图。
+![播放画面里一列火车驶过山湖，弹幕叠在画面上，右侧选集面板高亮第 3 集](docs/screenshots/episodes-landscape.webp)
+
+### 竖屏弹幕匹配
+
+<p align="center">
+  <img src="docs/screenshots/danmaku-portrait.webp" width="360" alt="竖屏上方是山湖列车的播放画面，下方展示当前弹幕来源、总数和其他匹配结果">
+</p>
+
+预览由小幕界面渲染，播放画面为生成的演示素材，片名和弹幕数据均为示例。
 
 ## 常见问题
 
