@@ -8,8 +8,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -175,4 +177,90 @@ func TestDownloadPosterHTTPError(t *testing.T) {
 	if _, err := posters.download(srv.URL+"/x.jpg", 200); err == nil {
 		t.Fatal("expected error")
 	}
+}
+
+func TestPosterDiskReusesOneOriginalAfterMemoryEviction(t *testing.T) {
+	const cover = "https://example.com/cover.jpg"
+	var data bytes.Buffer
+	if err := jpeg.Encode(&data, image.NewGray(image.Rect(0, 480, 320, 960)), nil); err != nil {
+		t.Fatal(err)
+	}
+	requests := 0
+	client := &http.Client{Transport: posterRoundTripper(func(r *http.Request) (*http.Response, error) {
+		requests++
+		header := http.Header{}
+		if r.URL.Path == "/private.jpg" {
+			header.Set("Cache-Control", "private, no-store")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(bytes.NewReader(data.Bytes()))}, nil
+	})}
+	dir := t.TempDir()
+	first := &posterCache{diskDir: dir, client: client}
+	if _, err := first.download(cover, 150); err != nil {
+		t.Fatal(err)
+	}
+
+	// An empty bitmap cache, as after eviction or reopening the app.
+	next := &posterCache{diskDir: dir, client: client}
+	src, err := next.download(cover, 1080)
+	if err != nil || src == nil {
+		t.Fatalf("cached hero: %v", err)
+	}
+	if w, h := src.(*ui.Bitmap).Size(); w != 320 || h != 480 || requests != 1 {
+		t.Fatalf("hero size %dx%d, requests %d; expected the original from disk", w, h, requests)
+	}
+
+	path := next.posterDiskPath(cover)
+	if err := os.WriteFile(path, []byte("not an image"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(time.Hour)
+	if err := os.Chtimes(path, future, future); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := next.download(cover, 150); err != nil || requests != 2 {
+		t.Fatalf("an unreadable file should be replaced by a download: requests=%d, err=%v", requests, err)
+	}
+	const privateCover = "https://example.com/private.jpg"
+	for range 2 {
+		if _, err := next.download(privateCover, 150); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(next.posterDiskPath(privateCover)); !os.IsNotExist(err) || requests != 4 {
+		t.Fatalf("no-store covers should never be written to disk: requests=%d, err=%v", requests, err)
+	}
+}
+
+func TestPosterConcurrentSizesShareOneDownload(t *testing.T) {
+	var data bytes.Buffer
+	if err := jpeg.Encode(&data, image.NewGray(image.Rect(0, 0, 12, 20)), nil); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		calls := make(chan struct{}, 2)
+		release := make(chan struct{})
+		cache := &posterCache{client: &http.Client{Transport: posterRoundTripper(func(*http.Request) (*http.Response, error) {
+			calls <- struct{}{}
+			<-release
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(data.Bytes()))}, nil
+		})}}
+		for _, size := range []int{10, 20} {
+			go func() {
+				src, err := cache.download("https://example.com/shared.jpg", size)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if _, height := src.(*ui.Bitmap).Size(); height != size {
+					t.Errorf("decoded %d pixels high, want %d", height, size)
+				}
+			}()
+		}
+		synctest.Wait()
+		close(release)
+		if got := len(calls); got != 1 {
+			t.Errorf("made %d requests for two sizes of one cover", got)
+		}
+	})
 }

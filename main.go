@@ -11,6 +11,7 @@ package main
 import (
 	"errors"
 	"log"
+	"path/filepath"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -76,6 +77,9 @@ func main() {
 
 	sh := newShell(a.Service, a.Playback)
 	mygo.App.WhenReady(func() {
+		if cacheDir, err := mygo.App.Path(mygo.PathCache); err == nil && cacheDir != "" {
+			posters.diskDir = filepath.Join(cacheDir, "posters")
+		}
 		mygo.SystemBars.SetStyle(mygo.BarStyleLight)
 		sh.win = mygo.NewWindow(mygo.WindowOptions{
 			Title:           "小幕",

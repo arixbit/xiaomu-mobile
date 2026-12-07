@@ -4,13 +4,15 @@
 // render-on-update shell — slow CDNs lost the race and covers stayed
 // placeholders. This loader fetches once per URL (browser UA +
 // same-origin Referer for anti-hotlink CDNs), decodes, keeps the
-// bitmap in memory, and asks the shell to redraw when it lands.
+// bitmap in memory, saves reusable originals on disk, and asks the
+// shell to redraw when the cover lands.
 // Failures are logged once per URL.
 package main
 
 import (
 	"container/list"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -31,13 +33,23 @@ type posterEntry struct {
 }
 
 type posterCache struct {
-	mu      sync.Mutex
-	entries map[string]*posterEntry
-	client  *http.Client
-	loads   chan struct{}
-	recent  list.List
-	bytes   int
-	pending int
+	mu       sync.Mutex
+	entries  map[string]*posterEntry
+	client   *http.Client
+	loads    chan struct{}
+	recent   list.List
+	bytes    int
+	pending  int
+	requests map[string]*posterRequest
+
+	diskDir string
+	diskMu  sync.Mutex
+}
+
+type posterRequest struct {
+	done chan struct{}
+	data []byte
+	err  error
 }
 
 var posters = &posterCache{
@@ -144,11 +156,58 @@ func (p *posterCache) fetch(rawURL, key string, maxSide int, window ui.Services)
 }
 
 func (p *posterCache) download(rawURL string, maxSide int) (ui.ImageSource, error) {
+	// The hero and thumbnail use separate decoded sizes of the same original.
+	p.mu.Lock()
+	if request := p.requests[rawURL]; request != nil {
+		p.mu.Unlock()
+		<-request.done
+		if request.err != nil {
+			return nil, request.err
+		}
+		return decodePoster(request.data, maxSide)
+	}
+	request := &posterRequest{done: make(chan struct{})}
+	if p.requests == nil {
+		p.requests = make(map[string]*posterRequest)
+	}
+	p.requests[rawURL] = request
+	p.mu.Unlock()
+
+	data, src, err := p.loadPoster(rawURL, maxSide)
+	p.mu.Lock()
+	request.data, request.err = data, err
+	delete(p.requests, rawURL)
+	close(request.done)
+	p.mu.Unlock()
+	return src, err
+}
+
+func (p *posterCache) loadPoster(rawURL string, maxSide int) ([]byte, ui.ImageSource, error) {
+	path := p.posterDiskPath(rawURL)
+	if data := readPosterFile(path); data != nil {
+		if src, err := decodePoster(data, maxSide); err == nil {
+			return data, src, nil
+		}
+	}
+	data, expires, err := p.fetchPosterBytes(rawURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	src, err := decodePoster(data, maxSide)
+	if err == nil && path != "" && !expires.IsZero() {
+		p.savePosterFile(path, data, expires)
+	}
+	return data, src, err
+}
+
+const posterBodyLimit = 12 << 20
+
+func (p *posterCache) fetchPosterBytes(rawURL string) ([]byte, time.Time, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	req.Header.Set("User-Agent", posterUA)
 	if u, err := url.Parse(rawURL); err == nil && u.Host != "" {
@@ -156,16 +215,23 @@ func (p *posterCache) download(rawURL string, maxSide int) (ui.ImageSource, erro
 	}
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, &posterHTTPError{status: resp.StatusCode}
+		return nil, time.Time{}, &posterHTTPError{status: resp.StatusCode}
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 12<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, posterBodyLimit+1))
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
+	if len(data) > posterBodyLimit {
+		return nil, time.Time{}, errors.New("poster response exceeds size limit")
+	}
+	return data, posterExpiry(resp.Header, time.Now()), nil
+}
+
+func decodePoster(data []byte, maxSide int) (ui.ImageSource, error) {
 	if maxSide <= 0 {
 		maxSide = 450
 	}

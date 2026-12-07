@@ -67,6 +67,7 @@ type playerState struct {
 	player       *videoplayer.Player
 	vp           videoplayer.State
 	bufferAfter  time.Time // zero when playback is not requested
+	bufferSpeed  bufferDownloadSample
 	opening      bool
 	openErr      string
 	recorder     *playback.Recorder
@@ -389,6 +390,7 @@ func (s *shell) applyPlayerSource(p *playerState, ctx context.Context, detail ca
 func (s *shell) teardownEngine(p *playerState) {
 	p.pictureInput = pictureGesture{}
 	p.bufferAfter = time.Time{}
+	p.bufferSpeed = bufferDownloadSample{}
 	p.updateScreenAwake(videoplayer.State{}, mygo.Power.KeepAwake)
 	if p.recorder != nil {
 		p.recorder.Finish(p.vp.Position.Seconds(), p.vp.Duration.Seconds(), p.vp.Ended)
@@ -524,10 +526,6 @@ func (s *shell) playerView(c *ui.Context) {
 	// 16:9 stage starts on the gradient rather than under the clock.
 	s.playerStage(c, p, false)
 	if s.player != p {
-		return
-	}
-	if p.panel == panelDanmaku || p.panel == panelMore {
-		s.portraitDanmaku(c, p)
 		return
 	}
 	// The indicator is an overlay, so a visible bar slices the
@@ -1134,7 +1132,7 @@ func (s *shell) toggleDanmaku(p *playerState) {
 }
 
 // playerBelow is the portrait page under the stage: title, the
-// danmaku capsule, episodes and sources (index-v2.html).
+// danmaku capsule, episodes and either sources or danmaku matching.
 func (s *shell) playerBelow(c *ui.Context, p *playerState) {
 	if p.live {
 		ui.Text(c, "直播").FontSize(13).TextColor(colMuted).Padding(14, 16, 0, 16)
@@ -1146,7 +1144,11 @@ func (s *shell) playerBelow(c *ui.Context, p *playerState) {
 		s.playerDanmakuCapsule(c, p)
 	})
 	s.playerEpisodes(c, p)
-	s.playerSources(c, p)
+	if p.panel == panelDanmaku || p.panel == panelMore {
+		s.portraitDanmaku(c, p)
+	} else {
+		s.playerSources(c, p)
+	}
 }
 
 func (s *shell) playerDanmakuCapsule(c *ui.Context, p *playerState) {
@@ -1320,7 +1322,7 @@ func landscapeFrameBottom(bottom float32) float32 {
 func (s *shell) landscapeDrawer(c *ui.Context, p *playerState, pictureWidth float32) {
 	_, right, bottom, _ := c.SafeArea()
 	const gutter = 8
-	title := "弹幕匹配"
+	title := danmakuMatchTitle
 	if p.panel == panelEpisodes {
 		title = "选集"
 	}
@@ -1361,14 +1363,16 @@ func (s *shell) fullscreenPanel(c *ui.Context, p *playerState) {
 	})
 }
 
-// portraitDanmaku lays the match and settings on the page gradient,
-// below the picture, the same way the episode list does.
+const danmakuMatchTitle = "弹幕匹配"
+
+// portraitDanmaku takes the sources' place below the episode list.
 func (s *shell) portraitDanmaku(c *ui.Context, p *playerState) {
 	_, right, _, left := c.SafeArea()
-	ui.Column(c).FillWidth().Grow(1).Basis(0).MinHeight(0).
+	ui.Column(c.Key("portrait-danmaku")).FillWidth().Margin(10, 0, 0, 0).
+		BorderWidth(1, 0, 0, 0).BorderColor(colLineSoft).
 		Padding(8, 16+right, 12, 16+left).Gap(10).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Shrink(0).Children(func() {
-			ui.Text(c, "弹幕").FontSize(14).Bold().TextColor(colText).Grow(1).Basis(0)
+			ui.Text(c, danmakuMatchTitle).FontSize(14).Bold().TextColor(colText).Grow(1).Basis(0)
 			close := ui.Column(c).Size(30, 30).AlignItems(ui.Center).Justify(ui.Center).
 				Background(ui.RGBA(10, 14, 26, 0.56)).Border(1, colGlassBrd12).Radius(15).
 				Role(ui.RoleButton).Label("关闭弹幕").Focusable()
@@ -1377,9 +1381,7 @@ func (s *shell) portraitDanmaku(c *ui.Context, p *playerState) {
 				p.panel = panelNone
 			}
 		})
-		ui.Scroll(c).FillWidth().MinHeight(0).Grow(1).Basis(0).Scrollbars(false).Children(func() {
-			ui.Column(c).FillWidth().Children(func() { s.danmakuMatchBody(c, p, false) })
-		})
+		s.danmakuMatchBody(c, p, false)
 	})
 }
 
