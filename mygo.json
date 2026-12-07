@@ -2,10 +2,14 @@
   "displayName": "小幕",
   "identifier": "dev.arixbit.xiaomu",
   "name": "Xiaomu",
+  "i18n": {
+    "dir": "locales",
+    "source": "en"
+  },
   "urlSchemes": [
     "xiaomu"
   ],
-  "version": "0.0.3",
+  "version": "0.0.4",
   "icon": "resources/icon.png",
   "android": {
     "splash": "#0b1530",

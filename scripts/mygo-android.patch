@@ -1,6 +1,8 @@
 --- android.go
 +++ android.go
-@@ -285,6 +285,7 @@
+@@ -284,7 +284,8 @@
+-        android:label="${mygoAppName}"
++        android:label="小幕"
          android:icon="${mygoIcon}"
          android:supportsRtl="true"
          android:enableOnBackInvokedCallback="true"
