@@ -67,11 +67,15 @@ CI 已能构建 iOS 模拟器版本。真机 IPA 将在免费账号自签、安�
 
 ![播放画面里一列火车驶过山湖，弹幕叠在画面上，右侧选集面板高亮第 3 集](docs/screenshots/episodes-landscape.webp)
 
-### 竖屏弹幕匹配
+### 竖屏播放
 
-<p align="center">
-  <img src="docs/screenshots/danmaku-portrait.webp" width="360" alt="竖屏上方是山湖列车的播放画面，下方展示当前弹幕来源、总数和其他匹配结果">
-</p>
+<table>
+  <tr><th>选集与换源</th><th>弹幕匹配</th></tr>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/episodes-portrait.webp?raw=true"><img src="docs/screenshots/episodes-portrait.webp" alt="竖屏播放页展开选集、可选源和线路，当前第 3 集、示例源 A 和线路一已高亮"></a></td>
+    <td width="50%"><a href="docs/screenshots/danmaku-portrait.webp?raw=true"><img src="docs/screenshots/danmaku-portrait.webp" alt="竖屏上方是山湖列车的播放画面，下方展示当前弹幕来源、总数和其他匹配结果"></a></td>
+  </tr>
+</table>
 
 预览由小幕界面渲染。首页和片库使用豆瓣电影 Top 250 的片名与封面，「继续观看」使用横版剧照。榜单顺序和观看进度为示例。播放页使用生成的演示画面和示例弹幕。见[封面与剧照来源](docs/screenshots/credits.md)。
 
