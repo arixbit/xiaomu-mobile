@@ -1,18 +1,24 @@
 # README 预览素材
 
-首页和片库的电影海报与剧照来自 Wikimedia Commons。以下文件页列有各素材的来源、作者和公有领域声明。预览中的图片按界面比例裁切，榜单顺序和观看进度为示例。
+首页和片库的片名与封面来自[豆瓣电影 Top 250](https://movie.douban.com/top250)。预览抽取了 2010 年及以后上映的电影，封面按界面比例裁切，截图中的排列和观看进度仅用于演示。版权归各自权利人所有。
 
-| 电影 | 海报与剧照 |
+| 电影 | 封面来源 |
 | --- | --- |
-| 罗马假日（1953） | [海报](https://commons.wikimedia.org/wiki/File:Roman_Holiday_(1953_poster).jpg) · [剧照](https://commons.wikimedia.org/wiki/File:Roman_Holiday_(1953)_1.jpg) |
-| 十二怒汉（1957） | [海报](https://commons.wikimedia.org/wiki/File:12_Angry_Men_(1957_film_poster).jpg) |
-| 后窗（1954） | [海报](https://commons.wikimedia.org/wiki/File:Rear_Window_film_poster.jpg) |
-| 大都会（1927） | [海报，Boris Bilinsky](https://commons.wikimedia.org/wiki/File:Boris_Bilinski_(1900-1948)_Plakat_f%C3%BCr_den_Film_Metropolis_(1).jpg) |
-| 谜中谜（1963） | [海报](https://commons.wikimedia.org/wiki/File:Charade_(1963_poster).jpg) · [剧照](https://commons.wikimedia.org/wiki/File:Cary_Grant_and_Audrey_Hepburn_in_Charade_3.jpg) |
-| 将军号（1926） | [海报](https://commons.wikimedia.org/wiki/File:The_General_(1926)_-_Movie_Poster.png) · [剧照](https://commons.wikimedia.org/wiki/File:The_General_01.jpg) |
-| 一夜风流（1934） | [海报](https://commons.wikimedia.org/wiki/File:It-happened-one-night-poster.jpg) |
-| 寻子遇仙记（1921） | [海报](https://commons.wikimedia.org/wiki/File:CC_The_Kid_1921.jpg) |
-| 福尔摩斯二世（1924） | [海报](https://commons.wikimedia.org/wiki/File:Sherlock_jr_poster.jpg) |
-| 淘金记（1925） | [海报](https://commons.wikimedia.org/wiki/File:Gold_rush_poster.jpg) |
-| 活死人之夜（1968） | [海报](https://commons.wikimedia.org/wiki/File:Night_Of_The_Living_Dead_(1968)_-_Poster.jpg) |
-| 月球旅行记（1902） | [海报，Georges Méliès](https://commons.wikimedia.org/wiki/File:Trip-to-moon-1902.jpg) |
+| 触不可及（2011） | [豆瓣条目](https://movie.douban.com/subject/6786002/) |
+| 让子弹飞（2010） | [豆瓣条目](https://movie.douban.com/subject/3742360/) |
+| 还有明天（2023） | [豆瓣条目](https://movie.douban.com/subject/36445098/) |
+| 狩猎（2012） | [豆瓣条目](https://movie.douban.com/subject/6985810/) |
+| 驯龙高手（2010） | [豆瓣条目](https://movie.douban.com/subject/2353023/) |
+| 一个叫欧维的男人决定去死（2015） | [豆瓣条目](https://movie.douban.com/subject/26628357/) |
+| 机器人之梦（2023） | [豆瓣条目](https://movie.douban.com/subject/35426925/) |
+| 恐怖直播（2013） | [豆瓣条目](https://movie.douban.com/subject/21360417/) |
+| 爱在午夜降临前（2013） | [豆瓣条目](https://movie.douban.com/subject/10808442/) |
+| 花束般的恋爱（2021） | [豆瓣条目](https://movie.douban.com/subject/34874432/) |
+| 海边的曼彻斯特（2016） | [豆瓣条目](https://movie.douban.com/subject/25980443/) |
+| 隐藏人物（2016） | [豆瓣条目](https://movie.douban.com/subject/26615208/) |
+
+## 继续观看剧照
+
+- [《触不可及》横版剧照 · IMDb](https://www.imdb.com/title/tt1675434/mediaviewer/rm934346752/)
+- [《让子弹飞》横版剧照 · IMDb](https://www.imdb.com/title/tt1533117/mediaviewer/rm3627331840/)
+- [《还有明天》横版剧照 · Netflix](https://www.netflix.com/va/title/81665319)
