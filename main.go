@@ -19,6 +19,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/app"
 	"github.com/arixbit/xiaomu-mobile/internal/logging"
 	"github.com/arixbit/xiaomu-mobile/internal/secrets"
+	_ "github.com/arixbit/xiaomu-mobile/locales"
 )
 
 // mygoSecrets adapts mygo.Secrets (iOS Keychain, Android
