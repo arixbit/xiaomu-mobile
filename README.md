@@ -56,8 +56,8 @@ CI 已能构建 iOS 模拟器版本。真机 IPA 将在免费账号自签、安�
 首页可以接着上次的进度播放，也能浏览实时热门。片库里的「我的追剧」集中显示已追剧目的进度，「豆瓣榜单」可按电影、电视、综艺、动画和纪录片浏览。
 
 <p align="center">
-  <a href="docs/screenshots/home.webp?raw=true"><img src="docs/screenshots/home.webp" width="310" alt="小幕首页，上方是继续观看和播放进度，下方是实时热门海报"></a>
-  <a href="docs/screenshots/library.webp?raw=true"><img src="docs/screenshots/library.webp" width="310" alt="小幕片库，上方是我的追剧和分集进度，下方是豆瓣榜单与五个分类"></a>
+  <a href="docs/screenshots/home.webp?raw=true"><img src="docs/screenshots/home.webp" width="310" alt="小幕首页，展示《罗马假日》等电影的观看进度和实时热门海报，海报延伸到毛玻璃导航下方"></a>
+  <a href="docs/screenshots/library.webp?raw=true"><img src="docs/screenshots/library.webp" width="310" alt="小幕片库，展示我的追剧和电影榜单，《十二怒汉》《后窗》等海报延伸到毛玻璃导航下方"></a>
 </p>
 
 ### 横屏播放与选集
@@ -70,7 +70,7 @@ CI 已能构建 iOS 模拟器版本。真机 IPA 将在免费账号自签、安�
   <img src="docs/screenshots/danmaku-portrait.webp" width="360" alt="竖屏上方是山湖列车的播放画面，下方展示当前弹幕来源、总数和其他匹配结果">
 </p>
 
-预览由小幕界面渲染，海报和播放画面为生成的演示素材。片名、榜单、观看进度和弹幕数据均为示例。
+预览由小幕界面渲染。首页和片库使用经典电影的真实海报与剧照，榜单顺序和观看进度为示例。播放页使用生成的演示画面和示例弹幕。见[海报与剧照来源](docs/screenshots/credits.md)。
 
 ## 常见问题
 
