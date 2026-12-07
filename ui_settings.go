@@ -788,7 +788,7 @@ func (s *shell) updateSheet(c *ui.Context) {
 				s.settings.notice = "没打开下载链接，稍后再试"
 			}
 		}
-		ui.Text(c, "下载后直接安装即可覆盖旧版本，数据不会丢。").FontSize(12).TextColor(colMuted)
+		ui.Text(c, "下载后按系统提示安装。").FontSize(12).TextColor(colMuted)
 	})
 }
 

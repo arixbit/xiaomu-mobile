@@ -16,11 +16,10 @@ import (
 
 // Version is the app version. mygo.json's version field is the
 // build manifest's copy; keep the two in step when releasing.
-const Version = "0.0.1"
+const Version = "0.0.2"
 
-// updateLatestURL is the public GitHub API endpoint for the latest
-// release (no auth needed for a public repo).
-const updateLatestURL = "https://api.github.com/repos/arixbit/xiaomu-mobile/releases/latest"
+// The releases list includes published prereleases used to distribute betas.
+const updateLatestURL = "https://api.github.com/repos/arixbit/xiaomu-mobile/releases?per_page=20"
 
 // UpdateInfo is the result of a CheckUpdate call.
 type UpdateInfo struct {
@@ -33,7 +32,7 @@ type UpdateInfo struct {
 
 type ghRelease struct {
 	TagName string `json:"tag_name"`
-	Name    string `json:"name"`
+	Draft   bool   `json:"draft"`
 	Body    string `json:"body"`
 	HTMLURL string `json:"html_url"`
 	Assets  []struct {
@@ -65,11 +64,21 @@ func (s *Service) CheckUpdate(ctx context.Context) (UpdateInfo, error) {
 	if resp.StatusCode != http.StatusOK {
 		return UpdateInfo{}, fmt.Errorf("update check: HTTP %d", resp.StatusCode)
 	}
-	var rel ghRelease
-	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+	var releases []ghRelease
+	if err := json.NewDecoder(resp.Body).Decode(&releases); err != nil {
 		return UpdateInfo{}, err
 	}
-	latest := strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v")
+	var rel ghRelease
+	latest := ""
+	for _, candidate := range releases {
+		version := strings.TrimPrefix(strings.TrimSpace(candidate.TagName), "v")
+		if candidate.Draft || !numericReleaseVersion(version) {
+			continue
+		}
+		if latest == "" || compareVersions(version, latest) > 0 {
+			rel, latest = candidate, version
+		}
+	}
 	info := UpdateInfo{
 		HasUpdate:     compareVersions(latest, Version) > 0,
 		LatestVersion: latest,
@@ -84,6 +93,22 @@ func (s *Service) CheckUpdate(ctx context.Context) (UpdateInfo, error) {
 		}
 	}
 	return info, nil
+}
+
+func numericReleaseVersion(version string) bool {
+	parts := strings.Split(version, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	for _, part := range parts {
+		if strings.Trim(part, "0123456789") != "" {
+			return false
+		}
+		if _, err := strconv.Atoi(part); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // compareVersions compares dotted numeric versions ("0.0.2" vs

@@ -18,9 +18,11 @@
 
 ## 当前状态
 
-**阶段 0 验证中**，还没有可用的功能。开工顺序：先跑完阶段 0 验证
-（见 [docs/phase0.md](docs/phase0.md)），再冻结架构（统一源接口、
-数据模型等六项，见 [AGENTS.md](AGENTS.md)），然后才写 MVP。
+Android 测试版支持导入自备配置、搜索与播放、选集、续播和弹幕。
+安装需要支持 ARM64 的 Android 8.0 或以上设备。到 [GitHub Releases](https://github.com/arixbit/xiaomu-mobile/releases)
+下载 APK，打开后按系统提示安装。后续可在「设置 → 检查更新」找到新包。
+本轮测试从 `v0.0.2` 起使用固定签名。
+iOS 安装请等待真机自签包，当前进度见 [验证记录](docs/phase0.md)。
 
 已定方向（细节见 AGENTS.md）：
 
