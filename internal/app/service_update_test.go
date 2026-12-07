@@ -19,7 +19,7 @@ func bumpVersion(v string) string {
 	return strings.Join(parts, ".")
 }
 
-// releaseServer fakes the GitHub latest-release endpoint with made-up
+// releaseServer fakes the GitHub releases endpoint with made-up
 // release data only. It also records the request headers.
 func releaseServer(t *testing.T, status int, payload any, gotHeaders *http.Header) *httptest.Server {
 	t.Helper()
@@ -41,23 +41,26 @@ func releaseServer(t *testing.T, status int, payload any, gotHeaders *http.Heade
 func updateTestService(t *testing.T, server *httptest.Server) *Service {
 	t.Helper()
 	_, s := newTestService(t)
-	s.updateURL = server.URL + "/repos/arixbit/xiaomu-mobile/releases/latest"
+	s.updateURL = server.URL + "/repos/arixbit/xiaomu-mobile/releases"
 	return s
 }
 
 func TestCheckUpdateHasUpdate(t *testing.T) {
 	latest := bumpVersion(Version)
 	var headers http.Header
-	server := releaseServer(t, http.StatusOK, map[string]any{
-		"tag_name": "v" + latest,
-		"name":     "小幕 v" + latest,
-		"body":     "修了几个问题。",
-		"html_url": "https://example.com/releases/v" + latest,
+	server := releaseServer(t, http.StatusOK, []map[string]any{{"tag_name": "v" + Version}, {
+		"tag_name": "v" + bumpVersion(latest), "draft": true,
+	}, {"tag_name": "v9.9.9-dev"}, {
+		"tag_name":   "v" + latest,
+		"prerelease": true,
+		"name":       "小幕 v" + latest,
+		"body":       "修了几个问题。",
+		"html_url":   "https://example.com/releases/v" + latest,
 		"assets": []map[string]any{
 			{"name": "xiaomu-" + latest + ".apk", "browser_download_url": "https://example.com/dl/xiaomu-" + latest + ".apk"},
 			{"name": "SHA256SUMS", "browser_download_url": "https://example.com/dl/SHA256SUMS"},
 		},
-	}, &headers)
+	}}, &headers)
 	s := updateTestService(t, server)
 
 	info, err := s.CheckUpdate(context.Background())
@@ -89,11 +92,11 @@ func TestCheckUpdateHasUpdate(t *testing.T) {
 
 func TestCheckUpdateNoAPKAssetFallsBackToReleasePage(t *testing.T) {
 	latest := bumpVersion(Version)
-	server := releaseServer(t, http.StatusOK, map[string]any{
+	server := releaseServer(t, http.StatusOK, []map[string]any{{
 		"tag_name": "v" + latest,
 		"html_url": "https://example.com/releases/v" + latest,
 		"assets":   []map[string]any{},
-	}, nil)
+	}}, nil)
 	s := updateTestService(t, server)
 
 	info, err := s.CheckUpdate(context.Background())
@@ -106,13 +109,13 @@ func TestCheckUpdateNoAPKAssetFallsBackToReleasePage(t *testing.T) {
 }
 
 func TestCheckUpdateUpToDate(t *testing.T) {
-	server := releaseServer(t, http.StatusOK, map[string]any{
+	server := releaseServer(t, http.StatusOK, []map[string]any{{
 		"tag_name": "v" + Version,
 		"html_url": "https://example.com/releases/v" + Version,
 		"assets": []map[string]any{
 			{"name": "xiaomu.apk", "browser_download_url": "https://example.com/dl/xiaomu.apk"},
 		},
-	}, nil)
+	}}, nil)
 	s := updateTestService(t, server)
 
 	info, err := s.CheckUpdate(context.Background())
