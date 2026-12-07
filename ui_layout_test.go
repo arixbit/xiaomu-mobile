@@ -909,6 +909,10 @@ func TestLivePageFiltersFlatListAndShowsFavoriteShortcuts(t *testing.T) {
 			t.Errorf("missing %q", label)
 		}
 	}
+	logo, ok := tt.Find("台标 CCTV 1")
+	if !ok || logo.W != liveLogoW || logo.H != liveLogoH || logo.W <= logo.H*2 {
+		t.Fatalf("channel marks should stay wide and uncropped: %+v", logo)
+	}
 	for _, heading := range []string{"央视", "卫视"} {
 		if _, ok := tt.Find(heading); ok {
 			t.Fatalf("the flat list should not have a heading for %s", heading)

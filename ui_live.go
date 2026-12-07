@@ -148,9 +148,9 @@ func (s *shell) liveFavoriteStrip(c *ui.Context, favorites []liveChannelRow) {
 		ui.Text(c, "我的收藏").FontSize(13).TextColor(colMuted).Padding(0, 16)
 		ui.ScrollHorizontal(c).FillWidth().Gap(8).Padding(2, 16).Scrollbars(false).Children(func() {
 			for i, ch := range favorites {
-				card := ui.Column(c.Key(i)).Width(66).Shrink(0).AlignItems(ui.Center).Gap(3).Role(ui.RoleButton).Label("播放收藏 " + ch.Name)
+				card := ui.Column(c.Key(i)).Width(liveLogoW).Shrink(0).AlignItems(ui.Center).Gap(3).Role(ui.RoleButton).Label("播放收藏 " + ch.Name)
 				card.Children(func() {
-					liveChannelLogo(c, ch, 54)
+					liveChannelLogo(c, ch)
 					ui.Text(c, ch.Name).FontSize(11).TextColor(colText).SingleLine().MaxLines(1)
 					ui.Text(c, "● 直播").FontSize(10).TextColor(colAccent)
 				})
@@ -262,14 +262,15 @@ func (s *shell) liveEmpty(c *ui.Context) {
 }
 
 // liveChannelRow is the prototype .chan card: flat fill, hairline
-// border, radius 18; 44×44 logo block, name + now line, LIVE dot.
+// border, radius 18; the station mark sits in the row with no frame,
+// then the name, the now line and the LIVE dot.
 // The favorite star (real feature, no prototype slot) stays small
 // at the right edge.
 func (s *shell) liveChannelRow(c *ui.Context, ch liveChannelRow) {
 	row := ui.Row(c).Margin(8, 16, 0, 16).Padding(12, 12).Gap(10).AlignItems(ui.Center).
 		Background(colFlat).Border(1, colLineSoft).Radius(18)
 	row.Children(func() {
-		liveChannelLogo(c, ch, 44)
+		liveChannelLogo(c, ch)
 		ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
 			ui.Text(c, ch.Name).FontSize(15).TextColor(colText).SingleLine().MaxLines(1)
 			meta := fmt.Sprintf("%s · %d 条线路", ch.Group, len(ch.Streams))
@@ -299,14 +300,24 @@ func (s *shell) liveChannelRow(c *ui.Context, ch liveChannelRow) {
 	}
 }
 
-func liveChannelLogo(c *ui.Context, ch liveChannelRow, size float32) {
-	ui.Column(c).Size(size, size).AlignItems(ui.Center).Justify(ui.Center).
-		Radius(14).Clip().Background(colFlat2).Border(1, colLine).Shrink(0).Children(func() {
-		if ch.Logo != "" {
-			posterImage(c, ch.Logo, 160).Fill()
-		} else {
-			ui.Text(c, firstRune(ch.Name)).FontSize(16).Bold().TextColor(colText)
-		}
+const (
+	liveLogoW float32 = 88
+	liveLogoH float32 = 36
+)
+
+// liveChannelLogo shows the station mark on its own. The marks are long
+// strips, so the slot is wide and the picture keeps its proportions.
+// There is no plate, border or corner around it.
+func liveChannelLogo(c *ui.Context, ch liveChannelRow) {
+	label := "台标 " + ch.Name
+	if ch.Logo != "" {
+		posterImage(c, ch.Logo, 360).Size(liveLogoW, liveLogoH).Fit(ui.Contain).Shrink(0).
+			Role(ui.RoleImage).Label(label)
+		return
+	}
+	ui.Column(c).Size(liveLogoW, liveLogoH).AlignItems(ui.Center).Justify(ui.Center).Shrink(0).
+		Role(ui.RoleImage).Label(label).Children(func() {
+		ui.Text(c, firstRune(ch.Name)).FontSize(15).Bold().TextColor(colText)
 	})
 }
 
