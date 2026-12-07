@@ -59,13 +59,13 @@ func skelChoiceChips(c *ui.Context, count int, width, height, radius float32) {
 	}
 }
 
-// skelLiveRows mirrors liveChannelRow cards: 44×44 logo + name/now
+// skelLiveRows mirrors liveChannelRow cards: wide logo slot + name/now
 // lines in a radius-18 card.
 func skelLiveRows(c *ui.Context) {
 	for i := 0; i < 6; i++ {
 		ui.Row(c.Key(i)).Margin(8, 16, 0, 16).Padding(12, 12).Gap(10).AlignItems(ui.Center).
 			Background(colFlat).Border(1, colLineSoft).Radius(18).Children(func() {
-			ui.Box(c).Size(44, 44).Radius(14).Background(colPlaceholder).Shrink(0)
+			ui.Box(c).Size(liveLogoW, liveLogoH).Background(colPlaceholder).Shrink(0)
 			ui.Column(c).Grow(1).Basis(0).Gap(6).Children(func() {
 				ui.Box(c).WidthPercent(45).Height(14).Radius(4).Background(colPlaceholder)
 				ui.Box(c).WidthPercent(30).Height(11).Radius(4).Background(colPlaceholder)

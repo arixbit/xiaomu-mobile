@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"sync/atomic"
 	"time"
 )
 
@@ -28,22 +29,30 @@ func (p *Proxy) doWithTimeout(req *http.Request, limit time.Duration) (*http.Res
 		cancel(nil)
 		return nil, err
 	}
-	resp.Body = &idleBody{ReadCloser: resp.Body, ctx: ctx, cancel: cancel, timer: timer, timeout: timeout}
+	body := &idleBody{ReadCloser: resp.Body, ctx: ctx, cancel: cancel, timer: timer, timeout: timeout}
+	if req.Method == http.MethodGet && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		body.downloaded, _ = req.Context().Value(downloadCounterKey{}).(*atomic.Int64)
+	}
+	resp.Body = body
 	return resp, nil
 }
 
 type idleBody struct {
 	io.ReadCloser
-	ctx     context.Context
-	cancel  context.CancelCauseFunc
-	timer   *time.Timer
-	timeout time.Duration
+	ctx        context.Context
+	cancel     context.CancelCauseFunc
+	timer      *time.Timer
+	timeout    time.Duration
+	downloaded *atomic.Int64
 }
 
 func (b *idleBody) Read(buf []byte) (int, error) {
 	b.timer.Reset(b.timeout)
 	n, err := b.ReadCloser.Read(buf)
 	b.timer.Stop()
+	if n > 0 && b.downloaded != nil {
+		b.downloaded.Add(int64(n))
+	}
 	if err != nil {
 		if cause := context.Cause(b.ctx); cause != nil {
 			err = cause

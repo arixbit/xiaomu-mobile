@@ -49,6 +49,19 @@ func (s *Store) AddLiveSource(ls LiveSource) (int64, error) {
 	return res.LastInsertId()
 }
 
+// AddStandaloneLiveSource saves an address once, preserving its enable state on re-import.
+func (s *Store) AddStandaloneLiveSource(name, url string) (bool, error) {
+	now := s.nowUnix()
+	res, err := s.db.Exec(`INSERT INTO live_sources (name, url, created_at, updated_at)
+		SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM live_sources WHERE config_id IS NULL AND url = ?)`,
+		name, url, now, now, url)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 // ListLiveSources returns live sources in display order.
 func (s *Store) ListLiveSources() ([]LiveSource, error) {
 	rows, err := s.db.Query(`SELECT id, COALESCE(config_id, 0), name, url, epg_url,

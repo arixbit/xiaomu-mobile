@@ -107,6 +107,20 @@ type Opened struct {
 	id  string // proxy session id
 }
 
+// BytesDownloaded reports the bytes received from upstream for this stream.
+func (o *Opened) BytesDownloaded() (int64, bool) {
+	if o == nil || o.svc == nil {
+		return 0, false
+	}
+	o.svc.mu.Lock()
+	px := o.svc.px
+	o.svc.mu.Unlock()
+	if px == nil {
+		return 0, false
+	}
+	return px.SessionBytesDownloaded(o.id)
+}
+
 // Close unmounts the proxy session. The player must be stopped first.
 func (o *Opened) Close() {
 	if o == nil || o.svc == nil {

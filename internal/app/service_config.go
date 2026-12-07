@@ -35,8 +35,8 @@ func (s *Service) SwitchConfig(id int64) error {
 	return s.store.SetCurrentConfig(id)
 }
 
-// DeleteConfig soft-deletes a config: its site cache and live
-// sources go, history/favorites keep their rows unlinked, and
+// DeleteConfig soft-deletes a config: its site cache goes,
+// history/favorites keep their rows unlinked, and
 // re-importing the same URL restores it (store semantics).
 func (s *Service) DeleteConfig(id int64) error {
 	if s.store == nil {
@@ -52,6 +52,7 @@ func (s *Service) ImportConfig(ctx context.Context, rawURL string, setCurrent bo
 		return nil, ErrNoStore
 	}
 	return importer.Import(ctx, s.store, rawURL, importer.Options{
+		Kind:       importer.VOD,
 		SetCurrent: setCurrent,
 		Fetch:      s.fetch,
 	})
@@ -70,7 +71,7 @@ func (s *Service) RefreshConfig(ctx context.Context, id int64) error {
 	}
 	for _, cfg := range configs {
 		if cfg.ID == id {
-			_, err := importer.Import(ctx, s.store, cfg.URL, importer.Options{Fetch: s.fetch})
+			_, err := importer.Import(ctx, s.store, cfg.URL, importer.Options{Kind: importer.VOD, Fetch: s.fetch})
 			return err
 		}
 	}

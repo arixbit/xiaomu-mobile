@@ -53,7 +53,7 @@ func TestRenderTabs(t *testing.T) {
 	s.tab = tabLive
 	render(t, s, "CCTV-1")
 	s.tab = tabSettings
-	render(t, s, "源管理")
+	render(t, s, "影视源")
 }
 
 func TestRenderSearch(t *testing.T) {
@@ -84,7 +84,7 @@ func TestRenderSettingsSheets(t *testing.T) {
 		DownloadURL:   "https://example.com/xiaomu.apk",
 		ReleaseURL:    "https://example.com/releases",
 	}
-	for _, sheet := range []int{setSheetSources, setSheetImport, setSheetImportLive, setSheetPlayback, setSheetUpdate} {
+	for _, sheet := range []int{setSheetSources, setSheetLiveSources, setSheetImport, setSheetImportLive, setSheetPlayback, setSheetUpdate} {
 		s.settings.sheet = sheet
 		render(t, s, "")
 	}
@@ -93,6 +93,27 @@ func TestRenderSettingsSheets(t *testing.T) {
 	s.settings.sheet = setSheetNone
 	s.settings.panOpen = true
 	render(t, s, "网盘账号")
+}
+
+func TestSettingsSourceMenusOpenSeparateLists(t *testing.T) {
+	s := fakeShell()
+	s.tab = tabSettings
+	tt := ui.NewTester(s.view, 390, 844)
+	if err := tt.Click("影视源"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("示例配置") || tt.HasText("示例直播源") {
+		t.Fatal("the VOD sheet should only list VOD configs")
+	}
+	if err := tt.Click("✕"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("直播源"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("示例直播源") || !tt.HasText("停用") || !tt.HasText("删除") || tt.HasText("示例配置") {
+		t.Fatal("the live sheet should only list live sources and their controls")
+	}
 }
 
 func TestRenderDetailAndPlayer(t *testing.T) {

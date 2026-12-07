@@ -14,6 +14,7 @@ import (
 )
 
 func TestSessionRoutingHeadersRefreshAndHLS(t *testing.T) {
+	const mediaPlaylist = "#EXTM3U\n#EXTINF:5.0,\nseg0.ts\n"
 	var expired atomic.Bool
 	expired.Store(true)
 
@@ -29,7 +30,7 @@ func TestSessionRoutingHeadersRefreshAndHLS(t *testing.T) {
 				return
 			}
 			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-			_, _ = w.Write([]byte("#EXTM3U\n#EXTINF:5.0,\nseg0.ts\n"))
+			_, _ = io.WriteString(w, mediaPlaylist)
 		case "/seg0.ts":
 			if r.Header.Get("Cookie") != "sid=fresh" {
 				http.Error(w, "missing cookie on segment", http.StatusForbidden)
@@ -92,8 +93,14 @@ func TestSessionRoutingHeadersRefreshAndHLS(t *testing.T) {
 	if segResp.StatusCode != http.StatusOK || string(segData) != "SEGMENT-BYTES" {
 		t.Fatalf("segment status=%d data=%q", segResp.StatusCode, segData)
 	}
+	if got, ok := p.SessionBytesDownloaded(id); !ok || got != int64(len(mediaPlaylist)+len(segData)) {
+		t.Fatalf("counted %d bytes, want only the successful upstream playlist and segment", got)
+	}
 
 	p.RemoveSession(id)
+	if _, ok := p.SessionBytesDownloaded(id); ok {
+		t.Fatal("the removed session's counter should be unavailable")
+	}
 	gone, err := http.Get(localURL)
 	if err != nil {
 		t.Fatal(err)
@@ -128,7 +135,7 @@ func TestSessionRangePrefetchIntegrityAndSeek(t *testing.T) {
 	}
 	defer p.Close()
 
-	_, localURL := p.RegisterSession(SessionConfig{
+	id, localURL := p.RegisterSession(SessionConfig{
 		URL:      upstream.URL + "/movie.mp4",
 		Headers:  map[string]string{"Cookie": "token=ok"},
 		Filename: "4K原画.mp4",
@@ -167,9 +174,13 @@ func TestSessionRangePrefetchIntegrityAndSeek(t *testing.T) {
 	if resp2.StatusCode != http.StatusPartialContent || !bytes.Equal(got2, payload[1500000:]) {
 		t.Fatalf("seek prefetch mismatch: status=%d len=%d want=%d", resp2.StatusCode, len(got2), len(payload)-1500000)
 	}
+	if got, ok := p.SessionBytesDownloaded(id); !ok || got != int64(len(payload)+len(got2)) {
+		t.Fatalf("counted %d bytes, want %d across the concurrent range requests", got, len(payload)+len(got2))
+	}
 }
 
 func TestPreviewBypassesPrefetchAndCachesVODPlaylist(t *testing.T) {
+	const vodPlaylist = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nseg0.ts\n#EXT-X-ENDLIST\n"
 	payload := make([]byte, 2*1024*1024+4096)
 	_, _ = rand.Read(payload)
 
@@ -183,7 +194,7 @@ func TestPreviewBypassesPrefetchAndCachesVODPlaylist(t *testing.T) {
 		case "/vod.m3u8":
 			vodM3U8Reqs.Add(1)
 			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-			_, _ = io.WriteString(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nseg0.ts\n#EXT-X-ENDLIST\n")
+			_, _ = io.WriteString(w, vodPlaylist)
 		case "/live.m3u8":
 			liveM3U8Reqs.Add(1)
 			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
@@ -202,7 +213,7 @@ func TestPreviewBypassesPrefetchAndCachesVODPlaylist(t *testing.T) {
 
 	// 1. Preview request (?preview=1) on a prefetch-enabled MP4 session bypasses
 	// multi-chunk prefetch and issues only a single direct upstream request.
-	_, mp4URL := p.RegisterSession(SessionConfig{
+	mp4ID, mp4URL := p.RegisterSession(SessionConfig{
 		URL:      upstream.URL + "/movie.mp4",
 		Filename: "movie.mp4",
 		Prefetch: true,
@@ -226,7 +237,7 @@ func TestPreviewBypassesPrefetchAndCachesVODPlaylist(t *testing.T) {
 		URL:      upstream.URL + "/vod.m3u8",
 		Filename: "vod.m3u8",
 	})
-	for _, u := range []string{vodURL, vodURL + "?preview=1"} {
+	for _, u := range []string{vodURL, vodURL, vodURL + "?preview=1"} {
 		r, err := http.Get(u)
 		if err != nil {
 			t.Fatal(err)
@@ -239,6 +250,12 @@ func TestPreviewBypassesPrefetchAndCachesVODPlaylist(t *testing.T) {
 	}
 	if got := vodM3U8Reqs.Load(); got != 1 {
 		t.Fatalf("VOD playlist not cached: upstream hits=%d, want 1", got)
+	}
+	if got, ok := p.SessionBytesDownloaded(vodID); !ok || got != int64(len(vodPlaylist)) {
+		t.Fatalf("counted %d bytes, want only one upstream playlist read", got)
+	}
+	if got, ok := p.SessionBytesDownloaded(mp4ID); !ok || got != 0 {
+		t.Fatalf("counted %d bytes for the session that only served a preview", got)
 	}
 	p.RemoveSession(vodID)
 

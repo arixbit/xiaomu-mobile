@@ -20,6 +20,7 @@ type libraryState struct {
 	favsLoaded  bool
 	favsLoading bool
 	favsErr     string
+	favsRead    uint64
 
 	chartTab     int
 	charts       [len(chartTabs)][]hotCard
@@ -48,11 +49,16 @@ func (s *shell) loadLibrary() {
 }
 
 func (s *shell) loadFavorites() {
+	s.library.favsRead++
+	read := s.library.favsRead
 	s.library.favsLoading = true
 	s.library.favsErr = ""
 	go func() {
 		favorites, err := s.svc.Favorites()
 		s.update(func() {
+			if s.library.favsRead != read {
+				return
+			}
 			s.library.favsLoading = false
 			s.library.favsLoaded = true
 			if err != nil {

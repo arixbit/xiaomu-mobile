@@ -10,6 +10,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/arixbit/xiaomu-mobile/internal/httpx"
@@ -26,6 +27,7 @@ type SessionConfig struct {
 }
 
 type sessionHeadersKey struct{}
+type downloadCounterKey struct{}
 
 // boundHeaders is a header set tied to the origin it was registered for.
 // Credential headers in the set are only sent to that origin; other
@@ -70,6 +72,7 @@ type proxySession struct {
 	prefetch      bool
 	refresh       func(ctx context.Context) (string, map[string]string, error)
 	lastRefreshed time.Time
+	downloaded    atomic.Int64
 }
 
 // RegisterSession mounts a dedicated local route that keeps its own headers and
@@ -114,6 +117,15 @@ func (p *Proxy) session(id string) (*proxySession, bool) {
 	defer p.mu.RUnlock()
 	s, ok := p.sessions[id]
 	return s, ok
+}
+
+// SessionBytesDownloaded returns the upstream body bytes read for an active stream.
+func (p *Proxy) SessionBytesDownloaded(id string) (int64, bool) {
+	sess, ok := p.session(id)
+	if !ok {
+		return 0, false
+	}
+	return sess.downloaded.Load(), true
 }
 
 func (s *proxySession) snapshot() (target string, bh boundHeaders) {
@@ -184,6 +196,8 @@ func (p *Proxy) serveSession(w http.ResponseWriter, r *http.Request) {
 	reqLimit := time.Duration(0)
 	if isPreview {
 		reqLimit = previewIdleTimeout
+	} else {
+		r = r.WithContext(context.WithValue(r.Context(), downloadCounterKey{}, &sess.downloaded))
 	}
 	cacheKey := "s:" + id + "|" + target
 	if p.serveCachedPlaylist(w, r.Method, cacheKey) {

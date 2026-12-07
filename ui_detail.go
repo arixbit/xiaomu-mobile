@@ -51,6 +51,9 @@ type detailState struct {
 	epRevealed int
 
 	fav       bool
+	favLoaded bool
+	favRead   uint64
+	favErr    string
 	resume    store.History
 	hasResume bool
 
@@ -131,6 +134,7 @@ func (s *shell) loadDetail(d *detailState, keepEpisode string) {
 	src := d.sources[d.srcIdx]
 	d.loading = true
 	d.err = ""
+	d.favErr = ""
 	ctx, cancel := context.WithCancel(context.Background())
 	d.cancel = cancel
 	go func() {
@@ -174,11 +178,21 @@ func (s *shell) loadDetailFavorite(d *detailState) {
 	if name == "" {
 		return
 	}
+	d.favRead++
+	read := d.favRead
+	if write := s.favoriteWrites[store.NameKey(name)]; write != nil {
+		d.fav, d.favLoaded = write.desired, true
+		return
+	}
+	d.favLoaded = false
 	go func() {
-		fav, _ := s.svc.IsFavorite(name)
+		fav, err := s.svc.IsFavorite(name)
 		s.update(func() {
-			if s.detail == d {
-				d.fav = fav
+			if s.detail == d && d.favRead == read {
+				d.favLoaded = true
+				if err == nil {
+					d.fav = fav
+				}
 			}
 		})
 	}()
@@ -407,6 +421,9 @@ func (s *shell) detailBody(c *ui.Context, d *detailState) {
 		}
 	})
 	detailSectionRow(c, "简介", detailGap, func() { s.detailFavStar(c, d) })
+	if d.favErr != "" {
+		ui.Text(c, d.favErr).FontSize(12).TextColor(colAccentLt).Padding(0, 16, 6, 16)
+	}
 	if syn := d.detail.Content; syn != "" {
 		synEl := ui.Text(c, syn).FontSize(13.5).FixedLineHeight(22).TextColor(ui.RGBA(244, 246, 251, 0.9)).Padding(0, 16)
 		if !d.synOpen {
@@ -468,7 +485,7 @@ func (s *shell) detailFavStar(c *ui.Context, d *detailState) {
 		colr = colAccent
 	}
 	btn := ui.Column(c).Size(32, 32).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).
-		Role(ui.RoleButton).Label("追剧").Disabled(d.detail.Name == "" || len(d.sources) == 0)
+		Role(ui.RoleButton).Label("追剧").Disabled(!d.favLoaded || d.loading || d.detail.Name == "" || len(d.sources) == 0)
 	btn.Children(func() {
 		if d.fav {
 			iconFill(c, 20, colr, iconStar)
@@ -482,28 +499,83 @@ func (s *shell) detailFavStar(c *ui.Context, d *detailState) {
 }
 
 func (s *shell) toggleDetailFavorite(d *detailState) {
-	src := d.sources[d.srcIdx]
 	name := d.detail.Name
-	if name == "" {
+	if name == "" || d.srcIdx < 0 || d.srcIdx >= len(d.sources) {
 		return
 	}
+	src := d.sources[d.srcIdx]
+	key := store.NameKey(name)
+	write := s.favoriteWrites[key]
+	start := write == nil
+	if start {
+		write = &detailFavoriteWrite{saved: d.fav}
+		if s.favoriteWrites == nil {
+			s.favoriteWrites = make(map[string]*detailFavoriteWrite)
+		}
+		s.favoriteWrites[key] = write
+	}
+	d.favRead++
+	d.favErr = ""
 	d.fav = !d.fav
+	write.desired = d.fav
+	write.revision++
+	write.favorite = store.Favorite{
+		Name: name, Pic: d.detail.Pic, ConfigID: src.configID,
+		SiteKey: src.entry.Site.Key, EntryKey: src.entry.Key(), VideoID: src.videoID,
+	}
+	if start {
+		s.saveDetailFavorite(key, write)
+	}
+}
+
+type detailFavoriteWrite struct {
+	favorite store.Favorite
+	desired  bool
+	saved    bool
+	revision uint64
+}
+
+func (s *shell) saveDetailFavorite(key string, write *detailFavoriteWrite) {
+	favorite, desired, revision := write.favorite, write.desired, write.revision
 	go func() {
 		var err error
-		if d.fav {
-			err = s.svc.AddFavorite(store.Favorite{
-				Name: name, Pic: d.detail.Pic, ConfigID: src.configID,
-				SiteKey: src.entry.Site.Key, EntryKey: src.entry.Key(), VideoID: src.videoID,
-			})
+		if desired {
+			err = s.svc.AddFavorite(favorite)
 		} else {
-			err = s.svc.RemoveFavorite(name)
+			err = s.svc.RemoveFavorite(favorite.Name)
+			if errors.Is(err, store.ErrNotFound) {
+				err = nil // the requested state already exists
+			}
 		}
-		if err != nil {
-			s.update(func() { d.fav = !d.fav })
-			return
-		}
-		s.update(func() { s.loadFavorites() })
+		s.update(func() {
+			if s.finishDetailFavorite(key, write, desired, revision, err) {
+				s.saveDetailFavorite(key, write)
+			} else {
+				s.loadFavorites()
+			}
+		})
 	}()
+}
+
+// finishDetailFavorite serializes writes per title. A tap that arrived
+// during a write keeps its optimistic state until the latest intent settles.
+func (s *shell) finishDetailFavorite(key string, write *detailFavoriteWrite, attempted bool, revision uint64, err error) bool {
+	if err == nil {
+		write.saved = attempted
+	}
+	if write.revision != revision && write.desired != write.saved {
+		return true
+	}
+	delete(s.favoriteWrites, key)
+	if d := s.detail; d != nil && store.NameKey(d.detail.Name) == key {
+		d.favRead++
+		d.favLoaded = true
+		d.fav = write.saved
+		if write.desired != write.saved {
+			d.favErr = "追剧状态没保存成功，请再试一次"
+		}
+	}
+	return false
 }
 
 // episodesSection renders 选集： one horizontal row (auto-scrolled

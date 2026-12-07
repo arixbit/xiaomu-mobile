@@ -294,7 +294,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_, sessHeaders = sess.snapshot()
-		reqCtx = context.WithValue(reqCtx, sessionHeadersKey{}, sessHeaders)
+		if !isPreviewRequest(r) {
+			r = r.WithContext(context.WithValue(r.Context(), downloadCounterKey{}, &sess.downloaded))
+		}
+		reqCtx = context.WithValue(r.Context(), sessionHeadersKey{}, sessHeaders)
 	}
 	cacheKey := "u:" + sid + "|" + target
 	if p.serveCachedPlaylist(w, r.Method, cacheKey) {

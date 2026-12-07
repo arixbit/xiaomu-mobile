@@ -10,13 +10,17 @@ package config
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/arixbit/xiaomu-mobile/internal/fileurl"
@@ -122,9 +126,65 @@ func HTTPFetcher(client *http.Client) Fetcher {
 	return httpFetcher(client, nil)
 }
 
+var ipv4ConfigClient = sync.OnceValue(func() *http.Client {
+	transport := httpx.NewTransport()
+	dial := transport.DialContext
+	transport.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
+		return dial(ctx, "tcp4", addr)
+	}
+	return &http.Client{Transport: transport, Timeout: 30 * time.Second}
+})
+
+func failedIPv6Connection(err error) bool {
+	var op *net.OpError
+	if !errors.As(err, &op) {
+		return false
+	}
+	addr, ok := op.Addr.(*net.TCPAddr)
+	return ok && addr != nil && isIPv6(addr.IP)
+}
+
+func isIPv6(ip net.IP) bool {
+	return ip.To16() != nil && ip.To4() == nil
+}
+
+func getConfigResponse(client *http.Client, req *http.Request, fallback func() *http.Client) (*http.Response, error) {
+	if fallback == nil {
+		return client.Do(req)
+	}
+	var connectedIPv6 atomic.Bool
+	ctx := req.Context()
+	traced := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		ConnectDone: func(_, addr string, err error) {
+			if err == nil {
+				host, _, _ := net.SplitHostPort(addr)
+				connectedIPv6.Store(isIPv6(net.ParseIP(host)))
+			}
+		},
+	})
+	resp, err := client.Do(req.WithContext(traced))
+	if err != nil && ctx.Err() == nil && (failedIPv6Connection(err) || (connectedIPv6.Load() && isNetworkTimeout(err))) {
+		return fallback().Do(req)
+	}
+	return resp, err
+}
+
+func isNetworkTimeout(err error) bool {
+	var networkError net.Error
+	return errors.As(err, &networkError) && networkError.Timeout()
+}
+
 func httpFetcher(client *http.Client, headers map[string]string) Fetcher {
+	return httpFetcherTimeout(client, headers, 30*time.Second)
+}
+
+// httpFetcherTimeout is httpFetcher with a caller-chosen timeout, for
+// playlist hosts that are slow but still usable.
+func httpFetcherTimeout(client *http.Client, headers map[string]string, timeout time.Duration) Fetcher {
+	var fallback func() *http.Client
 	if client == nil {
-		client = httpx.NewClient(30 * time.Second)
+		client = httpx.NewClient(timeout)
+		fallback = ipv4ConfigClient
 	}
 	return func(ctx context.Context, raw string) (Response, error) {
 		if strings.HasPrefix(raw, "file://") {
@@ -146,7 +206,7 @@ func httpFetcher(client *http.Client, headers map[string]string) Fetcher {
 		for name, value := range headers {
 			req.Header.Set(name, value)
 		}
-		resp, err := client.Do(req)
+		resp, err := getConfigResponse(client, req, fallback)
 		if err != nil {
 			return Response{}, err
 		}
