@@ -175,9 +175,15 @@ func isNetworkTimeout(err error) bool {
 }
 
 func httpFetcher(client *http.Client, headers map[string]string) Fetcher {
+	return httpFetcherTimeout(client, headers, 30*time.Second)
+}
+
+// httpFetcherTimeout is httpFetcher with a caller-chosen timeout, for
+// playlist hosts that are slow but still usable.
+func httpFetcherTimeout(client *http.Client, headers map[string]string, timeout time.Duration) Fetcher {
 	var fallback func() *http.Client
 	if client == nil {
-		client = httpx.NewClient(30 * time.Second)
+		client = httpx.NewClient(timeout)
 		fallback = ipv4ConfigClient
 	}
 	return func(ctx context.Context, raw string) (Response, error) {

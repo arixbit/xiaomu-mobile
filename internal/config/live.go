@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"time"
 
 	"github.com/arixbit/xiaomu-mobile/internal/iptv"
 )
@@ -51,7 +52,10 @@ func liveChannels(ctx context.Context, source iptv.Source, fetch Fetcher, depth 
 		*remaining--
 		loader := fetch
 		if loader == nil {
-			loader = httpFetcher(nil, source.Headers)
+			// Playlist hosts such as GitHub's raw CDN can take over
+			// 20s on a phone network; give them more room than a
+			// normal config fetch.
+			loader = httpFetcherTimeout(nil, source.Headers, 60*time.Second)
 		}
 		doc, err := Read(ctx, source.URL, loader)
 		if err != nil {
