@@ -1,6 +1,7 @@
 package main
 
 import (
+	_ "embed"
 	"fmt"
 	"math"
 	"time"
@@ -24,20 +25,24 @@ const (
 	pictureScrub
 	pictureFastForward
 	pictureRewind
+	pictureBrightness
+	pictureVolume
 )
 
 type pictureGesture struct {
-	mode    pictureGestureMode
-	started time.Time
-	x, y    float32
-	right   bool
-	from    time.Duration
-	target  time.Duration
-	next    time.Time
+	mode       pictureGestureMode
+	started    time.Time
+	x, y       float32
+	right      bool
+	from       time.Duration
+	target     time.Duration
+	next       time.Time
+	startLevel float64
+	level      float64
 }
 
 func (g pictureGesture) showing() bool {
-	return g.mode == pictureScrub || g.mode == pictureFastForward || g.mode == pictureRewind
+	return g.mode >= pictureScrub
 }
 
 type picturePlayback interface {
@@ -47,7 +52,11 @@ type picturePlayback interface {
 }
 
 func (p *playerState) pictureGesturesAvailable() bool {
-	return p.vp.Ready && p.vp.Duration > 0 && !p.live && !p.locked && p.panel == panelNone
+	return p.vp.Ready && (p.levelsReady || p.canSeekPicture()) && !p.locked && p.panel == panelNone
+}
+
+func (p *playerState) canSeekPicture() bool {
+	return p.vp.Duration > 0 && !p.live
 }
 
 func (p *playerState) effectivePlaybackRate() float64 {
@@ -58,7 +67,7 @@ func (p *playerState) effectivePlaybackRate() float64 {
 }
 
 // handlePictureGesture reports whether the gesture took the picture tap.
-func (p *playerState) handlePictureGesture(c *ui.Context, area ui.Element, width float32, engine picturePlayback) bool {
+func (p *playerState) handlePictureGesture(c *ui.Context, area ui.Element, width, height float32, engine picturePlayback, applyLevel func(pictureGestureMode, float64)) bool {
 	g := &p.pictureInput
 	now := c.Now()
 	dx, dy, held := area.Dragged()
@@ -79,10 +88,19 @@ func (p *playerState) handlePictureGesture(c *ui.Context, area ui.Element, width
 	if g.mode == picturePending {
 		if x, y := math.Abs(float64(g.x)), math.Abs(float64(g.y)); max(x, y) >= pictureDragThreshold {
 			g.mode = pictureIgnored
-			if x > y {
+			if x > y && p.canSeekPicture() {
 				g.mode = pictureScrub
+			} else if y >= x && p.levelsReady && height > 0 {
+				g.mode, g.startLevel = pictureBrightness, p.levels.Brightness
+				if g.right {
+					g.mode, g.startLevel = pictureVolume, p.playerVolume()
+					if p.levels.DeviceVolume {
+						g.startLevel = p.levels.Volume
+					}
+				}
+				g.level = g.startLevel
 			}
-		} else if p.vp.Playing && !p.vp.Ended {
+		} else if p.canSeekPicture() && p.vp.Playing && !p.vp.Ended {
 			if wait := pictureHoldDelay - now.Sub(g.started); wait > 0 {
 				c.After(wait)
 			} else if g.right {
@@ -103,6 +121,16 @@ func (p *playerState) handlePictureGesture(c *ui.Context, area ui.Element, width
 	case pictureScrub:
 		offset := time.Duration(float64(g.x) / float64(width) * float64(pictureSeekSpan))
 		g.target = p.playbackTarget(g.from + offset)
+	case pictureBrightness, pictureVolume:
+		minimum := 0.0
+		if g.mode == pictureBrightness {
+			minimum = 0.03
+		}
+		level := min(1, max(minimum, g.startLevel-float64(g.y/height)))
+		if level != g.level {
+			g.level = level
+			applyLevel(g.mode, level)
+		}
 	case pictureRewind:
 		if g.target > 0 && !now.Before(g.next) {
 			g.target = p.playbackTarget(g.from - pictureHoldRate*now.Sub(g.started))
@@ -158,6 +186,10 @@ func (p *playerState) seekPlayback(engine picturePlayback, pos time.Duration) {
 
 func (p *playerState) showPictureGesture(c *ui.Context) {
 	g := p.pictureInput
+	if g.mode == pictureBrightness || g.mode == pictureVolume {
+		showPictureLevel(c, g)
+		return
+	}
 	var label string
 	switch g.mode {
 	case pictureScrub:
@@ -171,5 +203,61 @@ func (p *playerState) showPictureGesture(c *ui.Context) {
 	stageCenter(c).Children(func() {
 		ui.Text(c, label).FontSize(14).Bold().TextColor(colText).
 			Padding(8, 14).Radius(999).Background(ui.RGBA(13, 17, 28, 0.8)).PassThrough()
+	})
+}
+
+//go:embed resources/icons/tabler/sun.svg
+var pictureSunSVG []byte
+
+//go:embed resources/icons/tabler/brightness-down.svg
+var pictureLowSunSVG []byte
+
+//go:embed resources/icons/tabler/volume.svg
+var pictureSpeakerSVG []byte
+
+//go:embed resources/icons/tabler/volume-2.svg
+var pictureQuietSpeakerSVG []byte
+
+//go:embed resources/icons/tabler/volume-off.svg
+var pictureMutedSVG []byte
+
+var (
+	pictureSunIcon          = ui.MustParseSVG(pictureSunSVG)
+	pictureLowSunIcon       = ui.MustParseSVG(pictureLowSunSVG)
+	pictureSpeakerIcon      = ui.MustParseSVG(pictureSpeakerSVG)
+	pictureQuietSpeakerIcon = ui.MustParseSVG(pictureQuietSpeakerSVG)
+	pictureMutedIcon        = ui.MustParseSVG(pictureMutedSVG)
+)
+
+func showPictureLevel(c *ui.Context, g pictureGesture) {
+	level := float32(g.level)
+	icon, label := pictureSunIcon, "亮度"
+	fill := ui.Hex("#cf9050").Mix(ui.Hex("#ffe9a4"), level)
+	if g.mode == pictureBrightness {
+		if level < 0.45 {
+			icon = pictureLowSunIcon
+		}
+	} else {
+		icon, label = pictureSpeakerIcon, "音量"
+		fill = ui.Hex("#81bfff").Mix(ui.Hex("#b6a0ff"), level)
+		if level == 0 {
+			icon = pictureMutedIcon
+			fill = ui.Hex("#b7bfd1")
+		} else if level < 0.55 {
+			icon = pictureQuietSpeakerIcon
+		}
+	}
+	const trackWidth float32 = 108
+	stageCenter(c).Children(func() {
+		ui.Row(c).Height(44).Padding(0, 14).Gap(10).AlignItems(ui.Center).Radius(22).
+			Background(colPlayerControl).Label(label).PassThrough().Children(func() {
+			ui.Icon(c, icon).Size(20, 20).TextColor(colText).PassThrough()
+			ui.Box(c).Size(trackWidth, 5).Radius(2.5).Background(ui.RGBA(255, 255, 255, 0.28)).Clip().PassThrough().Children(func() {
+				if level > 0 {
+					ui.Box(c).Absolute().Left(0).Top(0).Bottom(0).Width(trackWidth * level).
+						Radius(2.5).Background(fill).PassThrough()
+				}
+			})
+		})
 	})
 }

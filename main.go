@@ -21,6 +21,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/logging"
 	"github.com/arixbit/xiaomu-mobile/internal/secrets"
 	_ "github.com/arixbit/xiaomu-mobile/locales"
+	_ "github.com/arixbit/xiaomu-mobile/playbackcontrols"
 )
 
 // mygoSecrets adapts mygo.Secrets (iOS Keychain, Android
@@ -78,6 +79,8 @@ func main() {
 	mygo.App.OnQuit(func() { a.Close() })
 
 	sh := newShell(a.Service, a.Playback)
+	mygo.App.OnDidResignActive(func() { sh.setPlaybackInactive(true) })
+	mygo.App.OnDidBecomeActive(func() { sh.setPlaybackInactive(false) })
 	mygo.App.WhenReady(func() {
 		if cacheDir, err := mygo.App.Path(mygo.PathCache); err == nil && cacheDir != "" {
 			posters.diskDir = filepath.Join(cacheDir, "posters")

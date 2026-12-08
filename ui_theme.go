@@ -56,11 +56,12 @@ var (
 	colTextSh    = ui.RGBA(0, 0, 0, 0.40)
 
 	// Player stage radial (prototype .stage) + bar gradients.
-	colVideoBG   = ui.RGB(0, 0, 0)
-	colStageIn   = ui.Hex("#2c3a66")
-	colStageOut  = ui.Hex("#0b1530")
-	colBarShade  = ui.RGBA(0, 0, 0, 0.45)
-	colBarShade2 = ui.RGBA(0, 0, 0, 0.50)
+	colVideoBG       = ui.RGB(0, 0, 0)
+	colPlayerControl = ui.RGBA(13, 17, 28, 0.45)
+	colStageIn       = ui.Hex("#2c3a66")
+	colStageOut      = ui.Hex("#0b1530")
+	colBarShade      = ui.RGBA(0, 0, 0, 0.45)
+	colBarShade2     = ui.RGBA(0, 0, 0, 0.50)
 )
 
 func floatingChrome(c *ui.Context) (bg, border ui.Color) {

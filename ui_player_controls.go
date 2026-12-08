@@ -1,0 +1,104 @@
+package main
+
+import (
+	"context"
+	"sync/atomic"
+	"time"
+
+	"github.com/egoist/mygo"
+)
+
+type playbackLevels struct {
+	Brightness   float64 `json:"brightness"`
+	Volume       float64 `json:"volume"`
+	DeviceVolume bool    `json:"deviceVolume"`
+}
+
+var playbackControlRevision atomic.Uint64
+
+func (s *shell) loadPlaybackLevels(p *playerState) {
+	if !mygo.Native("playbackcontrols").Available() {
+		return
+	}
+	revision := playbackControlRevision.Load()
+	go func() {
+		var levels playbackLevels
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := mygo.Native("playbackcontrols").Call(ctx, "levels", nil, &levels); err != nil {
+			return
+		}
+		s.update(func() {
+			if s.player == p && !s.playbackInactive && playbackControlRevision.Load() == revision {
+				p.levels, p.levelsReady = levels, true
+			}
+		})
+	}()
+}
+
+func applyPlaybackLevel(method string, value float64) {
+	revision := playbackControlRevision.Add(1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = mygo.Native("playbackcontrols").Call(ctx, method, map[string]any{"revision": revision, "value": value}, nil)
+	}()
+}
+
+func (p *playerState) playerVolume() float64 {
+	if p.volumeAdjusted {
+		return p.volume
+	}
+	return 1
+}
+
+func (p *playerState) applyPictureLevel(mode pictureGestureMode, level float64) {
+	if mode == pictureBrightness {
+		p.levels.Brightness = level
+		p.brightnessAdjusted = true
+		applyPlaybackLevel("brightness", level)
+	} else if p.levels.DeviceVolume {
+		p.levels.Volume = level
+		applyPlaybackLevel("volume", level)
+	} else {
+		p.volume, p.volumeAdjusted = level, true
+		if !p.backgroundPaused {
+			p.player.SetVolume(level)
+		}
+	}
+}
+
+func (p *playerState) restorePlaybackBrightness() {
+	if p.brightnessAdjusted {
+		applyPlaybackLevel("restoreBrightness", 0)
+		p.brightnessAdjusted = false
+	}
+}
+
+func (s *shell) setPlaybackInactive(inactive bool) {
+	if s.playbackInactive == inactive {
+		return
+	}
+	s.playbackInactive = inactive
+	p := s.player
+	if p == nil {
+		return
+	}
+	if inactive {
+		p.backgroundPaused = true
+		p.levelsReady = false
+		p.pictureInput = pictureGesture{}
+		p.bufferAfter = time.Time{}
+		p.updateScreenAwake(false, mygo.Power.KeepAwake)
+		if p.player != nil {
+			p.player.SetVolume(0)
+			p.player.Pause()
+		}
+		if p.recorder != nil && p.canRecordPosition() {
+			p.recorder.Finish(p.vp.Position.Seconds(), p.vp.Duration.Seconds(), p.vp.Ended)
+		}
+		p.restorePlaybackBrightness()
+	} else if p.player != nil {
+		s.loadPlaybackLevels(p)
+	}
+}
