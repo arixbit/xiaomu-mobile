@@ -7,7 +7,6 @@ package main
 import (
 	"image"
 	"image/color"
-	"time"
 
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
@@ -18,7 +17,6 @@ const appBackground = "#0b1530"
 // Palette (prototype :root + desktop darkBackdrop, verbatim values).
 var (
 	colBG          = ui.Hex(appBackground)
-	colDetailBG    = ui.Hex("#241b2a")
 	colText        = ui.Hex("#f4f6fb")
 	colMuted       = ui.RGBA(206, 212, 228, 0.74)
 	colFaint       = ui.RGBA(168, 176, 198, 0.56)
@@ -27,8 +25,6 @@ var (
 	colAccentSft   = ui.RGBA(255, 90, 64, 0.18)
 	colAccentBrd   = ui.RGBA(255, 90, 64, 0.45) // .chip.on / .ep.on border
 	colGold        = ui.RGB(252, 206, 98)
-	colGoldBrd     = ui.RGBA(252, 206, 98, 0.35) // .poster .badge border
-	colBadgeBG     = ui.RGBA(13, 17, 28, 0.78)   // .poster .badge bg
 	colOK          = ui.Hex("#3ecf8e")
 	colLine        = ui.RGBA(255, 255, 255, 0.09)
 	colLineSoft    = ui.RGBA(255, 255, 255, 0.07) // --flat-brd, row dividers
@@ -36,7 +32,6 @@ var (
 	colFlat        = ui.Hex("#141a2e")
 	colFlat2       = ui.Hex("#1a2138")
 	colPlaceholder = ui.Hex("#1a2138")
-	colSyn         = ui.Hex("#d6dbe8") // .dsyn
 
 	// Floating-control tints (prototype --glass-*).
 	colGlassPanel  = ui.RGBA(13, 17, 28, 0.84)
@@ -55,11 +50,9 @@ var (
 	colBackBtnBd = ui.RGBA(255, 255, 255, 0.16)
 	colTextSh    = ui.RGBA(0, 0, 0, 0.40)
 
-	// Player stage radial (prototype .stage) + bar gradients.
+	// Player bar gradients.
 	colVideoBG       = ui.RGB(0, 0, 0)
 	colPlayerControl = ui.RGBA(13, 17, 28, 0.45)
-	colStageIn       = ui.Hex("#2c3a66")
-	colStageOut      = ui.Hex("#0b1530")
 	colBarShade      = ui.RGBA(0, 0, 0, 0.45)
 	colBarShade2     = ui.RGBA(0, 0, 0, 0.50)
 )
@@ -90,16 +83,6 @@ var sheetGradient = ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
 	{Color: colSheetTop, At: 0},
 	{Color: colSheetBot, At: 1},
 }}
-
-// stageGradient is the portrait stage background (prototype .stage:
-// radial 120% 90% at 50% 30%, #2c3a66 → #0b1530 72%).
-var stageGradient = ui.RadialGradient{
-	Center: ui.Point{X: 0.5, Y: 0.3},
-	Stops: []ui.GradientStop{
-		{Color: colStageIn, At: 0},
-		{Color: colStageOut, At: 0.72},
-	},
-}
 
 // Player control-bar gradients (prototype .p-top / .p-bot).
 var (
@@ -151,19 +134,6 @@ var backdrop = func() *ui.Bitmap {
 func drawBackdrop(p *ui.Painter, r ui.Rect) {
 	p.Image(backdrop, r, ui.FillBox)
 }
-
-// Motion tokens (MOTION.md §一). Durations only for now; the eased
-// transitions land with the animation pass.
-const (
-	durMicro = 120 * time.Millisecond // --dur-1: press, selection, focus
-	durSmall = 200 * time.Millisecond // --dur-2: small in/out, all exits
-	durLarge = 320 * time.Millisecond // --dur-3: page switches, sheets
-	durXL    = 420 * time.Millisecond // --dur-4: reserved, largest changes
-
-	distS float32 = 6  // --dist-s
-	distM float32 = 14 // --dist-m
-	distL float32 = 28 // --dist-l
-)
 
 // appTheme is Xiaomu's always-dark cinema theme, mirroring the
 // desktop's appDarkTheme: DarkTheme + brand accent, with the

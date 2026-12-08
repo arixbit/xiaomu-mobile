@@ -598,7 +598,7 @@ func TestPortraitDanmakuSheetLayoutAndDismissal(t *testing.T) {
 		if err := tt.Click("弹幕设置"); err != nil {
 			t.Fatal(err)
 		}
-		tt.Advance(durLarge)
+		tt.Advance(320 * time.Millisecond)
 	}
 	before, _ := tt.Find("1")
 	open()
@@ -642,7 +642,7 @@ func TestPortraitDanmakuSheetLayoutAndDismissal(t *testing.T) {
 		t.Fatalf("tapping the title field should focus it: %v", err)
 	}
 	tt.SetInsets(48, 0, 480, 0)
-	tt.Advance(durLarge)
+	tt.Advance(320 * time.Millisecond)
 	if r, ok := tt.Find("搜索"); !ok || r.Y+r.H > 400 {
 		t.Fatalf("manual search should stay above the keyboard: %+v", r)
 	}

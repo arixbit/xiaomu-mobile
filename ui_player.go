@@ -1,4 +1,4 @@
-// The player page （播放页）follows index-v2.html scheme B.
+// The player page （播放页）.
 // Portrait: a back button and a slim bar (play, progress, danmaku,
 // fullscreen) sit over the 16:9 stage. Below it are the title, a danmaku
 // capsule, episodes and sources. Fullscreen is landscape: play stays in
@@ -1143,7 +1143,7 @@ func playerCircleButton(c *ui.Context, size float32, label string, glyph func())
 	return btn
 }
 
-// playerRateCycle is the fullscreen speed button order (index-v2.html).
+// playerRateCycle is the fullscreen speed button order.
 var playerRateCycle = []float64{1, 1.25, 1.5, 2, 0.5, 0.75}
 
 func playerRateText(rate float64) string {

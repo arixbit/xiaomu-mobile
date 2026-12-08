@@ -14,7 +14,6 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/config"
 	"github.com/arixbit/xiaomu-mobile/internal/mediaserver"
 	"github.com/arixbit/xiaomu-mobile/internal/pan"
-	"github.com/arixbit/xiaomu-mobile/internal/subtitle"
 )
 
 // Class is the normalized failure category of one source operation
@@ -71,7 +70,6 @@ func Classify(err error) Class {
 	var authErr *pan.AuthRequiredError
 	if errors.Is(err, mediaserver.ErrBadLogin) ||
 		errors.Is(err, mediaserver.ErrUnauthorized) ||
-		errors.Is(err, subtitle.ErrTokenRequired) ||
 		errors.As(err, &authErr) {
 		return ClassAuth
 	}

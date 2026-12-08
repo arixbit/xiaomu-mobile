@@ -1,6 +1,5 @@
-// The detail page follows detail-fav-v2.html: poster with the
-// top scrim and the bottom fade, then play, synopsis with the
-// favorite star, episodes, then sources.
+// The detail page shows the poster with the top scrim and the bottom
+// fade, then play, synopsis with the favorite star, episodes, and sources.
 package main
 
 import (

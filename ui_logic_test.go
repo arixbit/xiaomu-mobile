@@ -293,15 +293,12 @@ func TestPixelQualityTextUsesTheRealFrame(t *testing.T) {
 	}
 }
 
-func TestQualityAndDensityIndex(t *testing.T) {
+func TestQualityIndex(t *testing.T) {
 	if qualityIndex("") != 0 || qualityIndex("auto") != 0 || qualityIndex("1080P") != 3 || qualityIndex("original") != 4 || qualityIndex("720p") != 0 {
 		t.Error("quality index mapping wrong")
 	}
 	if len(qualityLabels) != len(qualityValues) {
 		t.Error("quality labels/values length mismatch")
-	}
-	if danmakuDensityIndex("") != 0 || danmakuDensityIndex("low") != 1 || danmakuDensityIndex("high") != 2 || danmakuDensityIndex("x") != 0 {
-		t.Error("density index mapping wrong")
 	}
 }
 
@@ -314,19 +311,6 @@ func detailFixture() catalog.Detail {
 			{Name: "线路一", Episodes: []catalog.Episode{{Name: "第1集", ID: "a1"}, {Name: "第2集", ID: "a2"}, {Name: "第3集", ID: "a3"}}},
 			{Name: "线路二", Episodes: []catalog.Episode{{Name: "01", ID: "b1"}, {Name: "02", ID: "b2"}}},
 		},
-	}
-}
-
-func TestDetailMetaAndTotals(t *testing.T) {
-	d := detailFixture()
-	if got := detailMetaLine(d); got != "2024 · 3 集" {
-		t.Errorf("meta = %q", got)
-	}
-	if got := detailMetaLine(catalog.Detail{}); got != "" {
-		t.Errorf("empty meta = %q", got)
-	}
-	if episodeTotal(d) != 3 {
-		t.Error("episodeTotal wrong")
 	}
 }
 
@@ -474,9 +458,6 @@ func TestDanmakuPrefsAndFilter(t *testing.T) {
 	if clampDanmakuOffset(time.Minute) != 10*time.Second || clampDanmakuOffset(-time.Minute) != -10*time.Second {
 		t.Error("offset clamp wrong")
 	}
-	if formatDanmakuOffset(0) != "0s" || formatDanmakuOffset(1500*time.Millisecond) != "+1.5s" {
-		t.Error("offset format wrong")
-	}
 }
 
 func TestDanmakuStatusText(t *testing.T) {
@@ -515,7 +496,7 @@ func TestDensityPctMapping(t *testing.T) {
 		}
 	}
 	// Round-trip: every stored value survives pct→value.
-	for _, v := range danmakuDensityValues {
+	for _, v := range []string{"", "low", "high"} {
 		if got := densityValueFromPct(densityPctFromValue(v)); got != v {
 			t.Errorf("round trip %q -> %q", v, got)
 		}

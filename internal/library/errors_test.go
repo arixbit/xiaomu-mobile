@@ -12,7 +12,6 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/config"
 	"github.com/arixbit/xiaomu-mobile/internal/mediaserver"
 	"github.com/arixbit/xiaomu-mobile/internal/pan"
-	"github.com/arixbit/xiaomu-mobile/internal/subtitle"
 )
 
 func TestClassify(t *testing.T) {
@@ -31,7 +30,6 @@ func TestClassify(t *testing.T) {
 		{"bad login", mediaserver.ErrBadLogin, ClassAuth},
 		{"unauthorized wrapped", fmt.Errorf("播放：%w", mediaserver.ErrUnauthorized), ClassAuth},
 		{"pan auth", &pan.AuthRequiredError{Provider: "example", Reason: "登录已失效"}, ClassAuth},
-		{"assrt token", subtitle.ErrTokenRequired, ClassAuth},
 		{"direct play", mediaserver.ErrDirectPlay, ClassUnsupported},
 		{"not video", mediaserver.ErrNotVideo, ClassUnsupported},
 		{"json syntax", jsonErr, ClassParse},

@@ -404,7 +404,7 @@ func iconInfo(p *ui.Path, r ui.Rect) {
 	p.LineTo(x, y)
 }
 
-// Player glyphs from index-v2.html (24×24 view box).
+// Player glyphs (24×24 view box).
 
 func iconPlay(p *ui.Path, r ui.Rect) {
 	x, y := pt(r, 7, 4.5)

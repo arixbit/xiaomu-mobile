@@ -1044,20 +1044,6 @@ func (s *shell) playbackSheet(c *ui.Context) {
 	})
 }
 
-// switchRow is the padded switch line used by the player's danmaku
-// panel (kept for that panel; the settings sheet uses switchOptRow).
-func (s *shell) switchRow(c *ui.Context, label string, on *bool, save func(bool)) {
-	ui.Row(c).FillWidth().Padding(8, 16).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, label).FontSize(15).TextColor(colText).Grow(1).Basis(0)
-		if switchControl(c, *on) {
-			*on = !*on
-			if save != nil {
-				save(*on)
-			}
-		}
-	})
-}
-
 func (s *shell) disclaimerBlock(c *ui.Context) {
 	ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(32, 20, 0, 20).Gap(12).Children(func() {
 		ui.Text(c, "免责声明").FontSize(20).Bold().TextColor(colText)

@@ -471,22 +471,6 @@ const (
 	danmakuDefaultOpacity = 0.85
 )
 
-// danmakuDensityLabels/Values: the desktop stores density as
-// ""/low/high; labels are the plain-language rendering.
-var (
-	danmakuDensityLabels = []string{"适中", "稀疏", "密集"}
-	danmakuDensityValues = []string{"", "low", "high"}
-)
-
-func danmakuDensityIndex(value string) int {
-	for i, v := range danmakuDensityValues {
-		if v == value {
-			return i
-		}
-	}
-	return 0
-}
-
 // densityPctFromValue / densityValueFromPct map between the stored
 // three-step density and the settings sheet's 0–100 slider
 // (prototype sh-settings). The stored values stay ""/low/high.
@@ -530,30 +514,6 @@ func searchStatusText(total, arrived, timeouts int, done bool) string {
 }
 
 // --- 详情页 ---
-
-// detailMetaLine shows the release year and episode count when available.
-func detailMetaLine(d catalog.Detail) string {
-	parts := []string{}
-	if y := strings.TrimSpace(d.Year); y != "" {
-		parts = append(parts, y)
-	}
-	if n := episodeTotal(d); n > 0 {
-		parts = append(parts, fmt.Sprintf("%d 集", n))
-	}
-	return strings.Join(parts, " · ")
-}
-
-// episodeTotal counts episodes on the longest line (sources list
-// the same title, so the max is the fullest count).
-func episodeTotal(d catalog.Detail) int {
-	n := 0
-	for _, src := range d.Sources {
-		if len(src.Episodes) > n {
-			n = len(src.Episodes)
-		}
-	}
-	return n
-}
 
 // lineIndexByName finds a line （线路） by name; -1 when absent.
 func lineIndexByName(d catalog.Detail, name string) int {
@@ -691,9 +651,6 @@ func formatClock(d time.Duration) string {
 	return fmt.Sprintf("%d:%02d", m, s)
 }
 
-// rateOptions are the fullscreen speed choices (prototype 倍速）.
-var rateOptions = []float64{0.5, 0.75, 1, 1.25, 1.5, 2}
-
 func rateLabel(rate float64) string {
 	if rate == 1 {
 		return "1.0×"
@@ -809,11 +766,4 @@ func danmakuStatusText(status app.DanmakuStatus, count int, err error) string {
 // ±10s slider range.
 func clampDanmakuOffset(d time.Duration) time.Duration {
 	return min(max(d, -10*time.Second), 10*time.Second)
-}
-
-func formatDanmakuOffset(d time.Duration) string {
-	if d == 0 {
-		return "0s"
-	}
-	return fmt.Sprintf("%+.1fs", d.Seconds())
 }
