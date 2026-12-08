@@ -1,7 +1,8 @@
 // Update check （检查更新）: ask GitHub for the latest release of
 // this repo and compare it with the running version. Distribution
-// is APK-direct / unsigned-IPA (no stores), so "update" means
-// pointing the user at the new release's download.
+// is APK-direct / unsigned-IPA (no stores). Android downloads the
+// APK and hands it to the system installer; other platforms open
+// the release link.
 package app
 
 import (
@@ -16,7 +17,7 @@ import (
 
 // Version is the app version. mygo.json's version field is the
 // build manifest's copy; keep the two in step when releasing.
-const Version = "0.0.2"
+const Version = "0.0.5"
 
 // The releases list includes published prereleases used to distribute betas.
 const updateLatestURL = "https://api.github.com/repos/arixbit/xiaomu-mobile/releases?per_page=20"

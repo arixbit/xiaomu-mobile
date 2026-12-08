@@ -12,8 +12,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -94,6 +97,9 @@ type settingsState struct {
 
 	checkingUpdate bool
 	update         *app.UpdateInfo // latest check result with an update; nil = none
+	updating       bool
+	updateProgress int // 0–100 while downloading; negative when the size is unknown
+	updateCancel   func()
 }
 
 func (s *shell) loadSettings() {
@@ -858,20 +864,137 @@ func (s *shell) updateSheet(c *ui.Context) {
 	if info == nil {
 		return
 	}
-	sheetShell(c, "发现新版本", func() { s.settings.sheet = setSheetNone }, func() {
+	inApp := canInstallInApp() && app.DirectAPK(info.DownloadURL)
+	sheetShell(c, "发现新版本", s.dismissUpdateSheet, func() {
 		ui.Text(c, "小幕 v"+info.LatestVersion+" 已发布（当前 v"+appVersion+"）").
 			FontSize(15).Bold().TextColor(colText)
 		if notes := strings.TrimSpace(info.Notes); notes != "" {
 			ui.Text(c, truncateRunes(notes, 600)).FontSize(13).TextColor(colMuted).LineHeight(1.6)
 		}
-		if accentButton(c, "去下载").Clicked() {
-			s.settings.sheet = setSheetNone
-			if err := mygo.Shell.OpenExternal(info.DownloadURL); err != nil {
-				s.settings.notice = "没打开下载链接，稍后再试"
-			}
+		if accentButton(c, s.updateActionLabel(info)).Clicked() && !s.settings.updating {
+			s.startUpdateDownload(info, inApp)
 		}
-		ui.Text(c, "下载后按系统提示安装。").FontSize(12).TextColor(colMuted)
+		if s.settings.notice != "" {
+			ui.Text(c, s.settings.notice).FontSize(13).TextColor(colAccentLt).LineHeight(1.5)
+		}
+		hint := "下载后按系统提示安装。"
+		if inApp {
+			hint = "下载完成后会打开系统安装，确认后覆盖当前版本。第一次需要允许小幕安装应用。"
+		}
+		ui.Text(c, hint).FontSize(12).TextColor(colMuted).LineHeight(1.5)
 	})
+}
+
+func (s *shell) updateActionLabel(info *app.UpdateInfo) string {
+	if s.settings.updating {
+		switch {
+		case s.settings.updateProgress < 0:
+			return "正在下载…"
+		case s.settings.updateProgress >= 100:
+			return "正在打开安装…"
+		default:
+			return fmt.Sprintf("正在下载 %d%%", s.settings.updateProgress)
+		}
+	}
+	if canInstallInApp() && info != nil && app.DirectAPK(info.DownloadURL) {
+		return "下载并安装"
+	}
+	return "去下载"
+}
+
+func (s *shell) dismissUpdateSheet() {
+	if s.settings.updateCancel != nil {
+		s.settings.updateCancel()
+		s.settings.updateCancel = nil
+	}
+	s.settings.updating = false
+	s.settings.updateProgress = 0
+	s.settings.sheet = setSheetNone
+}
+
+// startUpdateDownload installs a GitHub APK from inside the Android
+// app. Anywhere else, and for a link that is not the APK itself, it
+// opens the release in the browser as before.
+func (s *shell) startUpdateDownload(info *app.UpdateInfo, inApp bool) {
+	if info == nil || s.settings.updating {
+		return
+	}
+	if !inApp {
+		s.dismissUpdateSheet()
+		if err := mygo.Shell.OpenExternal(info.DownloadURL); err != nil {
+			s.settings.notice = "没打开下载链接，稍后再试"
+		}
+		return
+	}
+	cache, err := mygo.App.Path(mygo.PathCache)
+	if err != nil || cache == "" {
+		s.settings.notice = "下载失败，稍后再试"
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.settings.updating = true
+	s.settings.updateProgress = 0
+	s.settings.updateCancel = cancel
+	s.settings.notice = ""
+	dest := filepath.Join(cache, "updates", "xiaomu-update.apk")
+	go func() {
+		defer cancel()
+		err := app.DownloadUpdate(ctx, info.DownloadURL, dest, func(written, total int64) {
+			if ctx.Err() != nil {
+				return
+			}
+			pct := -1
+			if total > 0 {
+				pct = int(written * 100 / total)
+				if pct > 99 {
+					pct = 99
+				}
+			}
+			s.update(func() {
+				if s.settings.updating {
+					s.settings.updateProgress = pct
+				}
+			})
+		})
+		if err != nil {
+			s.finishUpdate(err, "下载失败，稍后再试")
+			return
+		}
+		s.update(func() {
+			if s.settings.updating {
+				s.settings.updateProgress = 100
+			}
+		})
+		err = installAPK(ctx, dest)
+		_ = os.Remove(dest)
+		s.finishUpdate(err, updateInstallNotice(err))
+	}()
+}
+
+func (s *shell) finishUpdate(err error, notice string) {
+	s.update(func() {
+		s.settings.updating = false
+		s.settings.updateProgress = 0
+		s.settings.updateCancel = nil
+		if errors.Is(err, context.Canceled) {
+			return
+		}
+		s.settings.notice = notice
+		if err == nil {
+			s.settings.sheet = setSheetNone
+		}
+	})
+}
+
+func updateInstallNotice(err error) string {
+	if err == nil {
+		return "请按系统提示完成安装"
+	}
+	var ne *mygo.NativeError
+	if errors.As(err, &ne) && ne.Code == "NeedPermission" {
+		return "请允许小幕安装应用，然后回来再点一次"
+	}
+	return "没打开系统安装，稍后再试"
 }
 
 // truncateRunes caps s at n runes, ending with an ellipsis when cut.
