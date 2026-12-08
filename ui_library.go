@@ -112,10 +112,7 @@ func (s *shell) libraryView(c *ui.Context) {
 		s.loadLibrary()
 	}
 	ui.Column(c).Fill().Children(func() {
-		if s.library.notice != "" {
-			ui.Text(c, s.library.notice).FontSize(13).TextColor(colAccentLt).
-				Background(colAccentSft).Radius(8).Padding(8, 12).Margin(8, 16, 0, 16)
-		}
+		noticeBanner(c, s.library.notice, 8, 0)
 		pageScroll(c).TrackScroll(&s.library.scroll).Children(func() {
 			ui.Column(c).FillWidth().Padding(0, 0, tabPageBottomPadding, 0).Children(func() {
 				sectionTitle(c, "我的追剧")
@@ -136,12 +133,7 @@ func (s *shell) favoritesSection(c *ui.Context) {
 	case s.library.favsLoading && !s.library.favsLoaded:
 		skelCWStrip(c)
 	case s.library.favsErr != "":
-		ui.Column(c).Padding(12, 16).Gap(10).Children(func() {
-			ui.Text(c, s.library.favsErr).FontSize(14).TextColor(colMuted)
-			if ui.Button(c, "重试").Clicked() {
-				s.loadFavorites()
-			}
-		})
+		retryBlock(c, s.library.favsErr, 12, 16, s.loadFavorites)
 	case len(s.library.favs) == 0:
 		ui.Text(c, "还没追剧，在详情页点「追剧」就会出现在这里").FontSize(14).TextColor(colMuted).Padding(12, 16)
 	default:
@@ -219,12 +211,7 @@ func (s *shell) chartSection(c *ui.Context) {
 	case s.library.chartLoading[tab] && len(s.library.charts[tab]) == 0:
 		skelPosterGrid(c)
 	case len(s.library.charts[tab]) == 0 && s.library.chartErr[tab] != "":
-		ui.Column(c).Padding(12, 16).Gap(10).Children(func() {
-			ui.Text(c, s.library.chartErr[tab]).FontSize(14).TextColor(colMuted)
-			if ui.Button(c, "重试").Clicked() {
-				s.loadChart(tab, false)
-			}
-		})
+		retryBlock(c, s.library.chartErr[tab], 12, 16, func() { s.loadChart(tab, false) })
 	case len(s.library.charts[tab]) == 0:
 		ui.Text(c, "暂时没有榜单内容").FontSize(14).TextColor(colMuted).Padding(12, 16)
 	default:

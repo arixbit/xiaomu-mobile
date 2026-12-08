@@ -3,19 +3,22 @@
 package pan
 
 import (
-	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
+	"net/http"
 	"net/url"
-	"os"
 	"path"
-	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
+	"github.com/arixbit/xiaomu-mobile/internal/httpx"
 )
 
 // Provider identifies a cloud drive supported or recognized by Xiaomu.
@@ -31,26 +34,22 @@ const (
 	ProviderBaidu   Provider = "baidu"
 )
 
+var providerMeta = map[Provider]struct{ label, loginURL string }{
+	ProviderQuark:   {"夸克网盘", "https://pan.quark.cn/"},
+	ProviderUC:      {"UC网盘", "https://drive.uc.cn/"},
+	ProviderAli:     {"阿里云盘", "https://www.alipan.com/"},
+	Provider115:     {"115网盘", "https://115.com/"},
+	ProviderTianYi:  {"天翼云盘", "https://cloud.189.cn/"},
+	ProviderThunder: {"迅雷云盘", "https://pan.xunlei.com/"},
+	ProviderBaidu:   {"百度网盘", "https://pan.baidu.com/"},
+}
+
 // Label returns the human-readable Chinese display name of a provider.
 func (p Provider) Label() string {
-	switch p {
-	case ProviderQuark:
-		return "夸克网盘"
-	case ProviderUC:
-		return "UC网盘"
-	case ProviderAli:
-		return "阿里云盘"
-	case Provider115:
-		return "115网盘"
-	case ProviderTianYi:
-		return "天翼云盘"
-	case ProviderThunder:
-		return "迅雷云盘"
-	case ProviderBaidu:
-		return "百度网盘"
-	default:
-		return string(p)
+	if m, ok := providerMeta[p]; ok {
+		return m.label
 	}
+	return string(p)
 }
 
 // Supported reports whether this build has a native resolver for the provider.
@@ -60,22 +59,10 @@ func (p Provider) Supported() bool {
 
 // LoginURL returns the official web login page for provider.
 func (p Provider) LoginURL() string {
-	switch p {
-	case ProviderQuark:
-		return "https://pan.quark.cn/"
-	case ProviderUC:
-		return "https://drive.uc.cn/"
-	case ProviderAli:
-		return "https://www.alipan.com/"
-	case ProviderBaidu:
-		return "https://pan.baidu.com/"
-	case Provider115:
-		return "https://115.com/"
-	case ProviderTianYi:
-		return "https://cloud.189.cn/"
-	default:
+	if p == ProviderThunder {
 		return ""
 	}
+	return providerMeta[p].loginURL
 }
 
 // AuthRequiredError signals that playback or listing requires the user to
@@ -94,30 +81,11 @@ func (e *AuthRequiredError) Error() string {
 
 // AuthRequiredProvider extracts the provider from an error chain if login is needed.
 func AuthRequiredProvider(err error) (Provider, bool) {
-	if err == nil {
-		return "", false
-	}
 	var authErr *AuthRequiredError
-	if asAuthRequired(err, &authErr) && authErr != nil {
+	if errors.As(err, &authErr) && authErr != nil {
 		return authErr.Provider, true
 	}
 	return "", false
-}
-
-func asAuthRequired(err error, target **AuthRequiredError) bool {
-	for err != nil {
-		if ae, ok := err.(*AuthRequiredError); ok {
-			*target = ae
-			return true
-		}
-		type unwrapper interface{ Unwrap() error }
-		u, ok := err.(unwrapper)
-		if !ok {
-			return false
-		}
-		err = u.Unwrap()
-	}
-	return false
 }
 
 // ShareRef is one parsed cloud-drive share link.
@@ -210,14 +178,6 @@ func (c Credentials) Has(p Provider) bool {
 	return c.Cookie(p) != ""
 }
 
-// Masked returns a safe display summary without exposing secret contents.
-func (c Credentials) Masked(p Provider) string {
-	if !c.Has(p) {
-		return "未登录"
-	}
-	return "已登录"
-}
-
 func sanitizeCookie(raw string) string {
 	raw = strings.TrimSpace(raw)
 	raw = strings.ReplaceAll(raw, "\r", "")
@@ -242,62 +202,6 @@ func SetDefaultCredentials(c Credentials) {
 	defaultCredsMu.Lock()
 	defaultCreds = c
 	defaultCredsMu.Unlock()
-}
-
-// LoadCredentials reads credentials from disk. Missing files return empty credentials.
-func LoadCredentials(filePath string) (Credentials, error) {
-	data, err := os.ReadFile(filePath)
-	if os.IsNotExist(err) {
-		return Credentials{}, nil
-	}
-	if err != nil {
-		return Credentials{}, err
-	}
-	var c Credentials
-	if err := json.Unmarshal(data, &c); err != nil {
-		return Credentials{}, fmt.Errorf("读取网盘凭证失败：%w", err)
-	}
-	return c, nil
-}
-
-// SaveCredentials atomically writes credentials with owner-only 0600 permissions.
-func SaveCredentials(filePath string, c Credentials) error {
-	c.QuarkCookie = sanitizeCookie(c.QuarkCookie)
-	c.UCCookie = sanitizeCookie(c.UCCookie)
-	c.AliToken = strings.TrimSpace(c.AliToken)
-	c.AliAccessToken = strings.TrimSpace(c.AliAccessToken)
-	c.AliDriveID = strings.TrimSpace(c.AliDriveID)
-	c.BaiduCookie = sanitizeCookie(c.BaiduCookie)
-	c.P115Cookie = sanitizeCookie(c.P115Cookie)
-	c.TempDirName = strings.TrimSpace(c.TempDirName)
-	c.PreferredQuality = c.EffectiveQuality()
-
-	data, err := json.MarshalIndent(c, "", "  ")
-	if err != nil {
-		return err
-	}
-	dir := filepath.Dir(filePath)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, ".pan-creds-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer os.Remove(tmp)
-	if err := f.Chmod(0600); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp, filePath)
 }
 
 // AuthStatus describes the result of validating one provider's credential.
@@ -394,48 +298,35 @@ func ParseShareURL(raw string) (ShareRef, bool) {
 	switch host {
 	case "pan.quark.cn":
 		provider = ProviderQuark
-		shareID = shareIDFromPath(u.Path, "/s/")
 	case "drive.uc.cn":
 		provider = ProviderUC
-		shareID = shareIDFromPath(u.Path, "/s/")
 	case "alipan.com", "www.alipan.com", "aliyundrive.com", "www.aliyundrive.com":
 		provider = ProviderAli
-		shareID = shareIDFromPath(u.Path, "/s/")
 	case "115.com", "115cdn.com", "anxia.com":
 		provider = Provider115
-		shareID = shareIDFromPath(u.Path, "/s/")
-	case "cloud.189.cn":
-		provider = ProviderTianYi
-		if id := shareIDFromPath(u.Path, "/t/"); id != "" {
-			shareID = id
-		} else {
-			shareID = strings.TrimSpace(u.Query().Get("code"))
-		}
 	case "pan.xunlei.com":
 		provider = ProviderThunder
-		shareID = shareIDFromPath(u.Path, "/s/")
+	case "cloud.189.cn":
+		provider = ProviderTianYi
+		shareID = firstNonEmpty(shareIDFromPath(u.Path, "/t/"), u.Query().Get("code"))
 	case "pan.baidu.com":
 		provider = ProviderBaidu
 		shareID = shareIDFromPath(u.Path, "/s/")
 		if shareID == "" {
 			if surl := strings.TrimSpace(u.Query().Get("surl")); surl != "" {
-				if !strings.HasPrefix(surl, "1") {
-					shareID = "1" + surl
-				} else {
-					shareID = surl
-				}
+				shareID = baiduFullShareID(surl)
 			}
 		}
 	default:
 		return ShareRef{}, false
 	}
+	if shareID == "" && provider != ProviderTianYi && provider != ProviderBaidu {
+		shareID = shareIDFromPath(u.Path, "/s/")
+	}
 	if shareID == "" {
 		return ShareRef{}, false
 	}
-	pwd := strings.TrimSpace(u.Query().Get("pwd"))
-	if pwd == "" {
-		pwd = strings.TrimSpace(u.Query().Get("password"))
-	}
+	pwd := firstNonEmpty(u.Query().Get("pwd"), u.Query().Get("password"))
 	if pwd == "" {
 		// Match passcode annotations only outside the URL itself so query keys
 		// like cloud.189.cn's ?code=<shareID> are not mistaken for passcodes.
@@ -670,4 +561,70 @@ func PickPreferredStream(streams []catalog.Stream, preference string) int {
 		}
 	}
 	return 0
+}
+
+type cachedStoken struct {
+	token   string
+	expires time.Time
+}
+
+type tokenCache struct {
+	mu    sync.Mutex
+	items map[string]cachedStoken
+}
+
+func (c *tokenCache) get(key string) (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if v, ok := c.items[key]; ok && time.Now().Before(v.expires) {
+		return v.token, true
+	}
+	return "", false
+}
+
+func (c *tokenCache) set(key, tok string, ttl time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.items == nil {
+		c.items = map[string]cachedStoken{}
+	}
+	c.items[key] = cachedStoken{token: tok, expires: time.Now().Add(ttl)}
+}
+
+func resolveClientDeps(hc *http.Client, creds *Credentials) (*http.Client, func() Credentials) {
+	if hc == nil {
+		hc = httpx.NewClient(20 * time.Second)
+	}
+	if creds != nil {
+		fixed := *creds
+		return hc, func() Credentials { return fixed }
+	}
+	return hc, DefaultCredentials
+}
+
+func sortFilesNatural(files []FileItem) {
+	sort.SliceStable(files, func(i, j int) bool { return NaturalLess(files[i].Name, files[j].Name) })
+}
+
+func newOriginalStream(streamURL, filename string, size int64, headers map[string]string) catalog.Stream {
+	return catalog.Stream{
+		Label:          "原画 " + ContainerLabel(filename),
+		Quality:        "original",
+		URL:            streamURL,
+		Headers:        headers,
+		Filename:       filename,
+		NativePlayable: IsNativePlayableFilename(filename),
+		IsOriginal:     true,
+		Size:           size,
+	}
+}
+
+func buildPlayback(streams []catalog.Stream, quality string) catalog.Playback {
+	primary := streams[PickPreferredStream(streams, quality)]
+	return catalog.Playback{
+		URL:      primary.URL,
+		Headers:  maps.Clone(primary.Headers),
+		Filename: primary.Filename,
+		Streams:  streams,
+	}
 }

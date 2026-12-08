@@ -98,10 +98,7 @@ func (s *shell) liveView(c *ui.Context) {
 					s.live.importOpen = true
 				}
 			})
-			if s.live.notice != "" {
-				ui.Text(c, s.live.notice).FontSize(13).TextColor(colAccentLt).
-					Background(colAccentSft).Radius(8).Padding(8, 12).Margin(0, 16, 8, 16)
-			}
+			noticeBanner(c, s.live.notice, 0, 8)
 			before := s.live.query
 			ui.Row(c.Key("live-search")).AlignItems(ui.Center).Gap(7).
 				Background(colFlat).Border(1, colLineSoft).Radius(999).Padding(6, 12).Margin(6, 16, 6, 16).Shrink(0).
@@ -165,25 +162,12 @@ func (s *shell) liveFavoriteStrip(c *ui.Context, favorites []liveChannelRow) {
 // importLiveSheet is the prototype sh-import-live: address field,
 // clipboard paste and import.
 func (s *shell) importLiveSheet(c *ui.Context) {
-	sheetShell(c, "导入直播源", func() { s.live.importOpen = false }, func() {
-		fieldLabel(c, "直播源地址（M3U / TXT 频道表链接）")
-		in := fieldInput(c, &s.live.importURL, "https://…/channels.m3u")
-		in.Keyboard(ui.KeyboardURL).ReturnKey(ui.ReturnGo)
-		if ghostButton(c, "📋 从剪贴板粘贴").Clicked() {
-			s.pasteInto(&s.live.importURL)
-		}
-		label := "导入"
-		if s.live.importing {
-			label = "导入中…"
-		}
-		if accentButton(c, label).Clicked() || in.Submitted() {
-			s.startLiveImport()
-		}
-		if s.live.importError != "" {
-			ui.Text(c, s.live.importError).FontSize(13).TextColor(colAccentLt)
-		}
-		ui.Text(c, "启用的直播源会一起显示在直播页。可在设置里管理直播源。").
-			FontSize(12).TextColor(colMuted)
+	s.urlImportSheet(c, urlImportSheetOpts{
+		title: "导入直播源", label: "直播源地址（M3U / TXT 频道表链接）", placeholder: "https://…/channels.m3u",
+		dst: &s.live.importURL, busy: s.live.importing,
+		errText: s.live.importError,
+		hint:    "启用的直播源会一起显示在直播页。可在设置里管理直播源。",
+		onClose: func() { s.live.importOpen = false }, onSubmit: s.startLiveImport,
 	})
 }
 
@@ -246,12 +230,7 @@ func (s *shell) liveEmpty(c *ui.Context) {
 	case s.live.loading:
 		skelLiveRows(c)
 	case s.live.err != "":
-		ui.Column(c).Padding(16, 16).Gap(10).Children(func() {
-			ui.Text(c, s.live.err).FontSize(14).TextColor(colMuted)
-			if ui.Button(c, "重试").Clicked() {
-				s.loadLive()
-			}
-		})
+		retryBlock(c, s.live.err, 16, 16, s.loadLive)
 	case strings.TrimSpace(s.live.query) != "":
 		ui.Text(c, "没有找到匹配的频道").FontSize(14).TextColor(colMuted).Padding(16)
 	case s.live.filter == liveFavoritesFilter:

@@ -3,6 +3,7 @@ package iptv
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -130,13 +131,11 @@ func parseM3U(base, text string, b *channelList) (string, error) {
 			if v := attrs["catchup"]; v != "" {
 				defaultCatchup = strings.ToLower(strings.TrimSpace(v))
 			}
-			if v := attrs["catchup-source"]; v != "" {
-				defaultCatchupSource = strings.TrimSpace(v)
+			if v := strings.TrimSpace(attrs["catchup-source"]); v != "" {
+				defaultCatchupSource = v
 			}
-			if v := attrs["catchup-days"]; v != "" {
-				if d, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && d > 0 {
-					defaultCatchupDays = d
-				}
+			if d := parsePositiveInt(attrs["catchup-days"]); d > 0 {
+				defaultCatchupDays = d
 			}
 		case strings.HasPrefix(line, "#EXTINF:"):
 			meta, name := splitInfo(strings.TrimPrefix(line, "#EXTINF:"))
@@ -150,32 +149,16 @@ func parseM3U(base, text string, b *channelList) (string, error) {
 			}
 
 			attrs := parseAttributes(meta)
-			if name == "" {
-				name = attrs["tvg-name"]
-			}
-			catchup := strings.ToLower(strings.TrimSpace(attrs["catchup"]))
-			if catchup == "" {
-				catchup = defaultCatchup
-			}
-			catchupSrc := strings.TrimSpace(attrs["catchup-source"])
-			if catchupSrc == "" {
-				catchupSrc = defaultCatchupSource
-			}
-			catchupDays := defaultCatchupDays
-			if v := attrs["catchup-days"]; v != "" {
-				if d, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && d > 0 {
-					catchupDays = d
-				}
-			}
+			name = cmp.Or(name, attrs["tvg-name"])
 			channel = Channel{
 				Name:          name,
 				Group:         attrs["group-title"],
 				Logo:          resolve(base, attrs["tvg-logo"]),
 				TVGID:         strings.TrimSpace(attrs["tvg-id"]),
 				TVGName:       strings.TrimSpace(attrs["tvg-name"]),
-				Catchup:       catchup,
-				CatchupSource: catchupSrc,
-				CatchupDays:   catchupDays,
+				Catchup:       cmp.Or(strings.ToLower(strings.TrimSpace(attrs["catchup"])), defaultCatchup),
+				CatchupSource: cmp.Or(strings.TrimSpace(attrs["catchup-source"]), defaultCatchupSource),
+				CatchupDays:   cmp.Or(parsePositiveInt(attrs["catchup-days"]), defaultCatchupDays),
 			}
 			headers, pending = MergeHeaders(nil, defaults), true
 		case strings.HasPrefix(line, "#EXTGRP:"):
@@ -326,23 +309,14 @@ func (b *channelList) add(channel Channel) {
 		b.channels = append(b.channels, channel)
 		return
 	}
-	if b.channels[i].Logo == "" && channel.Logo != "" {
-		b.channels[i].Logo = channel.Logo
-	}
-	if b.channels[i].TVGID == "" && channel.TVGID != "" {
-		b.channels[i].TVGID = channel.TVGID
-	}
-	if b.channels[i].TVGName == "" && channel.TVGName != "" {
-		b.channels[i].TVGName = channel.TVGName
-	}
-	if b.channels[i].Catchup == "" && channel.Catchup != "" {
-		b.channels[i].Catchup = channel.Catchup
-	}
-	if b.channels[i].CatchupSource == "" && channel.CatchupSource != "" {
-		b.channels[i].CatchupSource = channel.CatchupSource
-	}
-	if b.channels[i].CatchupDays == 0 && channel.CatchupDays > 0 {
-		b.channels[i].CatchupDays = channel.CatchupDays
+	dst := &b.channels[i]
+	dst.Logo = cmp.Or(dst.Logo, channel.Logo)
+	dst.TVGID = cmp.Or(dst.TVGID, channel.TVGID)
+	dst.TVGName = cmp.Or(dst.TVGName, channel.TVGName)
+	dst.Catchup = cmp.Or(dst.Catchup, channel.Catchup)
+	dst.CatchupSource = cmp.Or(dst.CatchupSource, channel.CatchupSource)
+	if dst.CatchupDays == 0 && channel.CatchupDays > 0 {
+		dst.CatchupDays = channel.CatchupDays
 	}
 	for _, stream := range channel.Streams {
 		duplicate := false
@@ -409,14 +383,8 @@ func ParseSources(base string, raw json.RawMessage) ([]Source, error) {
 		if spec.UA != "" {
 			headers["User-Agent"] = spec.UA
 		}
-		epg := inheritedEPG
-		if strings.TrimSpace(spec.EPG) != "" {
-			epg = resolveEPG(base, spec.EPG)
-		}
-		logoTpl := inheritedLogo
-		if strings.TrimSpace(spec.Logo) != "" {
-			logoTpl = resolveLogoTemplate(base, spec.Logo)
-		}
+		epg := cmp.Or(resolveTemplateURL(base, spec.EPG), inheritedEPG)
+		logoTpl := cmp.Or(resolveTemplateURL(base, spec.Logo), inheritedLogo)
 		name := spec.Name
 		if name == "" {
 			name = "IPTV 直播"
@@ -482,21 +450,15 @@ func ExpandLogoTemplate(tpl, channelName string) string {
 	return strings.ReplaceAll(tpl, "{name}", url.PathEscape(channelName))
 }
 
-func resolveEPG(base, raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return ""
+func parsePositiveInt(raw string) int {
+	if d, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && d > 0 {
+		return d
 	}
-	if strings.Contains(raw, "{") {
-		// Preserve template placeholders like {name} / {date} without percent-encoding.
-		if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") {
-			return raw
-		}
-	}
-	return resolve(base, raw)
+	return 0
 }
 
-func resolveLogoTemplate(base, raw string) string {
+// resolveTemplateURL preserves template placeholders like {name} / {date} without percent-encoding.
+func resolveTemplateURL(base, raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return ""

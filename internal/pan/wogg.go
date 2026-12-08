@@ -179,29 +179,19 @@ func parseWebCards(doc *goquery.Document, base string) catalog.Page {
 	// Check detail URL selectors in strict priority order so an earlier play-button
 	// anchor (e.g. <a href="/vod/play/..." title="立刻播放...">) never shadows the detail link.
 	doc.Find(".module-item, .module-card-item, .module-search-item, .vodlist_item, .stui-vodlist__box").Each(func(_ int, item *goquery.Selection) {
-		link := item.Find("a[href*='voddetail']").First()
-		if link.Length() == 0 {
-			link = item.Find("a[href*='detail']").First()
-		}
-		if link.Length() == 0 {
-			link = item.Find("h3 a[href]").First()
-		}
-		if link.Length() == 0 {
-			link = item.Find("a[title]").First()
-		}
-		if link.Length() == 0 {
-			link = item.Find("a[href]").First()
+		var link *goquery.Selection
+		for _, sel := range []string{"a[href*='voddetail']", "a[href*='detail']", "h3 a[href]", "a[title]", "a[href]"} {
+			if link = item.Find(sel).First(); link.Length() > 0 {
+				break
+			}
 		}
 		href, _ := link.Attr("href")
-		name := strings.TrimSpace(item.Find(".module-item-title, .module-card-item-title, .video-name, .title, h3").First().Text())
-		if name == "" {
-			name, _ = link.Attr("title")
-		}
-		if name == "" {
-			name = strings.TrimSpace(link.Text())
-		}
-		img := item.Find("img").First()
-		pic := firstNonEmpty(attr(img, "data-original"), attr(img, "data-src"), attr(img, "src"))
+		name := firstNonEmpty(
+			item.Find(".module-item-title, .module-card-item-title, .video-name, .title, h3").First().Text(),
+			attr(link, "title"),
+			link.Text(),
+		)
+		pic := firstImgSrc(item.Find("img").First())
 		remarks := strings.TrimSpace(item.Find(".module-item-note, .module-item-text, .pic-text, .video-serial").First().Text())
 		add(href, name, pic, remarks)
 	})
@@ -213,13 +203,14 @@ func parseWebCards(doc *goquery.Document, base string) catalog.Page {
 			if !vodDetailHref.MatchString(href) {
 				return
 			}
-			name := firstNonEmpty(attr(a, "title"), strings.TrimSpace(a.Text()))
-			img := a.Find("img").First()
-			pic := firstNonEmpty(attr(img, "data-original"), attr(img, "data-src"), attr(img, "src"))
-			add(href, name, pic, "")
+			add(href, firstNonEmpty(attr(a, "title"), a.Text()), firstImgSrc(a.Find("img").First()), "")
 		})
 	}
 	return catalog.Page{Videos: videos, HasNext: len(videos) >= 12}
+}
+
+func firstImgSrc(img *goquery.Selection) string {
+	return firstNonEmpty(attr(img, "data-original"), attr(img, "data-src"), attr(img, "src"))
 }
 
 func attr(sel *goquery.Selection, name string) string {
@@ -349,8 +340,7 @@ func (s *WebSiteSession) Detail(ctx context.Context, id string) (catalog.Detail,
 		return catalog.Detail{}, err
 	}
 	name := strings.TrimSpace(doc.Find("h1, .page-title, .video-info-header h1").First().Text())
-	img := doc.Find(".module-item-pic img, .video-cover img").First()
-	pic := firstNonEmpty(attr(img, "data-original"), attr(img, "data-src"), attr(img, "src"))
+	pic := firstImgSrc(doc.Find(".module-item-pic img, .video-cover img").First())
 	if pic != "" {
 		pic = urljoin.Join(finalURL, pic)
 	}

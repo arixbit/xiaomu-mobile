@@ -96,21 +96,15 @@ func newDirectProvider(httpClient *http.Client) *directProvider {
 	}
 }
 
+var platformLabels = map[string]string{
+	"qq": "腾讯", "qiyi": "爱奇艺", "youku": "优酷", "imgo": "芒果", "bilibili1": "B站",
+}
+
 func platformLabel(site string) string {
-	switch site {
-	case "qq":
-		return "腾讯"
-	case "qiyi":
-		return "爱奇艺"
-	case "youku":
-		return "优酷"
-	case "imgo":
-		return "芒果"
-	case "bilibili1":
-		return "B站"
-	default:
-		return site
+	if label, ok := platformLabels[site]; ok {
+		return label
 	}
+	return site
 }
 
 func supportedPlatform(site string) bool {
@@ -312,32 +306,12 @@ func (p *directProvider) search(ctx context.Context, title string, targetEp int)
 				missing = append(missing, item)
 			}
 		}
-		if len(missing) == 1 {
-			item := missing[0]
-			if urls := p.fetchDetailEpisodes(ctx, item.CatID, item.EntID, item.Site, targetEp); len(urls) > 0 {
+		for i, urls := range parallelMap(ctx, missing, 4, func(req v2ReqItem) []string {
+			return p.fetchDetailEpisodes(ctx, req.CatID, req.EntID, req.Site, targetEp)
+		}) {
+			if len(urls) > 0 {
+				item := missing[i]
 				fetchedEpisodes[v2Key{cat: item.CatID, entID: item.EntID, site: item.Site}] = urls
-			}
-		} else if len(missing) > 1 {
-			fallbackURLs := make([][]string, len(missing))
-			sem := make(chan struct{}, min(4, len(missing)))
-			var wg sync.WaitGroup
-			for i, item := range missing {
-				if ctx.Err() != nil {
-					break
-				}
-				wg.Add(1)
-				sem <- struct{}{}
-				go func(idx int, req v2ReqItem) {
-					defer wg.Done()
-					defer func() { <-sem }()
-					fallbackURLs[idx] = p.fetchDetailEpisodes(ctx, req.CatID, req.EntID, req.Site, targetEp)
-				}(i, item)
-			}
-			wg.Wait()
-			for i, item := range missing {
-				if len(fallbackURLs[i]) > 0 {
-					fetchedEpisodes[v2Key{cat: item.CatID, entID: item.EntID, site: item.Site}] = fallbackURLs[i]
-				}
 			}
 		}
 	}
@@ -367,37 +341,15 @@ func (p *directProvider) search(ctx context.Context, title string, targetEp int)
 			}
 			varietySeen[key] = true
 			varietyReqs = append(varietyReqs, varietyReq{
-				key:    key,
-				years:  c.playlinkYears[site],
-				year:   string(c.row.Year),
-				inline: c.varietyLinks[site],
+				key: key, years: c.playlinkYears[site], year: string(c.row.Year), inline: c.varietyLinks[site],
 			})
 		}
 	}
 	fetchedVariety := map[varietyKey][]varietyEpisode{}
-	if len(varietyReqs) == 1 {
-		req := varietyReqs[0]
-		fetchedVariety[req.key] = p.fetchVarietyEpisodes(ctx, req.key.entID, req.key.site, req.years, req.year, req.inline)
-	} else if len(varietyReqs) > 1 {
-		results := make([][]varietyEpisode, len(varietyReqs))
-		sem := make(chan struct{}, min(4, len(varietyReqs)))
-		var wg sync.WaitGroup
-		for i, req := range varietyReqs {
-			if ctx.Err() != nil {
-				break
-			}
-			wg.Add(1)
-			sem <- struct{}{}
-			go func(idx int, r varietyReq) {
-				defer wg.Done()
-				defer func() { <-sem }()
-				results[idx] = p.fetchVarietyEpisodes(ctx, r.key.entID, r.key.site, r.years, r.year, r.inline)
-			}(i, req)
-		}
-		wg.Wait()
-		for i, req := range varietyReqs {
-			fetchedVariety[req.key] = results[i]
-		}
+	for i, res := range parallelMap(ctx, varietyReqs, 4, func(r varietyReq) []varietyEpisode {
+		return p.fetchVarietyEpisodes(ctx, r.key.entID, r.key.site, r.years, r.year, r.inline)
+	}) {
+		fetchedVariety[varietyReqs[i].key] = res
 	}
 
 	var episodes []Episode
@@ -641,37 +593,34 @@ func normalizeVarietyEpisodes(site string, raw []varietyEpisode) []varietyEpisod
 func classifyVarietyEpisode(item varietyEpisode) (rank int, drop bool) {
 	lower := strings.ToLower(strings.TrimSpace(item.Name))
 	durSec := parseClockSeconds(string(item.Duration))
-	isTrailer := strings.Contains(lower, "预告") || strings.Contains(lower, "片花") || strings.Contains(lower, "抢先看")
-	if isTrailer {
-		if durSec > 0 && durSec < 300 {
-			return 3, true
-		}
-		return 3, false
+	if containsAny(lower, "预告", "片花", "抢先看") {
+		return 3, durSec > 0 && durSec < 300
 	}
-	for _, kw := range []string{"纯享", "直拍"} {
-		if strings.Contains(lower, kw) {
-			return 2, false
-		}
+	if containsAny(lower, "纯享", "直拍") {
+		return 2, false
 	}
-	for _, kw := range []string{"加更", "plus", "会员版", "先导", "超前"} {
-		if strings.Contains(lower, kw) {
-			return 1, false
-		}
+	if containsAny(lower, "加更", "plus", "会员版", "先导", "超前") {
+		return 1, false
 	}
-	for _, kw := range []string{"花絮", "幕后", "专访", "看点", "彩蛋", "vlog", "片段", "速看", "未播"} {
-		if strings.Contains(lower, kw) {
-			return 2, false
-		}
+	if containsAny(lower, "花絮", "幕后", "专访", "看点", "彩蛋", "vlog", "片段", "速看", "未播") {
+		return 2, false
 	}
-	for _, kw := range []string{"特辑", "企划", "衍生", "陪看", "回顾", "番外", "特别篇"} {
-		if strings.Contains(lower, kw) {
-			return 1, false
-		}
+	if containsAny(lower, "特辑", "企划", "衍生", "陪看", "回顾", "番外", "特别篇") {
+		return 1, false
 	}
 	if durSec > 0 && durSec < 300 {
 		return 2, false
 	}
 	return 0, false
+}
+
+func containsAny(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
 }
 
 func formatVarietyEpisodeName(item varietyEpisode) string {
@@ -785,12 +734,9 @@ func (p *directProvider) tencentComments(ctx context.Context, vid string) ([]Com
 		}
 		out := make([]Comment, 0, len(doc.List))
 		for _, item := range doc.List {
-			ms, err := strconv.ParseFloat(strings.TrimSpace(string(item.TimeOffset)), 64)
-			if err != nil || ms < 0 || ms > 24*60*60*1000 {
-				continue
-			}
+			t, ok := parseCommentTime(string(item.TimeOffset), time.Millisecond)
 			text := cleanCommentText(item.Content)
-			if text == "" {
+			if !ok || text == "" {
 				continue
 			}
 			mode, color := 1, uint32(0xffffff)
@@ -806,20 +752,10 @@ func (p *directProvider) tencentComments(ctx context.Context, vid string) ([]Com
 					} else if style.Color != "" {
 						color = parseHexColor(style.Color, color)
 					}
-					switch style.Position {
-					case 2:
-						mode = 5
-					case 3:
-						mode = 4
-					}
+					mode = posToMode(style.Position, 2, 3)
 				}
 			}
-			out = append(out, Comment{
-				Time:  time.Duration(ms * float64(time.Millisecond)),
-				Mode:  mode,
-				Color: color,
-				Text:  text,
-			})
+			out = append(out, Comment{Time: t, Mode: mode, Color: color, Text: text})
 		}
 		return out, nil
 	})
@@ -903,24 +839,14 @@ func parseIqiyiBulletXML(data []byte) ([]Comment, error) {
 		if err := decoder.DecodeElement(&item, &start); err != nil {
 			return nil, err
 		}
-		seconds, err := strconv.ParseFloat(strings.TrimSpace(item.ShowTime), 64)
-		if err != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds < 0 || seconds > 24*60*60 {
-			continue
-		}
+		t, ok := parseCommentTime(item.ShowTime, time.Second)
 		text := cleanCommentText(item.Content)
-		if text == "" {
+		if !ok || text == "" {
 			continue
-		}
-		mode := 1
-		switch item.Position {
-		case 1:
-			mode = 5
-		case 2:
-			mode = 4
 		}
 		out = append(out, Comment{
-			Time:  time.Duration(seconds * float64(time.Second)),
-			Mode:  mode,
+			Time:  t,
+			Mode:  posToMode(item.Position, 1, 2),
 			Color: parseHexColor(item.Color, 0xffffff),
 			Text:  text,
 		})
@@ -1010,23 +936,13 @@ func (p *directProvider) mangoComments(ctx context.Context, cid, vid string) ([]
 		}
 		out := make([]Comment, 0, len(doc.Data.Items))
 		for _, item := range doc.Data.Items {
-			if item.Time < 0 || item.Time > 24*60*60*1000 {
-				continue
-			}
 			text := cleanCommentText(item.Content)
-			if text == "" {
+			if item.Time < 0 || item.Time > 24*60*60*1000 || text == "" {
 				continue
-			}
-			mode := 1
-			switch item.V2Position {
-			case 1:
-				mode = 5
-			case 2:
-				mode = 4
 			}
 			out = append(out, Comment{
 				Time:  time.Duration(item.Time * float64(time.Millisecond)),
-				Mode:  mode,
+				Mode:  posToMode(item.V2Position, 1, 2),
 				Color: parseMangoColor(item.V2Color),
 				Text:  text,
 			})
@@ -1048,42 +964,33 @@ func (p *directProvider) bilibiliComments(ctx context.Context, kind, value strin
 		if err != nil {
 			return nil, err
 		}
+		type biliEp struct {
+			ID  int64 `json:"id"`
+			CID int64 `json:"cid"`
+		}
 		var resp struct {
 			Code   int `json:"code"`
 			Result struct {
-				Episodes []struct {
-					ID  int64 `json:"id"`
-					CID int64 `json:"cid"`
-				} `json:"episodes"`
-				Section []struct {
-					Episodes []struct {
-						ID  int64 `json:"id"`
-						CID int64 `json:"cid"`
-					} `json:"episodes"`
+				Episodes []biliEp `json:"episodes"`
+				Section  []struct {
+					Episodes []biliEp `json:"episodes"`
 				} `json:"section"`
 			} `json:"result"`
 		}
 		if err := json.Unmarshal(body, &resp); err != nil || resp.Code != 0 {
 			return nil, fmt.Errorf("获取B站番剧信息失败")
 		}
-		for _, ep := range resp.Result.Episodes {
-			if ep.ID == epID && ep.CID > 0 {
-				cid = ep.CID
-				break
+		findCID := func(list []biliEp) int64 {
+			for _, ep := range list {
+				if ep.ID == epID && ep.CID > 0 {
+					return ep.CID
+				}
 			}
+			return 0
 		}
-		if cid == 0 {
-			for _, sec := range resp.Result.Section {
-				for _, ep := range sec.Episodes {
-					if ep.ID == epID && ep.CID > 0 {
-						cid = ep.CID
-						break
-					}
-				}
-				if cid > 0 {
-					break
-				}
-			}
+		cid = findCID(resp.Result.Episodes)
+		for i := 0; cid == 0 && i < len(resp.Result.Section); i++ {
+			cid = findCID(resp.Result.Section[i].Episodes)
 		}
 	case "bv":
 		viewURL := fmt.Sprintf("%s/x/web-interface/view?bvid=%s", strings.TrimRight(p.endpoints.biliAPI, "/"), url.QueryEscape(value))
@@ -1212,10 +1119,7 @@ func (p *directProvider) youkuProbeComments(ctx context.Context, vid, tk, tkEnc 
 	if succeeded == 0 && firstErr != nil {
 		return nil, firstErr
 	}
-	slices.SortStableFunc(all, func(a, b Comment) int {
-		return cmp.Compare(a.Time, b.Time)
-	})
-	return sampleComments(all, MaxComments), nil
+	return finalizeComments(all), nil
 }
 
 func (p *directProvider) youkuAcquireToken(ctx context.Context) (tk, tkEnc string, err error) {
@@ -1225,16 +1129,10 @@ func (p *directProvider) youkuAcquireToken(ctx context.Context) (tk, tkEnc strin
 	if err != nil {
 		return "", "", fmt.Errorf("弹幕请求地址无效")
 	}
-	req.Header.Set("User-Agent", directUserAgent)
-	req.Header.Set("Referer", "https://v.youku.com/")
 	req.Header.Set("Accept", "application/json, */*;q=0.8")
-	resp, err := p.http.Do(req)
+	resp, err := p.doHTTP(req, map[string]string{"Referer": "https://v.youku.com/"})
 	if err != nil {
-		var urlError *url.Error
-		if errors.As(err, &urlError) {
-			err = urlError.Err
-		}
-		return "", "", fmt.Errorf("弹幕请求失败：%w", err)
+		return "", "", err
 	}
 	defer httpx.DrainAndClose(resp.Body)
 	if resp.StatusCode != http.StatusOK {
@@ -1360,12 +1258,9 @@ func (p *directProvider) youkuFetchWindow(ctx context.Context, vid string, mat, 
 	}
 	out := make([]Comment, 0, len(inner.Data.Result))
 	for _, item := range inner.Data.Result {
-		ms, err := strconv.ParseFloat(strings.TrimSpace(string(item.PlayAt)), 64)
-		if err != nil || math.IsNaN(ms) || math.IsInf(ms, 0) || ms < 0 || ms > 24*60*60*1000 {
-			continue
-		}
+		t, ok := parseCommentTime(string(item.PlayAt), time.Millisecond)
 		text := cleanCommentText(item.Content)
-		if text == "" {
+		if !ok || text == "" {
 			continue
 		}
 		mode, color := 1, uint32(0xffffff)
@@ -1380,22 +1275,42 @@ func (p *directProvider) youkuFetchWindow(ctx context.Context, vid string, mat, 
 						color = uint32(v)
 					}
 				}
-				switch strings.TrimSpace(string(prop.Pos)) {
-				case "1":
-					mode = 5
-				case "2":
-					mode = 4
+				if pos, err := strconv.Atoi(strings.TrimSpace(string(prop.Pos))); err == nil {
+					mode = posToMode(pos, 1, 2)
 				}
 			}
 		}
-		out = append(out, Comment{
-			Time:  time.Duration(ms * float64(time.Millisecond)),
-			Mode:  mode,
-			Color: color,
-			Text:  text,
-		})
+		out = append(out, Comment{Time: t, Mode: mode, Color: color, Text: text})
 	}
 	return out, nil
+}
+
+func posToMode(pos, topVal, bottomVal int) int {
+	switch pos {
+	case topVal:
+		return 5
+	case bottomVal:
+		return 4
+	default:
+		return 1
+	}
+}
+
+func parseCommentTime(raw string, unit time.Duration) (time.Duration, bool) {
+	v, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0, false
+	}
+	d := time.Duration(v * float64(unit))
+	if d > 24*time.Hour {
+		return 0, false
+	}
+	return d, true
+}
+
+func finalizeComments(all []Comment) []Comment {
+	slices.SortStableFunc(all, func(a, b Comment) int { return cmp.Compare(a.Time, b.Time) })
+	return sampleComments(all, MaxComments)
 }
 
 func md5Hex(s string) string {
@@ -1422,7 +1337,7 @@ func (p *directProvider) get(ctx context.Context, rawURL string, extraHeaders ma
 	return p.fetch(req, extraHeaders)
 }
 
-func (p *directProvider) fetch(req *http.Request, extraHeaders map[string]string) ([]byte, error) {
+func (p *directProvider) doHTTP(req *http.Request, extraHeaders map[string]string) (*http.Response, error) {
 	req.Header.Set("User-Agent", directUserAgent)
 	for k, v := range extraHeaders {
 		req.Header.Set(k, v)
@@ -1434,6 +1349,14 @@ func (p *directProvider) fetch(req *http.Request, extraHeaders map[string]string
 			err = urlError.Err
 		}
 		return nil, fmt.Errorf("弹幕请求失败：%w", err)
+	}
+	return response, nil
+}
+
+func (p *directProvider) fetch(req *http.Request, extraHeaders map[string]string) ([]byte, error) {
+	response, err := p.doHTTP(req, extraHeaders)
+	if err != nil {
+		return nil, err
 	}
 	defer httpx.DrainAndClose(response.Body)
 	if response.StatusCode == http.StatusNotFound {
@@ -1452,6 +1375,18 @@ func (p *directProvider) fetch(req *http.Request, extraHeaders map[string]string
 	return data, nil
 }
 
+func readLimitedDecompressed(r io.ReadCloser, requireXML bool) ([]byte, bool) {
+	defer r.Close()
+	data, err := io.ReadAll(io.LimitReader(r, maxResponseBytes+1))
+	if err != nil || len(data) > maxResponseBytes {
+		return nil, false
+	}
+	if requireXML && !bytes.Contains(data[:min(len(data), 128)], []byte("<")) {
+		return nil, false
+	}
+	return data, true
+}
+
 func decompressMaybeDeflate(raw []byte) ([]byte, error) {
 	trimmed := bytes.TrimSpace(bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf}))
 	if bytes.HasPrefix(trimmed, []byte("<")) {
@@ -1459,24 +1394,53 @@ func decompressMaybeDeflate(raw []byte) ([]byte, error) {
 	}
 	// comment.bilibili.com sends raw deflate; try raw deflate, zlib, then gzip.
 	if r := flate.NewReader(bytes.NewReader(raw)); r != nil {
-		defer r.Close()
-		if data, err := io.ReadAll(io.LimitReader(r, maxResponseBytes+1)); err == nil && len(data) <= maxResponseBytes && bytes.Contains(data[:min(len(data), 128)], []byte("<")) {
+		if data, ok := readLimitedDecompressed(r, true); ok {
 			return data, nil
 		}
 	}
 	if r, err := zlib.NewReader(bytes.NewReader(raw)); err == nil {
-		defer r.Close()
-		if data, err := io.ReadAll(io.LimitReader(r, maxResponseBytes+1)); err == nil && len(data) <= maxResponseBytes {
+		if data, ok := readLimitedDecompressed(r, false); ok {
 			return data, nil
 		}
 	}
 	if r, err := gzip.NewReader(bytes.NewReader(raw)); err == nil {
-		defer r.Close()
-		if data, err := io.ReadAll(io.LimitReader(r, maxResponseBytes+1)); err == nil && len(data) <= maxResponseBytes {
+		if data, ok := readLimitedDecompressed(r, false); ok {
 			return data, nil
 		}
 	}
 	return raw, nil
+}
+
+func parallelMap[T, R any](ctx context.Context, items []T, maxWorkers int, fn func(T) R) []R {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]R, len(items))
+	if len(items) == 1 || maxWorkers <= 1 {
+		for i, item := range items {
+			if ctx.Err() != nil {
+				break
+			}
+			out[i] = fn(item)
+		}
+		return out
+	}
+	sem := make(chan struct{}, min(maxWorkers, len(items)))
+	var wg sync.WaitGroup
+	for i, item := range items {
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(idx int, v T) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			out[idx] = fn(v)
+		}(i, item)
+	}
+	wg.Wait()
+	return out
 }
 
 func (p *directProvider) fetchSegments(ctx context.Context, urls []string, fetch func(context.Context, string) ([]Comment, error)) ([]Comment, error) {
@@ -1487,56 +1451,40 @@ func (p *directProvider) fetchSegmentsWithWorkers(ctx context.Context, urls []st
 	if len(urls) == 0 {
 		return nil, nil
 	}
-	if maxWorkers <= 0 {
-		maxWorkers = 1
+	type segResult struct {
+		items []Comment
+		err   error
 	}
-	results := make([][]Comment, len(urls))
-	errs := make([]error, len(urls))
-	sem := make(chan struct{}, min(maxWorkers, len(urls)))
-	var wg sync.WaitGroup
-	for i, segURL := range urls {
-		if ctx.Err() != nil {
-			break
-		}
-		wg.Add(1)
-		sem <- struct{}{}
-		go func(idx int, target string) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			segCtx, cancel := context.WithTimeout(ctx, directSegmentTimeout)
-			defer cancel()
-			results[idx], errs[idx] = fetch(segCtx, target)
-		}(i, segURL)
-	}
-	wg.Wait()
+	res := parallelMap(ctx, urls, maxWorkers, func(target string) segResult {
+		segCtx, cancel := context.WithTimeout(ctx, directSegmentTimeout)
+		defer cancel()
+		items, err := fetch(segCtx, target)
+		return segResult{items: items, err: err}
+	})
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	succeeded := 0
-	total := 0
+	succeeded, total := 0, 0
 	var firstErr error
-	for i := range urls {
-		if errs[i] == nil {
+	for _, r := range res {
+		if r.err == nil {
 			succeeded++
-			total += len(results[i])
+			total += len(r.items)
 		} else if firstErr == nil {
-			firstErr = errs[i]
+			firstErr = r.err
 		}
 	}
 	if succeeded == 0 && firstErr != nil {
 		return nil, firstErr
 	}
 	all := make([]Comment, 0, total)
-	for i := range urls {
-		if errs[i] == nil && len(results[i]) > 0 {
-			all = append(all, results[i]...)
-			results[i] = nil
+	for i := range res {
+		if res[i].err == nil && len(res[i].items) > 0 {
+			all = append(all, res[i].items...)
+			res[i].items = nil
 		}
 	}
-	slices.SortStableFunc(all, func(a, b Comment) int {
-		return cmp.Compare(a.Time, b.Time)
-	})
-	return sampleComments(all, MaxComments), nil
+	return finalizeComments(all), nil
 }
 
 // sampleComments keeps comments evenly distributed across the full episode when

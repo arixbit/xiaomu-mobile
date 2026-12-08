@@ -5,9 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -83,40 +80,6 @@ func TestNaturalLessAndEpisodeEncoding(t *testing.T) {
 	decoded, ok := DecodeEpisodeID(encoded)
 	if !ok || decoded != item {
 		t.Fatalf("round-trip failed: encoded=%s decoded=%+v", encoded, decoded)
-	}
-}
-
-func TestCredentialsSaveLoadPermissionsAndMask(t *testing.T) {
-	dir := t.TempDir()
-	p := filepath.Join(dir, "pan_credentials.json")
-	in := Credentials{
-		QuarkCookie:      "  __pus=secret1234567890; kps=xyz  \n",
-		UCCookie:         "uc_session=abcdef123456",
-		TempDirName:      "测试临时目录",
-		PreferredQuality: "4k",
-	}
-	if err := SaveCredentials(p, in); err != nil {
-		t.Fatal(err)
-	}
-	if runtime.GOOS != "windows" {
-		info, err := os.Stat(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if perm := info.Mode().Perm(); perm != 0600 {
-			t.Fatalf("credentials file mode = %o, want 0600", perm)
-		}
-	}
-	got, err := LoadCredentials(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.QuarkCookie != "__pus=secret1234567890; kps=xyz" || got.EffectiveTempDir() != "测试临时目录" || got.EffectiveQuality() != "4k" {
-		t.Fatalf("loaded = %+v", got)
-	}
-	masked := got.Masked(ProviderQuark)
-	if strings.Contains(masked, "secret1234567890") {
-		t.Fatalf("masked leaked secret: %s", masked)
 	}
 }
 

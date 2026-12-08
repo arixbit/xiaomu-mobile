@@ -31,11 +31,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/dop251/goja"
 	"github.com/arixbit/xiaomu-mobile/internal/fileurl"
 	"github.com/arixbit/xiaomu-mobile/internal/httpx"
 	"github.com/arixbit/xiaomu-mobile/internal/pdfh"
 	"github.com/arixbit/xiaomu-mobile/internal/urljoin"
+	"github.com/dop251/goja"
 )
 
 // Request is one req() call from JavaScript.
@@ -483,13 +483,7 @@ func (e *Engine) hostReq(call goja.FunctionCall) goja.Value {
 		panic(e.vm.NewGoError(err))
 	}
 	if res.Status >= 400 {
-		contentType := ""
-		for name, value := range res.Headers {
-			if strings.EqualFold(name, "Content-Type") {
-				contentType = value
-				break
-			}
-		}
+		contentType := headerFold(res.Headers, "Content-Type")
 		if strings.Contains(strings.ToLower(contentType), "html") || strings.HasPrefix(strings.TrimSpace(res.Content), "<") {
 			panic(e.vm.NewGoError(fmt.Errorf("req %s: HTTP %d (Content-Type %q): 返回 HTML，站点接口可能已失效", raw, res.Status, contentType)))
 		}
@@ -501,15 +495,15 @@ func (e *Engine) hostReq(call goja.FunctionCall) goja.Value {
 }
 
 func (e *Engine) hostJoin(call goja.FunctionCall) goja.Value {
-	return e.vm.ToValue(urljoin.Join(argString(argAt(call, 0)), argString(argAt(call, 1))))
+	return e.vm.ToValue(urljoin.Join(argStr(call, 0), argStr(call, 1)))
 }
 
 func (e *Engine) hostPDFH(call goja.FunctionCall) goja.Value {
-	return e.vm.ToValue(pdfh.PDFH(argString(argAt(call, 0)), argString(argAt(call, 1))))
+	return e.vm.ToValue(pdfh.PDFH(argStr(call, 0), argStr(call, 1)))
 }
 
 func (e *Engine) hostPDFA(call goja.FunctionCall) goja.Value {
-	got := pdfh.PDFA(argString(argAt(call, 0)), argString(argAt(call, 1)))
+	got := pdfh.PDFA(argStr(call, 0), argStr(call, 1))
 	if got == nil {
 		got = []string{}
 	}
@@ -517,22 +511,21 @@ func (e *Engine) hostPDFA(call goja.FunctionCall) goja.Value {
 }
 
 func (e *Engine) hostPD(call goja.FunctionCall) goja.Value {
-	return e.vm.ToValue(pdfh.PD(argString(argAt(call, 0)), argString(argAt(call, 1)), argString(argAt(call, 2))))
+	return e.vm.ToValue(pdfh.PD(argStr(call, 0), argStr(call, 1), argStr(call, 2)))
 }
 
 func (e *Engine) hostGet(call goja.FunctionCall) goja.Value {
-	return e.vm.ToValue(e.store[storeKey(argString(argAt(call, 0)), argString(argAt(call, 1)))])
+	return e.vm.ToValue(e.store[storeKey(argStr(call, 0), argStr(call, 1))])
 }
 
 func (e *Engine) hostSet(call goja.FunctionCall) goja.Value {
-	k := storeKey(argString(argAt(call, 0)), argString(argAt(call, 1)))
-	v := argString(argAt(call, 2))
+	k, v := storeKey(argStr(call, 0), argStr(call, 1)), argStr(call, 2)
 	e.store[k] = v
 	return e.vm.ToValue(v)
 }
 
 func (e *Engine) hostDel(call goja.FunctionCall) goja.Value {
-	delete(e.store, storeKey(argString(argAt(call, 0)), argString(argAt(call, 1))))
+	delete(e.store, storeKey(argStr(call, 0), argStr(call, 1)))
 	return e.vm.ToValue(true)
 }
 
@@ -853,13 +846,7 @@ func fetchRemoteModuleWith(ctx context.Context, fetch Fetcher, name string) (str
 	if err != nil {
 		return "", fmt.Errorf("drpy: module %s: %w", name, err)
 	}
-	contentType := ""
-	for k, v := range res.Headers {
-		if strings.EqualFold(k, "Content-Type") {
-			contentType = v
-			break
-		}
-	}
+	contentType := headerFold(res.Headers, "Content-Type")
 	if res.Status != 0 && (res.Status < 200 || res.Status >= 300) {
 		return "", &remoteModuleStatusError{
 			status: res.Status,
@@ -890,16 +877,12 @@ func (e *Engine) readAsset(key string) (string, error) {
 		return "", fmt.Errorf("drpy: invalid asset path %q", key)
 	}
 	if e.assets != "" {
-		p := filepath.Join(e.assets, filepath.FromSlash(key))
-		if b, err := os.ReadFile(p); err == nil {
-			return string(b), nil
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return "", err
-		}
-		if b, err := os.ReadFile(filepath.Join(e.assets, filepath.Base(key))); err == nil {
-			return string(b), nil
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return "", err
+		for _, p := range []string{filepath.Join(e.assets, filepath.FromSlash(key)), filepath.Join(e.assets, filepath.Base(key))} {
+			if b, err := os.ReadFile(p); err == nil {
+				return string(b), nil
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return "", err
+			}
 		}
 	}
 	return "", fmt.Errorf("drpy: asset %s: %w", key, os.ErrNotExist)
@@ -1007,12 +990,16 @@ func httpFetch(ctx context.Context, req Request) (Result, error) {
 	return Result{Content: string(buf), Headers: h, Status: resp.StatusCode}, nil
 }
 
-func argAt(call goja.FunctionCall, i int) goja.Value {
-	if i < 0 || i >= len(call.Arguments) {
-		return goja.Undefined()
+func headerFold(headers map[string]string, name string) string {
+	for k, v := range headers {
+		if strings.EqualFold(k, name) {
+			return v
+		}
 	}
-	return call.Arguments[i]
+	return ""
 }
+
+func argStr(call goja.FunctionCall, i int) string { return argString(call.Argument(i)) }
 
 func argString(v goja.Value) string {
 	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {

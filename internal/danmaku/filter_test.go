@@ -1,7 +1,6 @@
 package danmaku
 
 import (
-	"math"
 	"strings"
 	"testing"
 	"time"
@@ -57,32 +56,5 @@ func TestFilterTypesColorKeywordsAndMergeRepeat(t *testing.T) {
 	// Original slice must not be mutated.
 	if source[0].Text != "前方高能" {
 		t.Fatalf("source was mutated: %+v", source[0])
-	}
-}
-
-func TestDensityProfile(t *testing.T) {
-	comments := []Comment{
-		{Time: 1 * time.Second, Mode: 1, Text: "a"},
-		{Time: 50 * time.Second, Mode: 1, Text: "b"},
-		{Time: 51 * time.Second, Mode: 1, Text: "c"},
-		{Time: 52 * time.Second, Mode: 1, Text: "d"},
-		{Time: 53 * time.Second, Mode: 1, Text: "e"},
-		{Time: 120 * time.Second, Mode: 1, Text: "out-of-range"},
-	}
-	profile := DensityProfile(comments, 100*time.Second, 10)
-	if len(profile) != 10 {
-		t.Fatalf("profile len = %d, want 10", len(profile))
-	}
-	if math.Abs(float64(profile[5]-1)) > 0.001 {
-		t.Fatalf("peak bucket 5 = %v, want 1.0 (profile=%v)", profile[5], profile)
-	}
-	if profile[0] <= 0 || profile[0] >= profile[5] {
-		t.Fatalf("unexpected non-peak bucket 0: %v", profile)
-	}
-	if profile[9] != 0 {
-		t.Fatalf("out-of-range comment leaked into bucket 9: %v", profile)
-	}
-	if got := DensityProfile(comments, 0, 10); got != nil {
-		t.Fatalf("zero duration should return nil: %v", got)
 	}
 }

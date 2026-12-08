@@ -88,50 +88,42 @@ func Open(ctx context.Context, site config.Site) (*Session, []catalog.Category, 
 	return s, cats, nil
 }
 
+type rawDrive struct {
+	Name      string `json:"name"`
+	Server    string `json:"server"`
+	StartPath string `json:"startPath"`
+	Password  string `json:"password"`
+	Search    *bool  `json:"search"`
+	Hidden    bool   `json:"hidden"`
+}
+
+func collectDrives(raw []rawDrive) []Drive {
+	out := make([]Drive, 0, len(raw))
+	for _, d := range raw {
+		if d.Hidden {
+			continue
+		}
+		if drv, ok := normalizeDrive(d.Name, d.Server, d.StartPath, d.Password, d.Search == nil || *d.Search); ok {
+			out = append(out, drv)
+		}
+	}
+	return out
+}
+
 func parseDrives(raw string) ([]Drive, string, error) {
 	clean := config.Strip([]byte(raw))
 	var standard struct {
-		VodPic string `json:"vodPic"`
-		Drives []struct {
-			Name      string `json:"name"`
-			Server    string `json:"server"`
-			StartPath string `json:"startPath"`
-			Password  string `json:"password"`
-			Search    *bool  `json:"search"`
-			Hidden    bool   `json:"hidden"`
-		} `json:"drives"`
+		VodPic string     `json:"vodPic"`
+		Drives []rawDrive `json:"drives"`
 	}
 	if json.Unmarshal(clean, &standard) == nil && len(standard.Drives) > 0 {
-		out := make([]Drive, 0, len(standard.Drives))
-		for _, d := range standard.Drives {
-			if d.Hidden {
-				continue
-			}
-			drv, ok := normalizeDrive(d.Name, d.Server, d.StartPath, d.Password, d.Search == nil || *d.Search)
-			if ok {
-				out = append(out, drv)
-			}
-		}
-		return out, strings.TrimSpace(standard.VodPic), nil
+		return collectDrives(standard.Drives), strings.TrimSpace(standard.VodPic), nil
 	}
 
 	// Array of drive objects directly.
-	var arr []struct {
-		Name      string `json:"name"`
-		Server    string `json:"server"`
-		StartPath string `json:"startPath"`
-		Password  string `json:"password"`
-		Search    *bool  `json:"search"`
-	}
+	var arr []rawDrive
 	if json.Unmarshal(clean, &arr) == nil && len(arr) > 0 {
-		out := make([]Drive, 0, len(arr))
-		for _, d := range arr {
-			drv, ok := normalizeDrive(d.Name, d.Server, d.StartPath, d.Password, d.Search == nil || *d.Search)
-			if ok {
-				out = append(out, drv)
-			}
-		}
-		return out, "", nil
+		return collectDrives(arr), "", nil
 	}
 
 	// Shorthand map: {"Drive Name": "https://host/optional/subpath"}
@@ -305,6 +297,27 @@ func (s *Session) Home(ctx context.Context) (catalog.Page, error) {
 	return catalog.Page{}, lastErr
 }
 
+func (s *Session) entryVideo(idx int, d Drive, parent string, e fsEntry) (catalog.Video, bool) {
+	if !e.IsDir && !pan.IsVideoFilename(e.Name) {
+		return catalog.Video{}, false
+	}
+	remarks := pan.ContainerLabel(e.Name) + " · " + d.Name
+	if e.IsDir {
+		remarks = "目录 · " + d.Name
+	}
+	pic := e.Thumb
+	if pic == "" {
+		pic = s.vodPic
+	}
+	return catalog.Video{
+		ID:      catalog.ID(encodeItemID(idx, e.IsDir, path.Join(parent, e.Name))),
+		Name:    pan.DisplayEpisodeName(e.Name),
+		Pic:     pic,
+		Remarks: remarks,
+		Type:    d.Name,
+	}, true
+}
+
 func (s *Session) Category(ctx context.Context, id string, page int) (catalog.Page, error) {
 	idx, err := strconv.Atoi(id)
 	if err != nil || idx < 0 || idx >= len(s.drives) {
@@ -317,27 +330,9 @@ func (s *Session) Category(ctx context.Context, id string, page int) (catalog.Pa
 	}
 	videos := make([]catalog.Video, 0, len(entries))
 	for _, e := range entries {
-		if !e.IsDir && !pan.IsVideoFilename(e.Name) {
-			continue
+		if v, ok := s.entryVideo(idx, d, d.StartPath, e); ok {
+			videos = append(videos, v)
 		}
-		full := path.Join(d.StartPath, e.Name)
-		remarks := d.Name
-		if e.IsDir {
-			remarks = "目录 · " + d.Name
-		} else {
-			remarks = pan.ContainerLabel(e.Name) + " · " + d.Name
-		}
-		pic := e.Thumb
-		if pic == "" {
-			pic = s.vodPic
-		}
-		videos = append(videos, catalog.Video{
-			ID:      catalog.ID(encodeItemID(idx, e.IsDir, full)),
-			Name:    pan.DisplayEpisodeName(e.Name),
-			Pic:     pic,
-			Remarks: remarks,
-			Type:    d.Name,
-		})
 	}
 	return catalog.Page{Videos: videos, HasNext: page*pageSize < total}, nil
 }
@@ -396,31 +391,13 @@ func (s *Session) Search(ctx context.Context, query string, page int) (catalog.P
 			}
 			var videos []catalog.Video
 			for _, e := range data.Content {
-				if !e.IsDir && !pan.IsVideoFilename(e.Name) {
-					continue
-				}
 				parent := e.Parent
 				if parent == "" {
 					parent = d.StartPath
 				}
-				full := path.Join(parent, e.Name)
-				remarks := d.Name
-				if e.IsDir {
-					remarks = "目录 · " + d.Name
-				} else {
-					remarks = pan.ContainerLabel(e.Name) + " · " + d.Name
+				if v, ok := s.entryVideo(idx, d, parent, e); ok {
+					videos = append(videos, v)
 				}
-				pic := e.Thumb
-				if pic == "" {
-					pic = s.vodPic
-				}
-				videos = append(videos, catalog.Video{
-					ID:      catalog.ID(encodeItemID(idx, e.IsDir, full)),
-					Name:    pan.DisplayEpisodeName(e.Name),
-					Pic:     pic,
-					Remarks: remarks,
-					Type:    d.Name,
-				})
 			}
 			results[slot] = hit{videos: videos, more: page*20 < data.Total}
 		}(pos, driveIdx)

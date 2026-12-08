@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -142,12 +141,7 @@ func (s *shell) homeSections(c *ui.Context) {
 	case s.home.hotLoading && len(s.home.hot) == 0:
 		skelPosterGrid(c)
 	case s.home.hotErr != "":
-		ui.Column(c).Padding(12, 16).Gap(10).Children(func() {
-			ui.Text(c, s.home.hotErr).FontSize(14).TextColor(colMuted)
-			if ui.Button(c, "重试").Clicked() {
-				s.loadHot()
-			}
-		})
+		retryBlock(c, s.home.hotErr, 12, 16, s.loadHot)
 	case len(s.home.hot) == 0:
 		ui.Text(c, "暂时没有热门内容").FontSize(14).TextColor(colMuted).Padding(12, 16)
 	default:
@@ -258,19 +252,14 @@ func (s *shell) resumeCard(card cwCard) {
 			p := &playerState{
 				title: detail.Name, pic: detail.Pic, detail: detail,
 				sources: []detailSource{{
-					configID: card.ConfigID, entry: entry, videoID: card.VideoID,
-					label: entry.Label(),
+					configID: card.ConfigID, entry: entry, videoID: card.VideoID, label: entry.Label(),
 				}},
-				lineIdx: lineIdx, epIdx: epIdx, fromTab: tabHome,
-				startPos: card.Position, rate: 1,
-				controlsUntil: time.Now().Add(4 * time.Second),
+				lineIdx: lineIdx, epIdx: epIdx, fromTab: tabHome, startPos: card.Position,
 			}
 			if p.title == "" {
 				p.title = card.Title
 			}
-			s.player = p
-			s.loadDanmakuPrefs(p)
-			s.openCurrentEpisode(p)
+			s.launchPlayer(p)
 		})
 	}()
 }

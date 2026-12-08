@@ -160,23 +160,11 @@ func shareRefFromBareID(token string, provider Provider) (ShareRef, bool) {
 			return ShareRef{}, false
 		}
 	}
-	var base string
-	switch provider {
-	case ProviderQuark:
-		base = "https://pan.quark.cn/s/" + idPart
-	case ProviderUC:
-		base = "https://drive.uc.cn/s/" + idPart
-	case ProviderAli:
-		base = "https://www.alipan.com/s/" + idPart
-	case Provider115:
-		base = "https://115.com/s/" + idPart
-	case ProviderBaidu:
-		base = "https://pan.baidu.com/s/" + idPart
-	case ProviderThunder:
-		base = "https://pan.xunlei.com/s/" + idPart
-	default:
+	hostBase := providerMeta[provider].loginURL
+	if hostBase == "" || provider == ProviderTianYi {
 		return ShareRef{}, false
 	}
+	base := hostBase + "s/" + idPart
 	if queryPart != "" {
 		base += "?" + queryPart
 	}

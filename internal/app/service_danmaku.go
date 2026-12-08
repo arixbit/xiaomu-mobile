@@ -69,15 +69,14 @@ type DanmakuResult struct {
 // the desktop keeps its candidate list on failure the same way.
 // episode may be a plain number ("3"), a name ("第3集", "EP03",
 // a variety date), or "" for a single-episode title.
-func (s *Service) DanmakuMatch(ctx context.Context, title, episode string) (DanmakuResult, error) {
+func (s *Service) searchDanmaku(ctx context.Context, title, episode string, filterOnlyPositive bool) (danmakuSource, []danmaku.Episode, error) {
 	title = strings.TrimSpace(title)
 	if title == "" {
-		return DanmakuResult{}, fmt.Errorf("请输入要查找弹幕的片名")
+		return nil, nil, fmt.Errorf("请输入要查找弹幕的片名")
 	}
-	episode = strings.TrimSpace(episode)
 	client, err := s.danmakuClient()
 	if err != nil {
-		return DanmakuResult{}, err
+		return nil, nil, err
 	}
 	number := danmakuNumber(episode)
 	episodeArg := ""
@@ -86,15 +85,24 @@ func (s *Service) DanmakuMatch(ctx context.Context, title, episode string) (Danm
 	}
 	episodes, err := client.Search(ctx, title, episodeArg)
 	if err != nil {
-		return DanmakuResult{}, err
+		return nil, nil, err
 	}
-	if number > 0 {
+	if !filterOnlyPositive || number > 0 {
 		episodes, _ = filterDanmakuEpisodes(episodes, number)
+	}
+	return client, episodes, nil
+}
+
+func (s *Service) DanmakuMatch(ctx context.Context, title, episode string) (DanmakuResult, error) {
+	episode = strings.TrimSpace(episode)
+	client, episodes, err := s.searchDanmaku(ctx, title, episode, true)
+	if err != nil {
+		return DanmakuResult{}, err
 	}
 	if len(episodes) == 0 {
 		return DanmakuResult{Status: DanmakuEmpty}, nil
 	}
-	selected, matched := matchDanmakuEpisodeWithMeta(episodes, title, "", episode, -1, episode == "", "")
+	selected, matched := matchDanmakuEpisodeWithMeta(episodes, strings.TrimSpace(title), "", episode, -1, episode == "", "")
 	if !matched {
 		return DanmakuResult{Status: DanmakuCandidates, Candidates: episodes}, nil
 	}
@@ -113,25 +121,8 @@ func (s *Service) DanmakuMatch(ctx context.Context, title, episode string) (Danm
 // DanmakuSearch looks up the title and narrows numbered results when
 // the user supplies an episode. A blank episode lists all candidates.
 func (s *Service) DanmakuSearch(ctx context.Context, title, episode string) ([]danmaku.Episode, error) {
-	title = strings.TrimSpace(title)
-	if title == "" {
-		return nil, fmt.Errorf("请输入要查找弹幕的片名")
-	}
-	client, err := s.danmakuClient()
-	if err != nil {
-		return nil, err
-	}
-	number := danmakuNumber(episode)
-	episodeArg := ""
-	if number > 0 {
-		episodeArg = strconv.Itoa(number)
-	}
-	candidates, err := client.Search(ctx, title, episodeArg)
-	if err != nil {
-		return nil, err
-	}
-	candidates, _ = filterDanmakuEpisodes(candidates, number)
-	return candidates, nil
+	_, candidates, err := s.searchDanmaku(ctx, title, episode, false)
+	return candidates, err
 }
 
 // DanmakuComments loads one candidate episode's comments (the

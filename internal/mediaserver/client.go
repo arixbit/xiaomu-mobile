@@ -427,10 +427,7 @@ func (c *Client) Login(ctx context.Context, product Product, deviceID, username,
 // Libraries lists video libraries for the signed-in user. Music, photos,
 // books, and live TV are omitted.
 func Libraries(ctx context.Context, s Session) ([]Item, error) {
-	if err := s.validate(); err != nil {
-		return nil, err
-	}
-	c, err := New(s.BaseURL)
+	c, err := sessionClient(s)
 	if err != nil {
 		return nil, err
 	}
@@ -444,20 +441,16 @@ func Libraries(ctx context.Context, s Session) ([]Item, error) {
 	}
 	out := make([]Item, 0, len(items))
 	for _, it := range items {
-		if !visibleLibrary(it.CollectionType) {
-			continue
+		if visibleLibrary(it.CollectionType) {
+			out = append(out, it)
 		}
-		out = append(out, it)
 	}
 	return out, nil
 }
 
 // Children lists one page of videos and folders inside parentID.
 func Children(ctx context.Context, s Session, parentID, sort string, start, limit int) (Page, error) {
-	if err := s.validate(); err != nil {
-		return Page{}, err
-	}
-	c, err := New(s.BaseURL)
+	c, err := sessionClient(s)
 	if err != nil {
 		return Page{}, err
 	}
@@ -470,24 +463,20 @@ func Children(ctx context.Context, s Session, parentID, sort string, start, limi
 	if sort != SortIndex {
 		sort = SortName
 	}
-	q := url.Values{}
-	q.Set("ParentId", parentID)
-	q.Set("SortBy", sort)
-	q.Set("SortOrder", "Ascending")
-	q.Set("StartIndex", strconv.Itoa(start))
-	q.Set("Limit", strconv.Itoa(limit))
-	q.Set("Recursive", "false")
-	q.Set("Fields", "ProductionYear,ChildCount")
-	q.Set("IncludeItemTypes", "Movie,Series,Season,Episode,Video,Folder,BoxSet,CollectionFolder")
-	q.Set("EnableImageTypes", "Primary,Thumb,Backdrop")
-	q.Set("ImageTypeLimit", "1")
-	q.Set("EnableTotalRecordCount", "true")
-	path := "/Users/" + url.PathEscape(s.UserID) + "/Items"
-	if s.Product == ProductJellyfin {
-		path = "/Items"
-		q.Set("UserId", s.UserID)
+	q := url.Values{
+		"ParentId":               {parentID},
+		"SortBy":                 {sort},
+		"SortOrder":              {"Ascending"},
+		"StartIndex":             {strconv.Itoa(start)},
+		"Limit":                  {strconv.Itoa(limit)},
+		"Recursive":              {"false"},
+		"Fields":                 {"ProductionYear,ChildCount"},
+		"IncludeItemTypes":       {"Movie,Series,Season,Episode,Video,Folder,BoxSet,CollectionFolder"},
+		"EnableImageTypes":       {"Primary,Thumb,Backdrop"},
+		"ImageTypeLimit":         {"1"},
+		"EnableTotalRecordCount": {"true"},
 	}
-	items, total, count, err := c.items(ctx, s, path, q)
+	items, total, count, err := c.items(ctx, s, userItemsPath(s, "", q), q)
 	if err != nil {
 		return Page{}, err
 	}
@@ -502,10 +491,7 @@ func Children(ctx context.Context, s Session, parentID, sort string, start, limi
 
 // SeriesEpisodes lists the playable episodes across the seasons of a series.
 func SeriesEpisodes(ctx context.Context, s Session, seriesID string) ([]Item, error) {
-	if err := s.validate(); err != nil {
-		return nil, err
-	}
-	c, err := New(s.BaseURL)
+	c, err := sessionClient(s)
 	if err != nil {
 		return nil, err
 	}
@@ -554,21 +540,30 @@ func SeriesEpisodes(ctx context.Context, s Session, seriesID string) ([]Item, er
 
 // DirectPlay resolves the original video stream for itemID.
 func DirectPlay(ctx context.Context, s Session, itemID string) (Playback, error) {
-	if err := s.validate(); err != nil {
-		return Playback{}, err
-	}
-	c, err := New(s.BaseURL)
+	c, err := sessionClient(s)
 	if err != nil {
 		return Playback{}, err
 	}
 	return c.directPlay(ctx, s, itemID)
 }
 
-func (s Session) validate() error {
+func sessionClient(s Session) (*Client, error) {
 	if strings.TrimSpace(s.BaseURL) == "" || strings.TrimSpace(s.UserID) == "" || cleanHeaderValue(s.AccessToken) == "" {
-		return ErrUnauthorized
+		return nil, ErrUnauthorized
 	}
-	return nil
+	return New(s.BaseURL)
+}
+
+func userItemsPath(s Session, itemID string, q url.Values) string {
+	suffix := "/Items"
+	if itemID != "" {
+		suffix += "/" + url.PathEscape(itemID)
+	}
+	if s.Product == ProductJellyfin {
+		q.Set("UserId", s.UserID)
+		return suffix
+	}
+	return "/Users/" + url.PathEscape(s.UserID) + suffix
 }
 
 // Logout revokes the access token. Failure is not fatal for local removal.
@@ -585,10 +580,7 @@ func Logout(ctx context.Context, s Session) error {
 
 // Artwork fetches an image using credentials scoped to the server's origin.
 func Artwork(ctx context.Context, s Session, target string, limit int64) ([]byte, error) {
-	if err := s.validate(); err != nil {
-		return nil, err
-	}
-	c, err := New(s.BaseURL)
+	c, err := sessionClient(s)
 	if err != nil {
 		return nil, err
 	}
@@ -643,33 +635,32 @@ func AuthHeaders(s Session) map[string]string {
 	return h
 }
 
-func embyAuthorization(userID, deviceID, token string) string {
-	parts := []string{
-		"Client=" + quoteEmby(clientName),
-		"Device=" + quoteEmby(deviceName),
-		"DeviceId=" + quoteEmby(deviceID),
-		"Version=" + quoteEmby(clientVersion),
-	}
+func authHeaderValue(scheme string, quote func(string) string, userID, deviceID, token string) string {
+	parts := make([]string, 0, 6)
 	if strings.TrimSpace(userID) != "" {
-		parts = append([]string{"UserId=" + quoteEmby(userID)}, parts...)
+		parts = append(parts, "UserId="+quote(userID))
 	}
-	if token != "" && !strings.ContainsAny(token, "\",") {
-		parts = append(parts, "Token="+quoteEmby(token))
+	parts = append(parts,
+		"Client="+quote(clientName),
+		"Device="+quote(deviceName),
+		"DeviceId="+quote(deviceID),
+		"Version="+quote(clientVersion),
+	)
+	if token != "" {
+		parts = append(parts, "Token="+quote(token))
 	}
-	return "Emby " + strings.Join(parts, ", ")
+	return scheme + " " + strings.Join(parts, ", ")
+}
+
+func embyAuthorization(userID, deviceID, token string) string {
+	if strings.ContainsAny(token, "\",") {
+		token = ""
+	}
+	return authHeaderValue("Emby", quoteEmby, userID, deviceID, token)
 }
 
 func jellyfinAuthorization(deviceID, token string) string {
-	parts := []string{
-		"Client=" + quoteJellyfin(clientName),
-		"Device=" + quoteJellyfin(deviceName),
-		"DeviceId=" + quoteJellyfin(deviceID),
-		"Version=" + quoteJellyfin(clientVersion),
-	}
-	if token != "" {
-		parts = append(parts, "Token="+quoteJellyfin(token))
-	}
-	return "MediaBrowser " + strings.Join(parts, ", ")
+	return authHeaderValue("MediaBrowser", quoteJellyfin, "", deviceID, token)
 }
 
 func quoteEmby(s string) string {
@@ -693,15 +684,9 @@ func (c *Client) directPlay(ctx context.Context, s Session, itemID string) (Play
 	if itemID == "" {
 		return Playback{}, ErrNotVideo
 	}
-	q := url.Values{}
-	q.Set("Fields", "MediaSources")
+	q := url.Values{"Fields": {"MediaSources"}}
 	var raw rawItem
-	path := "/Users/" + url.PathEscape(s.UserID) + "/Items/" + url.PathEscape(itemID)
-	if s.Product == ProductJellyfin {
-		path = "/Items/" + url.PathEscape(itemID)
-		q.Set("UserId", s.UserID)
-	}
-	if err := c.do(ctx, s, http.MethodGet, path, q, nil, &raw); err != nil {
+	if err := c.do(ctx, s, http.MethodGet, userItemsPath(s, itemID, q), q, nil, &raw); err != nil {
 		return Playback{}, err
 	}
 	item := c.mapItem(raw)
@@ -877,20 +862,23 @@ func visibleLibrary(collectionType string) bool {
 }
 
 type rawItem struct {
-	ID                string            `json:"id"`
-	Name              string            `json:"name"`
-	Type              string            `json:"type"`
-	CollectionType    string            `json:"collectiontype"`
-	ProductionYear    int               `json:"productionyear"`
-	IndexNumber       int               `json:"indexnumber"`
-	ParentIndexNumber int               `json:"parentindexnumber"`
-	SeriesName        string            `json:"seriesname"`
-	SeriesID          string            `json:"seriesid"`
-	LocationType      string            `json:"locationtype"`
-	IsFolder          bool              `json:"isfolder"`
-	ImageTags         map[string]string `json:"imagetags"`
-	BackdropImageTags []string          `json:"backdropimagetags"`
-	MediaSources      []rawSource       `json:"mediasources"`
+	ID                string `json:"id"`
+	Name              string `json:"name"`
+	Type              string `json:"type"`
+	CollectionType    string `json:"collectiontype"`
+	ProductionYear    int    `json:"productionyear"`
+	IndexNumber       int    `json:"indexnumber"`
+	ParentIndexNumber int    `json:"parentindexnumber"`
+	SeriesName        string `json:"seriesname"`
+	SeriesID          string `json:"seriesid"`
+	LocationType      string `json:"locationtype"`
+	IsFolder          bool   `json:"isfolder"`
+	ImageTags         struct {
+		Primary string `json:"primary"`
+		Thumb   string `json:"thumb"`
+	} `json:"imagetags"`
+	BackdropImageTags []string    `json:"backdropimagetags"`
+	MediaSources      []rawSource `json:"mediasources"`
 }
 
 func (c *Client) items(ctx context.Context, s Session, path string, query url.Values) (items []Item, total, count int, err error) {
@@ -940,9 +928,9 @@ func (c *Client) mapItem(raw rawItem) Item {
 	}
 	var imageType string
 	switch {
-	case strings.TrimSpace(raw.ImageTags["primary"]) != "":
+	case strings.TrimSpace(raw.ImageTags.Primary) != "":
 		imageType = "Primary"
-	case strings.TrimSpace(raw.ImageTags["thumb"]) != "":
+	case strings.TrimSpace(raw.ImageTags.Thumb) != "":
 		imageType = "Thumb"
 	case len(raw.BackdropImageTags) > 0:
 		imageType = "Backdrop/0"
@@ -960,7 +948,7 @@ func decodeItemList(raw json.RawMessage) ([]rawItem, int, error) {
 	}
 	if trimmed[0] == '[' {
 		var list []rawItem
-		if err := decodeFlex(trimmed, &list); err != nil {
+		if err := json.Unmarshal(trimmed, &list); err != nil {
 			return nil, 0, err
 		}
 		return list, len(list), nil
@@ -969,7 +957,7 @@ func decodeItemList(raw json.RawMessage) ([]rawItem, int, error) {
 		Items []rawItem `json:"items"`
 		Total int       `json:"totalrecordcount"`
 	}
-	if err := decodeFlex(trimmed, &page); err != nil {
+	if err := json.Unmarshal(trimmed, &page); err != nil {
 		return nil, 0, err
 	}
 	return page.Items, page.Total, nil
@@ -1046,44 +1034,10 @@ func (c *Client) doFinal(ctx context.Context, s Session, method, path string, qu
 	if out == nil || len(bytes.TrimSpace(data)) == 0 {
 		return final, nil
 	}
-	if err := decodeFlex(data, out); err != nil {
+	if err := json.Unmarshal(bytes.TrimSpace(data), out); err != nil {
 		return "", errInvalidResponse
 	}
 	return final, nil
-}
-
-// decodeFlex lowercases object keys so PascalCase and camelCase bind to the
-// same struct tags.
-func decodeFlex(data []byte, out any) error {
-	dec := json.NewDecoder(bytes.NewReader(bytes.TrimSpace(data)))
-	dec.UseNumber()
-	var raw any
-	if err := dec.Decode(&raw); err != nil {
-		return err
-	}
-	folded, err := json.Marshal(foldKeys(raw))
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(folded, out)
-}
-
-func foldKeys(v any) any {
-	switch t := v.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(t))
-		for k, val := range t {
-			out[strings.ToLower(k)] = foldKeys(val)
-		}
-		return out
-	case []any:
-		for i := range t {
-			t[i] = foldKeys(t[i])
-		}
-		return t
-	default:
-		return v
-	}
 }
 
 func newDeviceID() (string, error) {

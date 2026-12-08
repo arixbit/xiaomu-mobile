@@ -220,35 +220,31 @@ func (s *shell) searchView(c *ui.Context) {
 	})
 }
 
+func (s *shell) searchChipGroup(c *ui.Context, title string, items []string) {
+	if len(items) == 0 {
+		return
+	}
+	ui.Text(c, title).FontSize(16).Bold().TextColor(colText).
+		TextShadow(0, 1, 4, colTextSh).Padding(16, 16, 4, 16)
+	ui.Row(c).FillWidth().Wrap().Gap(8).Padding(8, 16).Children(func() {
+		for i, term := range items {
+			if chip(c.Key(i), term, false).Clicked() {
+				s.search.query = term
+				s.runSearch()
+			}
+		}
+	})
+}
+
 // searchIdle: history chips, hot-search chips, continue-watching.
 func (s *shell) searchIdle(c *ui.Context) {
 	s.showResumeNotice(c)
-	if len(s.search.history) > 0 {
-		ui.Text(c, "搜索历史").FontSize(16).Bold().TextColor(colText).
-			TextShadow(0, 1, 4, colTextSh).Padding(16, 16, 4, 16)
-		ui.Row(c).FillWidth().Wrap().Gap(8).Padding(8, 16).Children(func() {
-			for i, h := range s.search.history {
-				if chip(c.Key(i), h, false).Clicked() {
-					s.search.query = h
-					s.runSearch()
-				}
-			}
-		})
+	s.searchChipGroup(c, "搜索历史", s.search.history)
+	hot := make([]string, 0, min(len(s.home.hot), 8))
+	for i := range min(len(s.home.hot), 8) {
+		hot = append(hot, s.home.hot[i].Title)
 	}
-	if len(s.home.hot) > 0 {
-		ui.Text(c, "热门搜索").FontSize(16).Bold().TextColor(colText).
-			TextShadow(0, 1, 4, colTextSh).Padding(16, 16, 4, 16)
-		ui.Row(c).FillWidth().Wrap().Gap(8).Padding(8, 16).Children(func() {
-			n := min(len(s.home.hot), 8)
-			for i := 0; i < n; i++ {
-				title := s.home.hot[i].Title
-				if chip(c.Key(i), title, false).Clicked() {
-					s.search.query = title
-					s.runSearch()
-				}
-			}
-		})
-	}
+	s.searchChipGroup(c, "热门搜索", hot)
 	if showContinueSection(s.home.cw) {
 		sectionTitle(c, "继续观看")
 		ui.ScrollHorizontal(c).FillWidth().Gap(12).Padding(10, 16, 6, 16).Children(func() {
@@ -346,16 +342,24 @@ func (s *shell) searchResultHeader(c *ui.Context, mode int) {
 	}
 }
 
+func searchPosterInfo(c *ui.Context, pic, title, remarks string) {
+	posterImage(c, pic, 200).Width(54).AspectRatio(3.0 / 4.2).Radius(8).Shrink(0)
+	ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
+		ui.Text(c, title).FontSize(15).TextColor(colText).SingleLine().MaxLines(1)
+		if remarks != "" {
+			ui.Text(c, remarks).FontSize(12).TextColor(colMuted).SingleLine().MaxLines(1)
+		}
+	})
+}
+
 func (s *shell) searchTitleRow(c *ui.Context, tg titleGroup) {
 	titleRow := ui.Row(c).FillWidth().Padding(12, 16).Gap(12).AlignItems(ui.Center)
 	titleRow.Children(func() {
-		posterImage(c, tg.Pic, 200).Width(54).AspectRatio(3.0 / 4.2).Radius(8).Shrink(0)
-		ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
-			ui.Text(c, tg.Title).FontSize(15).TextColor(colText).SingleLine().MaxLines(1)
-			if len(tg.Sources) > 0 && tg.Sources[0].Remarks != "" {
-				ui.Text(c, tg.Sources[0].Remarks).FontSize(12).TextColor(colMuted).SingleLine().MaxLines(1)
-			}
-		})
+		remarks := ""
+		if len(tg.Sources) > 0 {
+			remarks = tg.Sources[0].Remarks
+		}
+		searchPosterInfo(c, tg.Pic, tg.Title, remarks)
 		ui.Text(c, fmt.Sprintf("%d 个源 ›", len(tg.Sources))).FontSize(12).TextColor(colMuted).Shrink(0)
 	})
 	if titleRow.Clicked() && len(tg.Sources) > 0 {
@@ -429,15 +433,7 @@ func (s *shell) searchGroupedRow(c *ui.Context, g searchGroup, item int) {
 	v := g.Videos[item]
 	row := ui.Row(c).Margin(0, 16).Padding(12, 0).Gap(12).AlignItems(ui.Center).
 		BorderWidth(0, 0, 1, 0).BorderColor(colLineSoft)
-	row.Children(func() {
-		posterImage(c, v.Pic, 200).Width(54).AspectRatio(3.0 / 4.2).Radius(8).Shrink(0)
-		ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
-			ui.Text(c, v.Title).FontSize(15).TextColor(colText).SingleLine().MaxLines(1)
-			if v.Remarks != "" {
-				ui.Text(c, v.Remarks).FontSize(12).TextColor(colMuted).SingleLine().MaxLines(1)
-			}
-		})
-	})
+	row.Children(func() { searchPosterInfo(c, v.Pic, v.Title, v.Remarks) })
 	if row.Clicked() {
 		s.openDetail([]detailSource{{
 			configID: s.search.searchCfgID, entry: g.Entry, videoID: v.VideoID,

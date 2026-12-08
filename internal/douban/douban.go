@@ -247,25 +247,19 @@ func (c *Client) cachePath(kind Kind) string {
 	return filepath.Join(c.CacheDir, "douban-hot-"+string(kind)+".json")
 }
 
+var collectionIDs = map[Kind]string{
+	Hot:         "subject_real_time_hotest",
+	Movie:       "movie_hot_gaia",
+	TV:          "tv_hot",
+	Show:        "show_hot",
+	Animation:   "tv_animation",
+	Documentary: "tv_documentary",
+	Top250:      "movie_top250",
+}
+
 func collectionID(kind Kind) (string, bool) {
-	switch kind {
-	case Hot:
-		return "subject_real_time_hotest", true
-	case Movie:
-		return "movie_hot_gaia", true
-	case TV:
-		return "tv_hot", true
-	case Show:
-		return "show_hot", true
-	case Animation:
-		return "tv_animation", true
-	case Documentary:
-		return "tv_documentary", true
-	case Top250:
-		return "movie_top250", true
-	default:
-		return "", false
-	}
+	id, ok := collectionIDs[kind]
+	return id, ok
 }
 
 func pageRequestSpec(kind Kind, start int) (rawURL, referer string, err error) {

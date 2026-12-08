@@ -28,28 +28,6 @@ func CheckAuth(ctx context.Context, p Provider) (AuthStatus, error) {
 	}
 }
 
-// CleanupAllTemp removes temporary playback files across all configured providers.
-func CleanupAllTemp(ctx context.Context) (int, error) {
-	total := 0
-	var firstErr error
-	for _, p := range []Provider{ProviderQuark, ProviderUC} {
-		n, err := sharedQuarkClient(p).CleanupTemp(ctx)
-		total += n
-		if err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	if n, err := sharedBaiduClient().CleanupTemp(ctx); err != nil {
-		total += n
-		if firstErr == nil {
-			firstErr = err
-		}
-	} else {
-		total += n
-	}
-	return total, firstErr
-}
-
 // ExpandShare expands one share link into naturally sorted video files.
 func ExpandShare(ctx context.Context, ref ShareRef) ([]FileItem, error) {
 	switch ref.Provider {
@@ -165,19 +143,23 @@ func shareEpisodeID(ref ShareRef) string {
 	return ref.RawURL
 }
 
+func resolvePlaybackItem(ctx context.Context, item FileItem) (catalog.Playback, error) {
+	switch item.Provider {
+	case ProviderQuark, ProviderUC:
+		return sharedQuarkClient(item.Provider).ResolvePlayback(ctx, item)
+	case ProviderAli:
+		return sharedAliClient().ResolvePlayback(ctx, item)
+	case ProviderBaidu:
+		return sharedBaiduClient().ResolvePlayback(ctx, item)
+	default:
+		return catalog.Playback{}, fmt.Errorf("暂不支持%s在线解析", item.Provider.Label())
+	}
+}
+
 // ResolveEpisode resolves a pan:// episode ID or direct share URL into playback streams.
 func ResolveEpisode(ctx context.Context, episodeID string) (catalog.Playback, error) {
 	if item, ok := DecodeEpisodeID(episodeID); ok {
-		switch item.Provider {
-		case ProviderQuark, ProviderUC:
-			return sharedQuarkClient(item.Provider).ResolvePlayback(ctx, item)
-		case ProviderAli:
-			return sharedAliClient().ResolvePlayback(ctx, item)
-		case ProviderBaidu:
-			return sharedBaiduClient().ResolvePlayback(ctx, item)
-		default:
-			return catalog.Playback{}, fmt.Errorf("暂不支持%s在线解析", item.Provider.Label())
-		}
+		return resolvePlaybackItem(ctx, item)
 	}
 	if ref, ok := ParseShareURL(episodeID); ok {
 		if ref.Provider.Supported() && !DefaultCredentials().Has(ref.Provider) {
@@ -190,123 +172,7 @@ func ResolveEpisode(ctx context.Context, episodeID string) (catalog.Playback, er
 		if err != nil {
 			return catalog.Playback{}, err
 		}
-		switch ref.Provider {
-		case ProviderQuark, ProviderUC:
-			return sharedQuarkClient(ref.Provider).ResolvePlayback(ctx, files[0])
-		case ProviderAli:
-			return sharedAliClient().ResolvePlayback(ctx, files[0])
-		case ProviderBaidu:
-			return sharedBaiduClient().ResolvePlayback(ctx, files[0])
-		default:
-			return catalog.Playback{}, fmt.Errorf("暂不支持%s在线解析", ref.Provider.Label())
-		}
+		return resolvePlaybackItem(ctx, files[0])
 	}
 	return catalog.Playback{}, fmt.Errorf("无法识别的网盘分集地址")
-}
-
-// ExpandDetailShares checks whether a site detail returned raw share links (e.g. from
-// drpy2 pan-search scripts) as episode IDs and expands them into playable pan:// episodes.
-func ExpandDetailShares(ctx context.Context, detail catalog.Detail) (catalog.Detail, bool, error) {
-	var refs []ShareRef
-	seen := map[string]bool{}
-	hasNonShare := false
-	for _, src := range detail.Sources {
-		for _, ep := range src.Episodes {
-			if _, ok := DecodeEpisodeID(ep.ID); ok {
-				hasNonShare = true
-				continue
-			}
-			if ref, ok := ParseShareURL(ep.ID); ok {
-				if !seen[ref.Key()] {
-					seen[ref.Key()] = true
-					refs = append(refs, ref)
-				}
-				continue
-			}
-			hasNonShare = true
-		}
-	}
-	if len(refs) == 0 {
-		return detail, false, nil
-	}
-	expanded, err := ExpandShares(ctx, refs)
-	if err != nil {
-		if hasNonShare {
-			return detail, false, nil
-		}
-		return catalog.Detail{}, true, err
-	}
-	if hasNonShare {
-		// Keep non-share lines and replace share-only lines with expanded files.
-		var merged []catalog.Source
-		for _, src := range detail.Sources {
-			var kept []catalog.Episode
-			for _, ep := range src.Episodes {
-				if _, ok := ParseShareURL(ep.ID); !ok {
-					kept = append(kept, ep)
-				}
-			}
-			if len(kept) > 0 {
-				src.Episodes = kept
-				merged = append(merged, src)
-			}
-		}
-		detail.Sources = append(merged, expanded...)
-	} else {
-		detail.Sources = expanded
-	}
-	return detail, true, nil
-}
-
-// ShareSession adapts a single pasted share link into a source.Session so Xiaomu's
-// detail page, episode selector, danmaku and player work identically.
-type ShareSession struct {
-	ref ShareRef
-}
-
-// OpenShareSession creates a session backed by one cloud-drive share link.
-func OpenShareSession(ref ShareRef) *ShareSession {
-	return &ShareSession{ref: ref}
-}
-
-func (s *ShareSession) Home(context.Context) (catalog.Page, error) {
-	return catalog.Page{}, nil
-}
-
-func (s *ShareSession) Category(context.Context, string, int) (catalog.Page, error) {
-	return catalog.Page{}, nil
-}
-
-func (s *ShareSession) Search(context.Context, string, int) (catalog.Page, error) {
-	return catalog.Page{}, nil
-}
-
-func (s *ShareSession) Detail(ctx context.Context, _ string) (catalog.Detail, error) {
-	sources, err := ExpandShares(ctx, []ShareRef{s.ref})
-	if err != nil {
-		return catalog.Detail{}, err
-	}
-	title := s.ref.Provider.Label() + "分享"
-	if len(sources) > 0 && len(sources[0].Episodes) > 0 {
-		title = guessTitleFromEpisode(sources[0].Episodes[0].Name, title)
-	}
-	return catalog.Detail{
-		Name:    title,
-		Type:    s.ref.Provider.Label(),
-		Sources: sources,
-	}, nil
-}
-
-func (s *ShareSession) Play(ctx context.Context, _ string, ep catalog.Episode) (catalog.Playback, error) {
-	return ResolveEpisode(ctx, ep.ID)
-}
-
-func (s *ShareSession) Close() {}
-
-func guessTitleFromEpisode(epName, fallback string) string {
-	epName = strings.TrimSpace(epName)
-	if epName == "" {
-		return fallback
-	}
-	return epName
 }

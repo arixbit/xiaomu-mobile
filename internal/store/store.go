@@ -130,6 +130,46 @@ func boolInt(b bool) int {
 	return 0
 }
 
+func nullableID(id int64) any {
+	if id == 0 {
+		return nil
+	}
+	return id
+}
+
+type sqlScanner interface{ Scan(...any) error }
+type sqlExecer interface {
+	Exec(string, ...any) (sql.Result, error)
+}
+
+func execOne(ex sqlExecer, query string, args ...any) error {
+	res, err := ex.Exec(query, args...)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func queryAll[T any](db *sql.DB, scan func(sqlScanner) (T, error), query string, args ...any) ([]T, error) {
+	rows, err := db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []T
+	for rows.Next() {
+		item, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
 // NameKey normalizes a title for dedupe, mirroring the desktop
 // titleKey: trim spaces and 《》, then lowercase.
 func NameKey(name string) string {

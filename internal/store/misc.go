@@ -33,15 +33,11 @@ type LiveFavorite struct {
 
 // AddLiveSource inserts a live source and returns its id.
 func (s *Store) AddLiveSource(ls LiveSource) (int64, error) {
-	var configArg any
-	if ls.ConfigID != 0 {
-		configArg = ls.ConfigID
-	}
 	now := s.nowUnix()
 	res, err := s.db.Exec(`INSERT INTO live_sources
 		(config_id, name, url, epg_url, logo_template, enabled, sort_order, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		configArg, ls.Name, ls.URL, ls.EPGURL, ls.LogoTemplate,
+		nullableID(ls.ConfigID), ls.Name, ls.URL, ls.EPGURL, ls.LogoTemplate,
 		boolInt(ls.Enabled), ls.SortOrder, now, now)
 	if err != nil {
 		return 0, err
@@ -64,50 +60,27 @@ func (s *Store) AddStandaloneLiveSource(name, url string) (bool, error) {
 
 // ListLiveSources returns live sources in display order.
 func (s *Store) ListLiveSources() ([]LiveSource, error) {
-	rows, err := s.db.Query(`SELECT id, COALESCE(config_id, 0), name, url, epg_url,
-		logo_template, enabled, sort_order, created_at, updated_at
-		FROM live_sources ORDER BY sort_order, id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []LiveSource
-	for rows.Next() {
+	return queryAll(s.db, func(r sqlScanner) (LiveSource, error) {
 		var ls LiveSource
 		var enabled int
-		if err := rows.Scan(&ls.ID, &ls.ConfigID, &ls.Name, &ls.URL, &ls.EPGURL,
-			&ls.LogoTemplate, &enabled, &ls.SortOrder, &ls.CreatedAt, &ls.UpdatedAt); err != nil {
-			return nil, err
-		}
+		err := r.Scan(&ls.ID, &ls.ConfigID, &ls.Name, &ls.URL, &ls.EPGURL,
+			&ls.LogoTemplate, &enabled, &ls.SortOrder, &ls.CreatedAt, &ls.UpdatedAt)
 		ls.Enabled = enabled != 0
-		out = append(out, ls)
-	}
-	return out, rows.Err()
+		return ls, err
+	}, `SELECT id, COALESCE(config_id, 0), name, url, epg_url,
+		logo_template, enabled, sort_order, created_at, updated_at
+		FROM live_sources ORDER BY sort_order, id`)
 }
 
 // DeleteLiveSource removes a live source (its favorites cascade).
 func (s *Store) DeleteLiveSource(id int64) error {
-	res, err := s.db.Exec("DELETE FROM live_sources WHERE id = ?", id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return execOne(s.db, "DELETE FROM live_sources WHERE id = ?", id)
 }
 
 // SetLiveSourceEnabled toggles a live source.
 func (s *Store) SetLiveSourceEnabled(id int64, enabled bool) error {
-	res, err := s.db.Exec("UPDATE live_sources SET enabled = ?, updated_at = ? WHERE id = ?",
+	return execOne(s.db, "UPDATE live_sources SET enabled = ?, updated_at = ? WHERE id = ?",
 		boolInt(enabled), s.nowUnix(), id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
 }
 
 // AddLiveFavorite favorites a channel; re-adding the same triple is a
@@ -123,16 +96,9 @@ func (s *Store) AddLiveFavorite(f LiveFavorite) error {
 
 // RemoveLiveFavorite unfavorites a channel.
 func (s *Store) RemoveLiveFavorite(liveSourceID int64, channelName, groupName string) error {
-	res, err := s.db.Exec(`DELETE FROM live_favorites
+	return execOne(s.db, `DELETE FROM live_favorites
 		WHERE live_source_id = ? AND channel_name = ? AND group_name = ?`,
 		liveSourceID, channelName, groupName)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
 }
 
 // ListLiveFavorites returns favorited channels, optionally for one
@@ -145,21 +111,11 @@ func (s *Store) ListLiveFavorites(liveSourceID int64) ([]LiveFavorite, error) {
 		q += " WHERE live_source_id = ?"
 		args = append(args, liveSourceID)
 	}
-	q += " ORDER BY id"
-	rows, err := s.db.Query(q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []LiveFavorite
-	for rows.Next() {
+	return queryAll(s.db, func(r sqlScanner) (LiveFavorite, error) {
 		var f LiveFavorite
-		if err := rows.Scan(&f.ID, &f.LiveSourceID, &f.ChannelName, &f.GroupName, &f.CreatedAt, &f.UpdatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, f)
-	}
-	return out, rows.Err()
+		err := r.Scan(&f.ID, &f.LiveSourceID, &f.ChannelName, &f.GroupName, &f.CreatedAt, &f.UpdatedAt)
+		return f, err
+	}, q+" ORDER BY id", args...)
 }
 
 // MediaServer is the non-secret part of an Emby/Jellyfin session
@@ -196,65 +152,35 @@ func (s *Store) AddMediaServer(m MediaServer) (int64, error) {
 
 // UpdateMediaServer replaces the connection metadata of a saved account.
 func (s *Store) UpdateMediaServer(m MediaServer) error {
-	res, err := s.db.Exec(`UPDATE media_servers SET base_url = ?, server_name = ?, username = ?,
+	return execOne(s.db, `UPDATE media_servers SET base_url = ?, server_name = ?, username = ?,
 		device_id = ?, updated_at = ? WHERE id = ? AND product = ? AND server_id = ? AND user_id = ?`,
 		m.BaseURL, m.ServerName, m.Username, m.DeviceID, s.nowUnix(), m.ID, m.Product, m.ServerID, m.UserID)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
 }
 
 // ListMediaServers returns media servers in display order.
 func (s *Store) ListMediaServers() ([]MediaServer, error) {
-	rows, err := s.db.Query(`SELECT id, base_url, product, server_id, server_name,
-		username, user_id, device_id, enabled, sort_order, created_at, updated_at
-		FROM media_servers ORDER BY sort_order, id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []MediaServer
-	for rows.Next() {
+	return queryAll(s.db, func(r sqlScanner) (MediaServer, error) {
 		var m MediaServer
 		var enabled int
-		if err := rows.Scan(&m.ID, &m.BaseURL, &m.Product, &m.ServerID, &m.ServerName,
+		err := r.Scan(&m.ID, &m.BaseURL, &m.Product, &m.ServerID, &m.ServerName,
 			&m.Username, &m.UserID, &m.DeviceID, &enabled, &m.SortOrder,
-			&m.CreatedAt, &m.UpdatedAt); err != nil {
-			return nil, err
-		}
+			&m.CreatedAt, &m.UpdatedAt)
 		m.Enabled = enabled != 0
-		out = append(out, m)
-	}
-	return out, rows.Err()
+		return m, err
+	}, `SELECT id, base_url, product, server_id, server_name,
+		username, user_id, device_id, enabled, sort_order, created_at, updated_at
+		FROM media_servers ORDER BY sort_order, id`)
 }
 
 // DeleteMediaServer removes a media server row.
 func (s *Store) DeleteMediaServer(id int64) error {
-	res, err := s.db.Exec("DELETE FROM media_servers WHERE id = ?", id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return execOne(s.db, "DELETE FROM media_servers WHERE id = ?", id)
 }
 
 // SetMediaServerEnabled toggles a media server.
 func (s *Store) SetMediaServerEnabled(id int64, enabled bool) error {
-	res, err := s.db.Exec("UPDATE media_servers SET enabled = ?, updated_at = ? WHERE id = ?",
+	return execOne(s.db, "UPDATE media_servers SET enabled = ?, updated_at = ? WHERE id = ?",
 		boolInt(enabled), s.nowUnix(), id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
 }
 
 // SetSetting stores a setting value JSON-encoded (§2.7). Credentials
@@ -403,20 +329,10 @@ func (s *Store) ListSearchHistory(limit int) ([]string, error) {
 		q += " LIMIT ?"
 		args = append(args, limit)
 	}
-	rows, err := s.db.Query(q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
+	return queryAll(s.db, func(r sqlScanner) (string, error) {
 		var query string
-		if err := rows.Scan(&query); err != nil {
-			return nil, err
-		}
-		out = append(out, query)
-	}
-	return out, rows.Err()
+		return query, r.Scan(&query)
+	}, q, args...)
 }
 
 // ClearSearchHistory removes all search history.

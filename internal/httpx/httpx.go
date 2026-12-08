@@ -108,10 +108,6 @@ var (
 			AllowCloseIdle: false,
 		})
 	})
-
-	sharedStreamClient = sync.OnceValue(func() *http.Client {
-		return NewStreamClient(30*time.Second, false)
-	})
 )
 
 // SetDefaultLogger installs the logger TracingRoundTripper uses when
@@ -202,12 +198,6 @@ func NewStreamClient(responseHeaderTimeout time.Duration, disableCompression boo
 			AllowCloseIdle: true,
 		}),
 	}
-}
-
-// SharedStreamClient returns a shared streaming client with a 30s response
-// header timeout, used as a safe fallback instead of http.DefaultClient.
-func SharedStreamClient() *http.Client {
-	return sharedStreamClient()
 }
 
 // CloseIdleConnections forwards to the underlying transport when permitted.
@@ -317,86 +307,74 @@ func (s *traceState) snapshot(end time.Time, method, sanitizedURL, host string, 
 	}
 }
 
+func (s *traceState) withNow(fn func(time.Time)) {
+	now := time.Now()
+	s.mu.Lock()
+	fn(now)
+	s.mu.Unlock()
+}
+
 func buildClientTrace(state *traceState) *httptrace.ClientTrace {
 	return &httptrace.ClientTrace{
 		DNSStart: func(httptrace.DNSStartInfo) {
-			now := time.Now()
-			state.mu.Lock()
-			state.dnsStart = now
-			state.mu.Unlock()
+			state.withNow(func(now time.Time) { state.dnsStart = now })
 		},
 		DNSDone: func(httptrace.DNSDoneInfo) {
-			now := time.Now()
-			state.mu.Lock()
-			if !state.dnsStart.IsZero() {
-				state.dnsDur += clampDuration(now.Sub(state.dnsStart))
-				state.dnsStart = time.Time{}
-			}
-			state.mu.Unlock()
+			state.withNow(func(now time.Time) {
+				if !state.dnsStart.IsZero() {
+					state.dnsDur += clampDuration(now.Sub(state.dnsStart))
+					state.dnsStart = time.Time{}
+				}
+			})
 		},
 		ConnectStart: func(network, addr string) {
-			now := time.Now()
 			key := network + "|" + addr
-			state.mu.Lock()
-			if state.connectStarts == nil {
-				state.connectStarts = make(map[string]time.Time, 2)
-			}
-			state.connectStarts[key] = now
-			state.mu.Unlock()
+			state.withNow(func(now time.Time) {
+				if state.connectStarts == nil {
+					state.connectStarts = make(map[string]time.Time, 2)
+				}
+				state.connectStarts[key] = now
+			})
 		},
 		ConnectDone: func(network, addr string, err error) {
-			now := time.Now()
 			key := network + "|" + addr
-			state.mu.Lock()
-			if started, ok := state.connectStarts[key]; ok {
-				delete(state.connectStarts, key)
-				d := clampDuration(now.Sub(started))
-				if err == nil {
-					state.tcpDur = d
-					state.tcpSucceeded = true
-				} else if !state.tcpSucceeded && d > state.tcpDur {
-					state.tcpDur = d
+			state.withNow(func(now time.Time) {
+				if started, ok := state.connectStarts[key]; ok {
+					delete(state.connectStarts, key)
+					d := clampDuration(now.Sub(started))
+					if err == nil {
+						state.tcpDur, state.tcpSucceeded = d, true
+					} else if !state.tcpSucceeded && d > state.tcpDur {
+						state.tcpDur = d
+					}
 				}
-			}
-			state.mu.Unlock()
+			})
 		},
 		TLSHandshakeStart: func() {
-			now := time.Now()
-			state.mu.Lock()
-			state.tlsStart = now
-			state.mu.Unlock()
+			state.withNow(func(now time.Time) { state.tlsStart = now })
 		},
 		TLSHandshakeDone: func(_ tls.ConnectionState, _ error) {
-			now := time.Now()
-			state.mu.Lock()
-			if !state.tlsStart.IsZero() {
-				state.tlsDur += clampDuration(now.Sub(state.tlsStart))
-				state.tlsStart = time.Time{}
-			}
-			state.mu.Unlock()
+			state.withNow(func(now time.Time) {
+				if !state.tlsStart.IsZero() {
+					state.tlsDur += clampDuration(now.Sub(state.tlsStart))
+					state.tlsStart = time.Time{}
+				}
+			})
 		},
 		GotConn: func(info httptrace.GotConnInfo) {
-			now := time.Now()
-			state.mu.Lock()
-			state.gotConn = now
-			state.reused = info.Reused
-			state.wasIdle = info.WasIdle
-			state.idleTime = info.IdleTime
-			state.mu.Unlock()
+			state.withNow(func(now time.Time) {
+				state.gotConn, state.reused, state.wasIdle, state.idleTime = now, info.Reused, info.WasIdle, info.IdleTime
+			})
 		},
 		WroteRequest: func(httptrace.WroteRequestInfo) {
-			now := time.Now()
-			state.mu.Lock()
-			state.wroteReq = now
-			state.mu.Unlock()
+			state.withNow(func(now time.Time) { state.wroteReq = now })
 		},
 		GotFirstResponseByte: func() {
-			now := time.Now()
-			state.mu.Lock()
-			if state.firstByte.IsZero() {
-				state.firstByte = now
-			}
-			state.mu.Unlock()
+			state.withNow(func(now time.Time) {
+				if state.firstByte.IsZero() {
+					state.firstByte = now
+				}
+			})
 		},
 	}
 }
