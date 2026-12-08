@@ -115,15 +115,16 @@ type playerState struct {
 	dmCounting   int
 	// anchorPos was vp.Position at anchorAt. Between the player's
 	// few-times-a-second reports, danmaku keeps moving from this.
-	anchorPos     time.Duration
-	anchorAt      time.Time
-	dmWidths      map[string]float32
-	dmWidthSize   float32
-	dmMeasureSize float32
-	dmStamps      map[dmStampKey]*dmStamp
-	dmStampScale  float32
-	dmStampSize   float32
-	dmStampGen    uint32
+	anchorPos       time.Duration
+	anchorAt        time.Time
+	clockRateAdjust float64
+	dmMeasureFn     func(string) float32
+	dmMeasureSize   float32
+	dmMeasureOp     uint8
+	dmLayouts       map[string]*dmLayoutEntry
+	dmLayoutSize    float32
+	dmLayoutOp      uint8
+	dmLayoutGen     uint32
 }
 
 // openPlayerFromDetail starts playback of the detail page's
@@ -347,10 +348,11 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 			player.Play()
 		}
 		now := time.Now()
+		prev := p.vp
+		wasBuffering := p.playRequested() && !p.bufferAfter.IsZero() && !now.Before(p.bufferAfter)
 		p.updatePlaybackProgress(st, now)
 		p.updateScreenAwake(p.playRequested() && !s.playbackInactive, mygo.Power.KeepAwake)
-		p.anchorPos = st.Position
-		p.anchorAt = now
+		clockJumped := p.syncPlaybackClock(prev, st, now)
 		p.seekPos = st.Position.Seconds()
 		if !p.seeked && st.Ready && p.startPos > 3 && st.Duration > 0 &&
 			p.startPos < st.Duration.Seconds()-5 {
@@ -369,7 +371,10 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 		if st.Ended && !p.live && !s.playbackInactive && !p.backgroundPaused {
 			s.advanceEpisode(p)
 		}
-		win.Invalidate()
+		isBuffering := p.playRequested() && !p.bufferAfter.IsZero() && !now.Before(p.bufferAfter)
+		if p.needsStateInvalidate(prev, st, wasBuffering, isBuffering, clockJumped, s.controlsVisible(p)) {
+			win.Invalidate()
+		}
 	})
 }
 
@@ -576,7 +581,7 @@ func (s *shell) loadDanmaku(p *playerState, opened *playback.Opened) {
 func (s *shell) setDanmakuComments(p *playerState, comments []danmaku.Comment) {
 	p.dmRaw = comments
 	p.dmScreen.Reset(filterDanmaku(comments, p.dmPrefs))
-	p.dmStamps = nil
+	p.dmLayouts = nil
 }
 
 // refilterDanmaku reapplies display filters after a prefs change.
@@ -681,6 +686,9 @@ func (s *shell) playerStage(c *ui.Context, p *playerState, fullscreen bool) {
 			}
 			if !blocked && !s.controlsVisible(p) {
 				return
+			}
+			if !blocked && p.vp.Playing && p.panel == panelNone && p.controlsUntil.After(c.Now()) {
+				c.After(p.controlsUntil.Sub(c.Now()))
 			}
 			if !split {
 				s.playerTitleRow(c, p, fullscreen, right)
@@ -1814,12 +1822,14 @@ func (s *shell) danmakuOverlay(c *ui.Context, p *playerState) {
 				return
 			}
 			position := p.estimatedMediaPosition(paint.Now()) + clampDanmakuOffset(time.Duration(p.dmOffset*float64(time.Second)))
+			opacity := float32(prefs.Opacity)
 			p.dmMeasureSize = size
-			sprites := p.dmScreen.Frame(position, area.W, area.H, size, float32(prefs.Speed), p.measureDanmaku)
-			p.paintDanmaku(paint, area, sprites, size, float32(prefs.Opacity))
+			p.dmMeasureOp = danmakuOpacityByte(opacity)
+			sprites := p.dmScreen.Frame(position, area.W, area.H, size, float32(prefs.Speed), p.measureFn())
+			p.paintDanmaku(paint, area, sprites, size, opacity)
 			if p.vp.Playing {
 				if len(sprites) > 0 {
-					paint.AnimationFrameRate(60)
+					paint.AnimationFrame()
 				} else if next, ok := p.dmScreen.Next(); ok && next > position {
 					rate := max(p.effectivePlaybackRate(), 0.1)
 					paint.After(min(time.Second, time.Duration(float64(next-position)/rate)))

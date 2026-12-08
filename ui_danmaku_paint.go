@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/arixbit/xiaomu-mobile/internal/danmaku"
+	"github.com/egoist/mygo/plugins/videoplayer"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -13,26 +14,32 @@ import (
 // stalled and danmaku should wait with it.
 const danmakuClockLead = 1500 * time.Millisecond
 
-// dmStampCap is how many baked comments stay on the GPU. A frame
-// shows a few dozen; the rest are comments that just left.
-const dmStampCap = 96
+const (
+	// Small drift below the deadband is absorbed silently without rate trim
+	// so jittery native position reports never jerk scrolling text.
+	danmakuClockDeadband = 25 * time.Millisecond
+	// Larger jumps (seeks, stream discontinuities) snap immediately.
+	danmakuClockSnapThreshold = 400 * time.Millisecond
 
-// dmStampPadDIP is transparent margin around baked text so the
-// 1 DIP outline is not clipped. The stamp is drawn that far up
-// and left of the layout position.
-const dmStampPadDIP float32 = 2
+	// dmLayoutCap bounds retained shaped layouts (with stroke metadata).
+	// A layout is a few hundred bytes; active comments stay cached while
+	// glyphs themselves live in mygo's shared GPU mask atlas.
+	dmLayoutCap = 256
 
-// dmStamp is one comment rasterized once. Later frames blit it.
-type dmStamp struct {
-	canvas *ui.Canvas
-	w, h   float32
+	// dmStrokeWidthDIP is centered on the glyph outline and painted under
+	// the fill, producing a crisp 1 DIP outline in all directions.
+	dmStrokeWidthDIP    float32 = 2
+	dmStrokeAlphaFactor float32 = 0.85
+)
+
+type dmLayoutEntry struct {
+	layout *ui.TextLayout
+	width  float32
 	gen    uint32
 }
 
-type dmStampKey struct {
-	text    string
-	color   uint32
-	opacity uint8
+func danmakuOpacityByte(opacity float32) uint8 {
+	return uint8(min(max(opacity, 0), 1) * 255)
 }
 
 // setPlaybackRate keeps the interpolated clock continuous: the
@@ -45,6 +52,60 @@ func (p *playerState) setPlaybackRate(rate float64) {
 func (p *playerState) reanchorPlayback(now time.Time) {
 	p.anchorPos = p.estimatedMediaPosition(now)
 	p.anchorAt = now
+	p.clockRateAdjust = 1
+}
+
+// syncPlaybackClock phase-locks the interpolated danmaku clock to periodic
+// AVPlayer / MediaPlayer state reports without backward steps or 4Hz jerks.
+// It returns true when the clock jumped (start/resume/seek) and callers
+// should wake up any sleeping danmaku timer immediately.
+func (p *playerState) syncPlaybackClock(prev, st videoplayer.State, now time.Time) bool {
+	if !st.Playing {
+		p.anchorPos = st.Position
+		p.anchorAt = now
+		p.clockRateAdjust = 1
+		return false
+	}
+	if p.anchorAt.IsZero() || !prev.Playing {
+		p.anchorPos = st.Position
+		p.anchorAt = now
+		p.clockRateAdjust = 1
+		return true
+	}
+	if st.Position == prev.Position {
+		// Playback appears stalled; keep anchorAt so danmakuClockLead caps extrapolation.
+		p.clockRateAdjust = 1
+		return false
+	}
+	cur := p.estimatedMediaPosition(now)
+	drift := st.Position - cur
+	if drift > danmakuClockSnapThreshold || drift < -danmakuClockSnapThreshold {
+		p.anchorPos = st.Position
+		p.anchorAt = now
+		p.clockRateAdjust = 1
+		return true
+	}
+	// Re-anchor monotonically at cur (zero step, never triggers Screen.Frame reset)
+	// and gently trim speed to pull drift back to zero over ~1 second.
+	p.anchorPos = cur
+	p.anchorAt = now
+	if drift > -danmakuClockDeadband && drift < danmakuClockDeadband {
+		p.clockRateAdjust = 1
+	} else {
+		p.clockRateAdjust = min(max(1+drift.Seconds()*0.8, 0.85), 1.15)
+	}
+	return false
+}
+
+// needsStateInvalidate reports whether an OnState update requires rebuilding
+// the full UI tree. During steady playback with controls hidden, only Position
+// advances; skipping win.Invalidate() keeps mygo on its partial-repaint path
+// instead of rebuilding and re-laying out the player view 4 times a second.
+func (p *playerState) needsStateInvalidate(prev, st videoplayer.State, wasBuffering, isBuffering, clockJumped, controlsVisible bool) bool {
+	return controlsVisible || clockJumped || wasBuffering != isBuffering ||
+		prev.Ready != st.Ready || prev.Playing != st.Playing || prev.Ended != st.Ended ||
+		prev.Width != st.Width || prev.Height != st.Height ||
+		prev.Duration != st.Duration || prev.Error != st.Error
 }
 
 // estimatedMediaPosition is the video clock at now. While playing
@@ -55,6 +116,9 @@ func (p *playerState) estimatedMediaPosition(now time.Time) time.Duration {
 		return p.vp.Position
 	}
 	rate := p.effectivePlaybackRate()
+	if p.clockRateAdjust > 0 {
+		rate *= p.clockRateAdjust
+	}
 	if rate < 0.1 {
 		rate = 0.1
 	}
@@ -68,106 +132,104 @@ func (p *playerState) estimatedMediaPosition(now time.Time) time.Duration {
 	return p.anchorPos + elapsed
 }
 
-// measureDanmaku is the Screen.Frame width callback. Widths are
-// cached per font size; shaping runs once per distinct comment.
-func (p *playerState) measureDanmaku(text string) float32 {
-	size := p.dmMeasureSize
-	if p.dmWidthSize != size || p.dmWidths == nil {
-		p.dmWidths = make(map[string]float32, 64)
-		p.dmWidthSize = size
+func (p *playerState) measureFn() func(string) float32 {
+	if p.dmMeasureFn == nil {
+		p.dmMeasureFn = p.measureDanmaku
 	}
-	if w, ok := p.dmWidths[text]; ok {
-		return w
-	}
-	w, _ := ui.ShapeText(text, ui.Font{Size: size}, 0).Size()
-	if len(p.dmWidths) > 1024 {
-		p.dmWidths = make(map[string]float32, 64)
-	}
-	p.dmWidths[text] = w
-	return w
+	return p.dmMeasureFn
 }
 
-// paintDanmaku blits baked comment bitmaps. Each distinct comment
-// is rasterized on the frame it appears, outline included, and
-// every later frame is one image instead of five text draws.
+// measureDanmaku is the Screen.Frame width callback. It shapes each comment
+// once with its stroke span and caches the TextLayout so paintDanmaku draws
+// the same layout without shaping a second time.
+func (p *playerState) measureDanmaku(text string) float32 {
+	op := p.dmMeasureOp
+	if op == 0 {
+		op = danmakuOpacityByte(float32(danmakuDefaultOpacity))
+	}
+	entry := p.danmakuLayout(text, p.dmMeasureSize, op)
+	if entry == nil {
+		return 0
+	}
+	return entry.width
+}
+
+func (p *playerState) danmakuLayout(text string, size float32, op uint8) *dmLayoutEntry {
+	if text == "" || size <= 0 {
+		return nil
+	}
+	if p.dmLayouts == nil || p.dmLayoutSize != size || p.dmLayoutOp != op {
+		p.dmLayouts = make(map[string]*dmLayoutEntry, 64)
+		p.dmLayoutSize = size
+		p.dmLayoutOp = op
+	}
+	if entry, ok := p.dmLayouts[text]; ok {
+		entry.gen = p.dmLayoutGen
+		return entry
+	}
+	outlineAlpha := (float32(op) / 255) * dmStrokeAlphaFactor
+	stroke := ui.NewTextStroke(dmStrokeWidthDIP, ui.RGBA(0, 0, 0, outlineAlpha))
+	layout := ui.ShapeRichText([]ui.Span{{Text: text, Stroke: stroke}}, ui.Font{Size: size}, 0)
+	w, _ := layout.Size()
+	if w <= 0 || math.IsNaN(float64(w)) || math.IsInf(float64(w), 0) {
+		return nil
+	}
+	entry := &dmLayoutEntry{
+		layout: layout,
+		width:  w,
+		gen:    p.dmLayoutGen,
+	}
+	p.dmLayouts[text] = entry
+	return entry
+}
+
+// paintDanmaku renders visible comments directly through mygo's shared GPU
+// glyph atlas with native stroked glyphs. All comments merge into a single
+// instanced GPU draw batch with zero offscreen Canvas/FBO allocations, zero
+// render-pass switches, and per-rune outline/fill reuse across comments.
 func (p *playerState) paintDanmaku(paint *ui.Painter, area ui.Rect, sprites []danmaku.Sprite, size, opacity float32) {
-	if len(sprites) == 0 || opacity <= 0 {
+	if len(sprites) == 0 || opacity <= 0 || size <= 0 {
 		return
 	}
 	scale := paint.Scale()
 	if scale < 1 {
 		scale = 1
 	}
-	if p.dmStamps == nil || p.dmStampSize != size || p.dmStampScale != scale {
-		p.dmStamps = make(map[dmStampKey]*dmStamp, 32)
-		p.dmStampSize = size
-		p.dmStampScale = scale
+	invScale := 1 / scale
+	op := danmakuOpacityByte(opacity)
+	p.dmLayoutGen++
+	if p.dmLayoutGen == 0 {
+		p.dmLayoutGen = 1
 	}
-	p.dmStampGen++
-	if p.dmStampGen == 0 {
-		p.dmStampGen = 1
-	}
-	op := uint8(min(max(opacity, 0), 1) * 255)
+	lineH := size * 1.4
+	minX, maxX := area.X-dmStrokeWidthDIP, area.X+area.W+dmStrokeWidthDIP
+	minY, maxY := area.Y-dmStrokeWidthDIP, area.Y+area.H+dmStrokeWidthDIP
 	paint.Clip(area, 0, func() {
 		for i := range sprites {
 			sp := &sprites[i]
-			stamp := p.danmakuStamp(paint, sp.Text, sp.Color, size, scale, opacity, op)
-			if stamp == nil {
+			x := area.X + sp.X
+			y := area.Y + sp.Y
+			if x+sp.Width < minX || x > maxX || y+lineH < minY || y > maxY {
 				continue
 			}
-			x := area.X + sp.X - dmStampPadDIP
-			y := area.Y + sp.Y - dmStampPadDIP
-			if x+stamp.w < area.X || x > area.X+area.W || y+stamp.h < area.Y || y > area.Y+area.H {
+			entry := p.danmakuLayout(sp.Text, size, op)
+			if entry == nil {
 				continue
 			}
-			paint.ImageRegion(stamp.canvas.Bitmap(), ui.Rect{}, ui.Rect{X: x, Y: y, W: stamp.w, H: stamp.h}, ui.ImageOptions{})
+			// Snap to whole device pixels so each scrolling glyph keeps a
+			// constant subpixel phase across frames (4x less atlas churn, no shimmer).
+			sx := float32(math.Round(float64(x*scale))) * invScale
+			sy := float32(math.Round(float64(y*scale))) * invScale
+			fill := ui.RGBA(uint8(sp.Color>>16), uint8(sp.Color>>8), uint8(sp.Color), opacity)
+			paint.TextLayout(entry.layout, sx, sy, fill)
 		}
 	})
-	if len(p.dmStamps) <= dmStampCap {
+	if len(p.dmLayouts) <= dmLayoutCap {
 		return
 	}
-	for k, st := range p.dmStamps {
-		if st.gen != p.dmStampGen {
-			delete(p.dmStamps, k)
+	for k, entry := range p.dmLayouts {
+		if entry.gen != p.dmLayoutGen {
+			delete(p.dmLayouts, k)
 		}
 	}
-}
-
-func (p *playerState) danmakuStamp(paint *ui.Painter, text string, color uint32, size, scale, opacity float32, op uint8) *dmStamp {
-	key := dmStampKey{text: text, color: color, opacity: op}
-	if stamp, ok := p.dmStamps[key]; ok {
-		stamp.gen = p.dmStampGen
-		return stamp
-	}
-	layout := ui.ShapeText(text, ui.Font{Size: size * scale}, 0)
-	tw, th := layout.Size()
-	if tw <= 0 || th <= 0 || math.IsNaN(float64(tw)) || math.IsNaN(float64(th)) {
-		return nil
-	}
-	pad := dmStampPadDIP * scale
-	pw := int(math.Ceil(float64(tw + pad*2)))
-	ph := int(math.Ceil(float64(th + pad*2)))
-	// A pathological 200-rune line must not allocate a huge texture.
-	if pw < 1 || ph < 1 || pw > 4096 || ph > 512 {
-		return nil
-	}
-	cv := ui.NewCanvas(pw, ph)
-	outline := ui.RGBA(0, 0, 0, opacity*0.85)
-	fill := ui.RGBA(uint8(color>>16), uint8(color>>8), uint8(color), opacity)
-	shift := scale // 1 DIP, in the canvas's pixels
-	cv.Draw(paint, func(cp *ui.Painter) {
-		cp.TextLayout(layout, pad-shift, pad, outline)
-		cp.TextLayout(layout, pad+shift, pad, outline)
-		cp.TextLayout(layout, pad, pad-shift, outline)
-		cp.TextLayout(layout, pad, pad+shift, outline)
-		cp.TextLayout(layout, pad, pad, fill)
-	})
-	stamp := &dmStamp{
-		canvas: cv,
-		w:      float32(pw) / scale,
-		h:      float32(ph) / scale,
-		gen:    p.dmStampGen,
-	}
-	p.dmStamps[key] = stamp
-	return stamp
 }
