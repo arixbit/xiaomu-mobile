@@ -17,7 +17,7 @@ import (
 
 // Version is the app version. mygo.json's version field is the
 // build manifest's copy; keep the two in step when releasing.
-const Version = "0.1"
+const Version = "0.1.0"
 
 // The releases list includes published prereleases used to distribute betas.
 const updateLatestURL = "https://api.github.com/repos/arixbit/xiaomu-mobile/releases?per_page=20"
