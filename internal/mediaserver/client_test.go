@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -72,7 +73,7 @@ func TestConnectJellyfinCamelCaseAndStaticPlay(t *testing.T) {
 				t.Errorf("login body = %s", body)
 			}
 			io.WriteString(w, `{"accessToken":"`+token+`","serverId":"server-1","user":{"name":"alice","id":"user-1"}}`)
-		case r.URL.Path == "/Users/user-1/Views":
+		case r.URL.Path == "/UserViews":
 			if !strings.Contains(r.Header.Get("Authorization"), `Token="`+token+`"`) {
 				t.Errorf("views auth = %q", r.Header.Get("Authorization"))
 			}
@@ -84,15 +85,15 @@ func TestConnectJellyfinCamelCaseAndStaticPlay(t *testing.T) {
 				{"name":"电视直播","id":"lib-live","collectionType":"livetv","type":"CollectionFolder"},
 				{"name":"音乐","id":"lib-music","collectionType":"music","type":"CollectionFolder"}
 			],"totalRecordCount":3}`)
-		case r.URL.Path == "/Users/user-1/Items" && r.URL.Query().Get("ParentId") == "lib-movies":
-			if r.URL.Query().Get("SortBy") != SortName || r.URL.Query().Get("static") != "" {
+		case r.URL.Path == "/Items" && r.URL.Query().Get("ParentId") == "lib-movies":
+			if r.URL.Query().Get("UserId") != "user-1" || r.URL.Query().Get("SortBy") != SortName || r.URL.Query().Get("static") != "" {
 				t.Errorf("items query = %s", r.URL.RawQuery)
 			}
 			io.WriteString(w, `{"items":[
 				{"name":"示例电影","id":"movie-1","type":"Movie","productionYear":2024,"imageTags":{"Primary":"img"}},
 				{"name":"主题曲","id":"song-1","type":"Audio"}
 			],"totalRecordCount":2}`)
-		case r.URL.Path == "/Users/user-1/Items/movie-1":
+		case r.URL.Path == "/Items/movie-1" && r.URL.Query().Get("UserId") == "user-1":
 			w.Header().Set("Content-Type", "application/json")
 			io.WriteString(w, `{
 				"name":"示例电影","id":"movie-1","type":"Movie",
@@ -214,7 +215,7 @@ func TestConnectEmbyPascalCase(t *testing.T) {
 func TestDirectPlayRefusesTranscodeOnly(t *testing.T) {
 	const token = "token-transcode"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/Users/user-1/Items/need-transcode" {
+		if r.URL.Path == "/Items/need-transcode" {
 			io.WriteString(w, `{
 				"Name":"需要转码","Id":"need-transcode","Type":"Movie",
 				"MediaSources":[{"Id":"only","Protocol":"File","Container":"mkv","SupportsDirectPlay":false,"SupportsDirectStream":false}]
@@ -248,7 +249,7 @@ func TestDirectPlayRelaysEmbyHTTPSource(t *testing.T) {
 	defer cdn.Close()
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/Users/user-1/Items/movie":
+		case "/Users/user-1/Items/movie", "/Items/movie":
 			io.WriteString(w, `{"Id":"movie","Type":"Movie","MediaSources":[{"Id":"http-source","Protocol":"Http","Container":"strm","Path":"https://storage.example.com/movie.mp4","SupportsDirectPlay":true}]}`)
 		case "/Videos/movie/stream":
 			query := r.URL.Query()
@@ -461,4 +462,98 @@ func errString(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+func TestArtworkCredentialsStayOnServerOrigin(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, name := range []string{"Authorization", "X-Emby-Authorization", "X-Emby-Token"} {
+			if r.Header.Get(name) != "" {
+				t.Errorf("redirect received %s", name)
+			}
+		}
+		fmt.Fprint(w, "poster")
+	}))
+	defer other.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Emby-Token") != "test-token" {
+			t.Error("server did not receive artwork credentials")
+		}
+		http.Redirect(w, r, other.URL+"/poster", http.StatusFound)
+	}))
+	defer origin.Close()
+	session := Session{BaseURL: origin.URL, Product: ProductEmby, UserID: "user", AccessToken: "test-token"}
+	data, err := Artwork(context.Background(), session, origin.URL+"/poster", 100)
+	if err != nil || string(data) != "poster" {
+		t.Fatalf("artwork = %q, %v", data, err)
+	}
+	if _, err := Artwork(context.Background(), session, other.URL+"/poster", 100); err == nil {
+		t.Fatal("artwork accepted an unrelated URL")
+	}
+}
+
+func TestConnectEmbyWithoutProductNameBehindPrefix(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/System/Info/Public":
+			_, _ = io.WriteString(w, "<html>proxy home</html>")
+		case "/emby/System/Info/Public":
+			_, _ = io.WriteString(w, `{"Id":"example-id","ServerName":"示例","Version":"4.8.10.0","LocalAddresses":[],"RemoteAddresses":[]}`)
+		case "/emby/Users/AuthenticateByName":
+			if !strings.HasPrefix(r.Header.Get("X-Emby-Authorization"), "Emby ") {
+				t.Error("missing Emby authorization header")
+			}
+			_, _ = io.WriteString(w, `{"AccessToken":"example-token","User":{"Id":"example-user"}}`)
+		default:
+			t.Errorf("unexpected server request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer s.Close()
+	session, err := Connect(t.Context(), s.URL, "viewer", "fixture-password", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session.Product != ProductEmby || session.BaseURL != s.URL+"/emby" || session.ServerID != "example-id" {
+		t.Fatal("did not retain inferred Emby product, API prefix, and server ID")
+	}
+}
+
+func TestConnectPublicAccessDenialIsNotExpiredLogin(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/System/Info/Public" {
+			t.Errorf("unexpected server request %s %s", r.Method, r.URL.Path)
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer s.Close()
+	_, err := Connect(t.Context(), s.URL, "viewer", "fixture-password", "")
+	if err == nil || errors.Is(err, ErrUnauthorized) || !strings.Contains(err.Error(), "HTTP 403") {
+		t.Fatalf("error = %v, want the public HTTP 403", err)
+	}
+}
+
+func TestLibrariesPreserveServerCategoriesAndOrder(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/UserViews" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, `{"Items":[
+			{"Id":"custom-one","Name":"加长剪辑","Type":"CollectionFolder","CollectionType":"movies"},
+			{"Id":"custom-two","Name":"家庭档案","Type":"CustomFolder","IsFolder":true},
+			{"Id":"custom-three","Name":"电影收藏","Type":"CollectionFolder","CollectionType":"movies"}
+		]}`)
+	}))
+	defer server.Close()
+	libraries, err := Libraries(t.Context(), Session{
+		BaseURL: server.URL, Product: ProductJellyfin, UserID: "viewer", AccessToken: "test-token",
+	})
+	if err != nil || len(libraries) != 3 {
+		t.Fatalf("libraries = %+v, %v", libraries, err)
+	}
+	for i, want := range []string{"加长剪辑", "家庭档案", "电影收藏"} {
+		if libraries[i].Name != want {
+			t.Fatalf("library %d = %q, want %q", i, libraries[i].Name, want)
+		}
+	}
 }

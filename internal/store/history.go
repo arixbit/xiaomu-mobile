@@ -146,9 +146,26 @@ func (s *Store) ListHistory(kind string, limit int) ([]History, error) {
 // ContinueWatching returns the home-page resume list: newest first,
 // unfinished (position < duration-5, or duration unknown), not hidden.
 func (s *Store) ContinueWatching(limit int) ([]History, error) {
-	rows, err := s.db.Query(`SELECT `+historyCols+` FROM history
-		WHERE home_hidden = 0 AND (duration <= 0 OR position < duration - ?)
-		ORDER BY updated_at DESC, id DESC LIMIT ?`, HistoryEndSlackSeconds, limit)
+	return s.continueWatching("", nil, limit)
+}
+
+// ContinueWatchingHome includes media history for accounts still connected.
+// The Jellyfin prefix is the same one used to record its playback history.
+func (s *Store) ContinueWatchingHome(limit int) ([]History, error) {
+	return s.continueWatching(` AND (kind != 'media' OR (position > 0 AND EXISTS (
+		SELECT 1 FROM media_servers AS m
+		WHERE m.enabled = 1 AND m.user_id = history.media_user AND
+			((m.product = 'emby' AND m.server_id = history.site_key) OR
+			 (m.product = 'jellyfin' AND 'jellyfin:' || m.server_id = history.site_key))
+	)))`, nil, limit)
+}
+
+func (s *Store) continueWatching(filter string, args []any, limit int) ([]History, error) {
+	query := `SELECT ` + historyCols + ` FROM history
+		WHERE home_hidden = 0 AND (duration <= 0 OR position < duration - ?)` + filter +
+		` ORDER BY updated_at DESC, id DESC LIMIT ?`
+	args = append(append([]any{HistoryEndSlackSeconds}, args...), limit)
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -162,6 +179,13 @@ func (s *Store) ContinueWatching(limit int) ([]History, error) {
 		out = append(out, h)
 	}
 	return out, rows.Err()
+}
+
+// MediaHistory returns the saved position for one item on one account.
+func (s *Store) MediaHistory(serverID, userID, itemID string) (History, error) {
+	return scanHistory(s.db.QueryRow(`SELECT `+historyCols+` FROM history
+		WHERE kind = 'media' AND site_key = ? AND media_user = ? AND video_id = ?`,
+		serverID, userID, itemID))
 }
 
 // DeleteHistory removes one history row.

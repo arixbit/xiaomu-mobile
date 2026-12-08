@@ -149,7 +149,7 @@ UNIQUE(`config_id`, `site_key`, `api`, `ext`)——与桌面 `Entry.Key()` 同�
 
 ### 2.6 `media_servers` 媒体服务器表（Emby/Jellyfin，v1 预留）
 
-对应 `mediaserver.Session` 的非秘密部分。**v1 不做 UI 入口**（已定裁剪），表先建、代码已移植。
+对应 `mediaserver.Session` 的非秘密部分。Emby 和 Jellyfin 在「设置 → 媒体库」共用这张表，沿用 v1 的表结构。同一产品下的服务器 ID 和账号 ID 共同标识连接。Jellyfin 的凭证和观看历史用 `jellyfin:` 前缀区分，Emby 沿用既有键。
 
 | 列 | 类型 | 说明 |
 |---|---|---|
@@ -218,7 +218,8 @@ local_path（App 私有可清理区相对路径）, created_at`。iOS 不放 Doc
 
 | 凭证 | 来源 | Secrets 键（约定） |
 |---|---|---|
-| Emby/Jellyfin AccessToken | `mediaserver.Session.AccessToken` | `media.<server_id>.<user_id>.token` |
+| Emby AccessToken | `mediaserver.Session.AccessToken` | `media.<server_id>.<user_id>.token` |
+| Jellyfin AccessToken | `mediaserver.Session.AccessToken` | `media.jellyfin:<server_id>.<user_id>.token` |
 | 网盘 cookie/token（夸克/UC/阿里/百度/115） | `pan.Credentials` 各字段 | `pan.<provider>.cookie` / `pan.ali.refresh_token` 等 |
 | ASSRT token | `subtitle.Client.ASSRTToken` | `subtitle.assrt.token` |
 

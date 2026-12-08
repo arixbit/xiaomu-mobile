@@ -15,7 +15,7 @@
 //     static stream route; static=true streams the original file without encoding.
 //
 // Login is POST /Users/AuthenticateByName with {"Username","Pw"} on both.
-// Library browsing is GET /Users/{id}/Views and GET /Users/{id}/Items.
+// Library browsing uses each server’s documented views and items routes.
 // Responses may be PascalCase (Emby, or Jellyfin with the PascalCase profile)
 // or camelCase; decoding accepts either.
 //
@@ -58,6 +58,26 @@ const (
 	ProductEmby     Product = "emby"
 	ProductJellyfin Product = "jellyfin"
 )
+
+func (p Product) DisplayName() string {
+	switch p {
+	case ProductEmby:
+		return "Emby"
+	case ProductJellyfin:
+		return "Jellyfin"
+	default:
+		return ""
+	}
+}
+
+// StorageServerID separates the products while preserving existing Emby
+// credential and watch history keys.
+func (p Product) StorageServerID(id string) string {
+	if p == ProductJellyfin {
+		return "jellyfin:" + id
+	}
+	return id
+}
 
 // Sort values accepted by both servers' Items query.
 const (
@@ -202,7 +222,17 @@ func sameOrigin(a, b *url.URL) bool {
 	if a == nil || b == nil {
 		return false
 	}
-	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
+	return a.Scheme == b.Scheme && strings.EqualFold(a.Hostname(), b.Hostname()) && effectivePort(a) == effectivePort(b)
+}
+
+func effectivePort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	if u.Scheme == "https" {
+		return "443"
+	}
+	return "80"
 }
 
 // ClassifyProduct reads ProductName from /System/Info/Public.
@@ -228,34 +258,56 @@ func Connect(ctx context.Context, baseURL, username, password, deviceID string) 
 		return Session{}, err
 	}
 	info, final, err := c.publicInfoFinal(ctx)
-	if err != nil {
-		return Session{}, err
-	}
-	// A bare host name defaults to http. If the probe was redirected to
-	// https on the same host, confirm that address before the password
-	// is sent; an explicitly typed http address (a LAN server) is kept.
-	if implicit {
-		if upgraded, ok := upgradedBase(c.base, final); ok {
-			if nc, err := New(upgraded); err == nil {
-				c = nc
+	// Emby installations and reverse proxies may expose the API only at /emby.
+	var status httpStatusError
+	if ctx.Err() == nil && !strings.HasSuffix(strings.ToLower(c.base), "/emby") &&
+		(errors.Is(err, errInvalidResponse) || errors.As(err, &status) && status.code == http.StatusNotFound ||
+			err == nil && info.ProductName == "" && info.ID == "") {
+		alternate, altErr := New(c.base + "/emby")
+		if altErr == nil {
+			altInfo, altFinal, altErr := alternate.publicInfoFinal(ctx)
+			if altErr == nil && altInfo.product() == ProductEmby {
+				c, info, final, err = alternate, altInfo, altFinal, nil
 			}
 		}
 	}
-	if strings.TrimSpace(deviceID) == "" {
-		deviceID, err = newDeviceID()
+	if err != nil {
+		return Session{}, err
+	}
+	product := info.product()
+	if product == "" {
+		return Session{}, errors.New("无法识别媒体服务器，请确认 Emby 或 Jellyfin 的地址")
+	}
+	base, _ := url.Parse(c.base)
+	landed, _ := url.Parse(final)
+	if !sameOrigin(base, landed) {
+		upgraded, ok := upgradedBase(c.base, final)
+		if !ok {
+			return Session{}, errors.New("服务器把请求重定向到了其他地址")
+		}
+		if implicit {
+			c, err = New(upgraded)
+			if err != nil {
+				return Session{}, err
+			}
+		}
+	} else if resolved, ok := strings.CutSuffix(landed.EscapedPath(), "/System/Info/Public"); ok && resolved != base.EscapedPath() {
+		// Keep a same-origin API prefix confirmed by the public probe.
+		c, err = New(base.Scheme + "://" + base.Host + resolved)
 		if err != nil {
 			return Session{}, err
 		}
 	}
-	sess, err := c.Login(ctx, ClassifyProduct(info.ProductName), deviceID, username, password)
+	sess, err := c.Login(ctx, product, deviceID, username, password)
 	if err != nil {
 		return Session{}, err
 	}
-	if sess.ServerName == "" {
-		sess.ServerName = strings.TrimSpace(info.ServerName)
+	sess.ServerName = info.ServerName
+	if sess.ServerID == "" {
+		sess.ServerID = info.ID
 	}
 	if sess.ServerID == "" {
-		sess.ServerID = strings.TrimSpace(info.ID)
+		return Session{}, errors.New("服务器没有返回 ID")
 	}
 	if sess.ServerName == "" {
 		if u, err := url.Parse(c.base); err == nil {
@@ -263,6 +315,17 @@ func Connect(ctx context.Context, baseURL, username, password, deviceID string) 
 		}
 	}
 	return sess, nil
+}
+
+func (info PublicInfo) product() Product {
+	if info.ProductName != "" {
+		return ClassifyProduct(info.ProductName)
+	}
+	// Official Emby 4 public responses can omit ProductName entirely.
+	if info.ID != "" && info.ServerName != "" && strings.HasPrefix(info.Version, "4.") {
+		return ProductEmby
+	}
+	return ""
 }
 
 // PublicInfo calls GET /System/Info/Public.
@@ -371,7 +434,11 @@ func Libraries(ctx context.Context, s Session) ([]Item, error) {
 	if err != nil {
 		return nil, err
 	}
-	items, _, _, err := c.items(ctx, s, "/Users/"+url.PathEscape(s.UserID)+"/Views", nil)
+	path := "/Users/" + url.PathEscape(s.UserID) + "/Views"
+	if s.Product == ProductJellyfin {
+		path = "/UserViews"
+	}
+	items, _, _, err := c.items(ctx, s, path, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -415,7 +482,12 @@ func Children(ctx context.Context, s Session, parentID, sort string, start, limi
 	q.Set("EnableImageTypes", "Primary,Thumb,Backdrop")
 	q.Set("ImageTypeLimit", "1")
 	q.Set("EnableTotalRecordCount", "true")
-	items, total, count, err := c.items(ctx, s, "/Users/"+url.PathEscape(s.UserID)+"/Items", q)
+	path := "/Users/" + url.PathEscape(s.UserID) + "/Items"
+	if s.Product == ProductJellyfin {
+		path = "/Items"
+		q.Set("UserId", s.UserID)
+	}
+	items, total, count, err := c.items(ctx, s, path, q)
 	if err != nil {
 		return Page{}, err
 	}
@@ -511,6 +583,41 @@ func Logout(ctx context.Context, s Session) error {
 	return c.do(ctx, s, http.MethodPost, "/Sessions/Logout", nil, nil, nil)
 }
 
+// Artwork fetches an image using credentials scoped to the server's origin.
+func Artwork(ctx context.Context, s Session, target string, limit int64) ([]byte, error) {
+	if err := s.validate(); err != nil {
+		return nil, err
+	}
+	c, err := New(s.BaseURL)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, errors.New("无效的海报地址")
+	}
+	base, _ := url.Parse(c.base)
+	if !sameOrigin(base, req.URL) || req.URL.User != nil {
+		return nil, errors.New("海报地址与服务器不一致")
+	}
+	for name, value := range AuthHeaders(s) {
+		req.Header.Set(name, value)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, errors.New("无法加载服务器海报")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("海报请求返回 HTTP %d", resp.StatusCode)
+	}
+	data, exceeded, err := httpx.ReadLimit(resp.Body, resp.ContentLength, limit)
+	if err != nil || exceeded {
+		return nil, errors.New("无法读取服务器海报")
+	}
+	return data, nil
+}
+
 // AuthHeaders returns the headers a later media or image request must send.
 // The token is not placed in the URL.
 func AuthHeaders(s Session) map[string]string {
@@ -590,6 +697,10 @@ func (c *Client) directPlay(ctx context.Context, s Session, itemID string) (Play
 	q.Set("Fields", "MediaSources")
 	var raw rawItem
 	path := "/Users/" + url.PathEscape(s.UserID) + "/Items/" + url.PathEscape(itemID)
+	if s.Product == ProductJellyfin {
+		path = "/Items/" + url.PathEscape(itemID)
+		q.Set("UserId", s.UserID)
+	}
 	if err := c.do(ctx, s, http.MethodGet, path, q, nil, &raw); err != nil {
 		return Playback{}, err
 	}
@@ -822,9 +933,7 @@ func (c *Client) mapItem(raw rawItem) Item {
 	case "CollectionFolder", "UserView", "Folder", "Series", "Season", "BoxSet", "AggregateFolder", "Playlist", "ManualPlaylistsFolder":
 		it.Folder = true
 	default:
-		if raw.IsFolder && it.Type == "" {
-			it.Folder = true
-		}
+		it.Folder = raw.IsFolder
 	}
 	if it.Playable {
 		it.Folder = false
@@ -870,6 +979,12 @@ func (c *Client) do(ctx context.Context, s Session, method, path string, query u
 	_, err := c.doFinal(ctx, s, method, path, query, body, out)
 	return err
 }
+
+type httpStatusError struct{ code int }
+
+func (e httpStatusError) Error() string { return fmt.Sprintf("服务器返回 HTTP %d", e.code) }
+
+var errInvalidResponse = errors.New("无法解析服务器响应")
 
 // doFinal is do plus the URL the request finally landed on after redirects.
 func (c *Client) doFinal(ctx context.Context, s Session, method, path string, query url.Values, body any, out any) (string, error) {
@@ -922,17 +1037,17 @@ func (c *Client) doFinal(ctx context.Context, s Session, method, path string, qu
 	if exceeded {
 		return "", errors.New("服务器响应过大")
 	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+	if s.BaseURL != "" && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
 		return "", ErrUnauthorized
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("服务器返回 HTTP %d", resp.StatusCode)
+		return "", httpStatusError{code: resp.StatusCode}
 	}
 	if out == nil || len(bytes.TrimSpace(data)) == 0 {
 		return final, nil
 	}
 	if err := decodeFlex(data, out); err != nil {
-		return "", errors.New("无法解析服务器响应")
+		return "", errInvalidResponse
 	}
 	return final, nil
 }

@@ -41,8 +41,10 @@ type cwCard struct {
 	Pic      string
 	Progress float64
 
+	Kind        string
 	ConfigID    int64
 	SiteKey     string
+	MediaUser   string
 	EntryKey    string
 	VideoID     string
 	Line        string
@@ -58,8 +60,10 @@ func cwCards(history []store.History) []cwCard {
 			Episode:     episodeLine(h.Episode),
 			Pic:         h.Pic,
 			Progress:    progressFraction(h.Position, h.Duration),
+			Kind:        h.Kind,
 			ConfigID:    h.ConfigID,
 			SiteKey:     h.SiteKey,
+			MediaUser:   h.MediaUser,
 			EntryKey:    h.EntryKey,
 			VideoID:     h.VideoID,
 			Line:        h.Line,

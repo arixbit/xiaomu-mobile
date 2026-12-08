@@ -13,6 +13,7 @@ import (
 
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
+	"github.com/arixbit/xiaomu-mobile/internal/mediaserver"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
 
@@ -21,6 +22,7 @@ type homeState struct {
 
 	cw       []cwCard
 	cwLoaded bool
+	cwRead   uint64
 
 	hot        []hotCard
 	hotLoading bool
@@ -43,9 +45,14 @@ func (s *shell) loadHome() {
 // loadContinueWatching (re)loads the resume strip. Also called after
 // config changes in settings so the strip never shows stale rows.
 func (s *shell) loadContinueWatching() {
+	s.home.cwRead++
+	read := s.home.cwRead
 	go func() {
 		items, err := s.svc.ContinueWatching(0)
 		s.update(func() {
+			if s.home.cwRead != read {
+				return
+			}
 			s.home.cwLoaded = true
 			if err == nil {
 				s.home.cw = cwCards(items)
@@ -180,11 +187,26 @@ func (s *shell) cwCardView(c *ui.Context, card cwCard) {
 		if card.Episode != "" {
 			ui.Text(c, card.Episode).FontSize(11).TextColor(colMuted).SingleLine().MaxLines(1)
 		}
+		if source := s.resumeMediaSource(card); source != "" {
+			ui.Text(c, source).FontSize(11).TextColor(colMuted).SingleLine().MaxLines(1)
+		}
 		progressBar(c, card.Progress)
 	})
 	if col.Clicked() {
 		s.resumeCard(card)
 	}
+}
+
+func (s *shell) resumeMediaSource(card cwCard) string {
+	if card.Kind != store.HistoryKindMedia || len(s.private.servers) < 2 {
+		return ""
+	}
+	for _, row := range s.private.servers {
+		if row.UserID == card.MediaUser && mediaserver.Product(row.Product).StorageServerID(row.ServerID) == card.SiteKey {
+			return row.ServerName + " · " + row.Username
+		}
+	}
+	return ""
 }
 
 // resumeCard reopens a continue-watching title straight into the
@@ -196,6 +218,11 @@ func (s *shell) resumeCard(card cwCard) {
 	request, fromSearch := s.home.resumeRequest, s.search.open
 	s.home.resumeTitle = strings.TrimSpace(card.Title)
 	s.home.resumeNotice = ""
+	if card.Kind == store.HistoryKindMedia {
+		s.home.resumeTitle = ""
+		s.resumeMediaCard(card, request, fromSearch)
+		return
+	}
 	if card.VideoID == "" || card.EntryKey == "" {
 		s.home.resumeNotice = "这条记录缺少原片源信息"
 		return
@@ -216,7 +243,7 @@ func (s *shell) resumeCard(card cwCard) {
 			}
 		}
 		s.update(func() {
-			if s.home.resumeRequest != request || s.tab != tabHome || s.search.open != fromSearch || s.detail != nil || s.player != nil {
+			if !s.canOpenResume(request, fromSearch) {
 				return
 			}
 			if message != "" {
@@ -244,6 +271,49 @@ func (s *shell) resumeCard(card cwCard) {
 			s.player = p
 			s.loadDanmakuPrefs(p)
 			s.openCurrentEpisode(p)
+		})
+	}()
+}
+
+func (s *shell) canOpenResume(request uint64, fromSearch bool) bool {
+	return s.home.resumeRequest == request && s.tab == tabHome &&
+		s.search.open == fromSearch && s.detail == nil && s.player == nil
+}
+
+func (s *shell) resumeMediaCard(card cwCard, request uint64, fromSearch bool) {
+	if card.VideoID == "" || card.SiteKey == "" || card.MediaUser == "" {
+		s.home.resumeNotice = "这条记录缺少原服务器或剧集信息"
+		return
+	}
+	go func() {
+		session, err := s.svc.MediaSessionForHistory(card.SiteKey, card.MediaUser)
+		index := 0
+		episodeName := card.EpisodeName
+		if episodeName == "" {
+			episodeName = card.Title
+		}
+		episodes := []catalog.Episode{{ID: card.VideoID, Name: episodeName}}
+		if err == nil && card.EntryKey != "" {
+			// The saved item can still play on its own if the series list has changed.
+			if items, seriesErr := mediaserver.SeriesEpisodes(context.Background(), session, card.EntryKey); seriesErr == nil {
+				list := mediaEpisodes(items)
+				for i, item := range list {
+					if item.ID == card.VideoID {
+						episodes, index = list, i
+						break
+					}
+				}
+			}
+		}
+		s.update(func() {
+			if !s.canOpenResume(request, fromSearch) {
+				return
+			}
+			if err != nil {
+				s.home.resumeNotice = mediaErrorText(err)
+				return
+			}
+			s.openMediaPlayer(session, card.EntryKey, card.Title, episodes, index)
 		})
 	}()
 }

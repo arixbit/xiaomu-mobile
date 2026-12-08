@@ -22,6 +22,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/config"
 	"github.com/arixbit/xiaomu-mobile/internal/library"
 	"github.com/arixbit/xiaomu-mobile/internal/logging"
+	"github.com/arixbit/xiaomu-mobile/internal/mediaserver"
 	"github.com/arixbit/xiaomu-mobile/internal/pan"
 	"github.com/arixbit/xiaomu-mobile/internal/proxy"
 	"github.com/arixbit/xiaomu-mobile/internal/resolve"
@@ -206,6 +207,27 @@ func (s *Service) Open(ctx context.Context, play catalog.Playback, parsers []con
 		return nil, err
 	}
 	return s.openResolved(resolved)
+}
+
+// OpenMedia resolves a media server item and opens the stream through the same
+// loopback proxy as site playback. Only the proxy receives the token.
+func (s *Service) OpenMedia(ctx context.Context, session mediaserver.Session, itemID string) (*Opened, float64, error) {
+	play, err := mediaserver.DirectPlay(ctx, session, itemID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	var position float64
+	if s.store != nil {
+		h, err := s.store.MediaHistory(session.Product.StorageServerID(session.ServerID), session.UserID, itemID)
+		if err == nil && (h.Duration <= 0 || h.Position < h.Duration-store.HistoryEndSlackSeconds) {
+			position = h.Position
+		}
+	}
+	opened, err := s.openResolved(catalog.Playback{URL: play.URL, Headers: play.Headers})
+	return opened, position, err
 }
 
 // resolve mirrors the desktop resolvePlay post-Play steps: pan share

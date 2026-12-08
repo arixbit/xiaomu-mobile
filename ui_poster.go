@@ -79,6 +79,11 @@ func largePosterImage(c *ui.Context, rawURL string) ui.Element {
 }
 
 func cachedPosterImage(c *ui.Context, rawURL, key string, maxSide int) ui.Element {
+	return posterImageWith(c, rawURL, key, maxSide, nil)
+}
+
+// load, when supplied, keeps authenticated artwork in the memory cache only.
+func posterImageWith(c *ui.Context, rawURL, key string, maxSide int, load func() (ui.ImageSource, error)) ui.Element {
 	if rawURL == "" {
 		return ui.Box(c).Background(colPlaceholder).Role(ui.RoleImage)
 	}
@@ -91,7 +96,7 @@ func cachedPosterImage(c *ui.Context, rawURL, key string, maxSide int) ui.Elemen
 			posters.recent.MoveToFront(entry.recent)
 		}
 	}
-	if src == nil && key != rawURL {
+	if src == nil && load == nil && key != rawURL {
 		if thumbnail := posters.entries[rawURL]; thumbnail != nil {
 			src = thumbnail.src
 		}
@@ -106,25 +111,28 @@ func cachedPosterImage(c *ui.Context, rawURL, key string, maxSide int) ui.Elemen
 	}
 	picture.Role(ui.RoleImage)
 	if entry == nil && picture.InViewMargin(posterPrefetchMargin) {
-		posters.start(rawURL, key, maxSide, c.Services())
+		posters.start(rawURL, key, maxSide, c.Services(), load)
 	}
 	return picture
 }
 
-func (p *posterCache) start(rawURL, key string, maxSide int, window ui.Services) {
+func (p *posterCache) start(rawURL, key string, maxSide int, window ui.Services, load func() (ui.ImageSource, error)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.entries[key] == nil && p.pending < posterMaxPending {
 		p.entries[key] = &posterEntry{}
 		p.pending++
-		go p.fetch(rawURL, key, maxSide, window)
+		go p.fetch(rawURL, key, maxSide, window, load)
 	}
 }
 
-func (p *posterCache) fetch(rawURL, key string, maxSide int, window ui.Services) {
+func (p *posterCache) fetch(rawURL, key string, maxSide int, window ui.Services, load func() (ui.ImageSource, error)) {
 	// Bound both downloads and decoding so a new grid cannot start them all at once.
 	p.loads <- struct{}{}
-	src, err := p.download(rawURL, maxSide)
+	if load == nil {
+		load = func() (ui.ImageSource, error) { return p.download(rawURL, maxSide) }
+	}
+	src, err := load()
 	<-p.loads
 	p.mu.Lock()
 	p.pending--
