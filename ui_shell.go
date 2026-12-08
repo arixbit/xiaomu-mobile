@@ -19,6 +19,7 @@ import (
 const (
 	tabHome = iota
 	tabLibrary
+	tabPrivate
 	tabLive
 	tabSettings
 )
@@ -32,17 +33,20 @@ type shell struct {
 	playback *playback.Service
 	tab      int
 
-	home     homeState
-	library  libraryState
-	live     liveState
-	settings settingsState
-	search   searchState
+	home        homeState
+	library     libraryState
+	live        liveState
+	settings    settingsState
+	search      searchState
+	private     mediaState
+	serversRead bool
 
 	// Overlay pages over the tabs: detail (back returns to the
 	// origin tab, whose state is untouched) and the player.
 	detail *detailState
 	player *playerState
 	scan   *scanState
+	media  *mediaState
 
 	favoriteWrites map[string]*detailFavoriteWrite
 }
@@ -65,6 +69,10 @@ func (s *shell) update(fn func()) {
 }
 
 func (s *shell) view(c *ui.Context) {
+	if !s.serversRead && s.svc != nil {
+		s.serversRead = true
+		s.loadMediaServers(&s.private)
+	}
 	// Android's system back arrives as KeyEscape then KeyBack; take it
 	// only when there is somewhere to go back to, so at the root the
 	// system still exits the app.
@@ -115,6 +123,8 @@ func (s *shell) view(c *ui.Context) {
 				switch s.tab {
 				case tabLibrary:
 					s.libraryView(c)
+				case tabPrivate:
+					s.privateLibrary(c, &s.private)
 				case tabLive:
 					s.liveView(c)
 				case tabSettings:
@@ -129,26 +139,33 @@ func (s *shell) view(c *ui.Context) {
 }
 
 func (s *shell) tabBar(c *ui.Context) {
-	_, _, bottom, _ := c.SafeArea()
+	_, right, bottom, left := c.SafeArea()
 	if bottom > 120 { // keyboard up
 		return
 	}
-	if (s.tab == tabSettings && (s.settings.sheet != setSheetNone || s.settings.panOpen)) ||
+	if (s.tab == tabSettings && (s.settings.sheet != setSheetNone || s.settings.panOpen || s.media != nil)) ||
 		(s.tab == tabLive && s.live.importOpen) {
 		return
 	}
 	// Absolute edges are the window's, so the bar has to clear the
 	// gesture area itself.
-	bar := ui.Row(c).Absolute().Left(20).Right(20).Bottom(10+bottom).
+	hasPrivate := len(s.private.servers) > 0
+	bar := ui.Row(c).Absolute().Left(max(20, left)).Right(max(20, right)).Bottom(10+bottom).
 		Radius(999).
 		Padding(5, 5).Gap(4).Role(ui.RoleTabList)
 	liquidGlassChrome(c, bar).Children(func() {
 		for i, t := range shellTabs {
+			if i == tabPrivate && !hasPrivate {
+				continue
+			}
 			on := i == s.tab
 			labelCol, iconCol := colMuted, colMuted
 			item := ui.Column(c.Key(i)).Grow(1).Basis(0).AlignItems(ui.Center).
 				Padding(4, 0, 3, 0).Gap(1).Radius(999).
 				Role(ui.RoleTab).Label(t.label).Checked(on)
+			if hasPrivate {
+				item.MinHeight(44).Justify(ui.Center)
+			}
 			if on {
 				labelCol, iconCol = colAccentLt, colAccent
 				item.Background(colAccentSft)
@@ -158,7 +175,10 @@ func (s *shell) tabBar(c *ui.Context) {
 				ui.Text(c, t.label).FontSize(10).TextColor(labelCol).
 					TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.35)).NoWrap()
 			})
-			if item.Clicked() && !on {
+			if item.Clicked() {
+				if s.tab == tabHome && i != tabHome {
+					s.home.resumeRequest++
+				}
 				s.tab = i
 			}
 		}
@@ -174,6 +194,7 @@ type shellTab struct {
 var shellTabs = []shellTab{
 	{"主页", iconHome},
 	{"片库", iconStackedPosters},
+	{"媒体库", iconLayers},
 	{"直播", iconTV},
 	{"设置", iconGear},
 }
@@ -188,7 +209,7 @@ func background(fn func(ctx context.Context)) context.CancelFunc {
 
 // canGoBack reports whether the system back key has somewhere to go.
 func (s *shell) canGoBack() bool {
-	return s.player != nil || s.scan != nil || s.detail != nil ||
+	return s.player != nil || s.media != nil || s.scan != nil || s.detail != nil ||
 		s.search.open || s.settings.sheet != setSheetNone ||
 		s.settings.panOpen || s.live.importOpen || s.tab != tabHome
 }
@@ -209,6 +230,8 @@ func (s *shell) goBack() {
 		default:
 			s.closePlayer()
 		}
+	case s.media != nil:
+		s.mediaBack()
 	case s.scan != nil:
 		s.closeScan()
 	case s.detail != nil && s.detail.epsOpen:
@@ -225,6 +248,8 @@ func (s *shell) goBack() {
 		s.settings.sheet = setSheetLiveSources
 	case s.settings.sheet != setSheetNone:
 		s.settings.sheet = setSheetNone
+	case s.tab == tabPrivate && len(s.private.browse) > 1:
+		s.private.backToParent()
 	case s.tab != tabHome:
 		s.tab = tabHome
 	}

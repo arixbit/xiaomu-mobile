@@ -7,6 +7,7 @@ import (
 
 	"github.com/arixbit/xiaomu-mobile/internal/library"
 	"github.com/arixbit/xiaomu-mobile/internal/logging"
+	"github.com/arixbit/xiaomu-mobile/internal/mediaserver"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
 
@@ -15,16 +16,20 @@ import (
 const historySaveGap = 15 * time.Second
 
 // HistoryRef identifies the playing title for history recording
-// (schema-v1 §2.4, kind=site). It never carries a media URL: resume
+// (schema-v1 §2.4). It never carries a media URL: resume
 // re-asks the source, exactly like the desktop.
 type HistoryRef struct {
-	ConfigID int64
-	Entry    library.Entry
-	VideoID  string
-	Name     string // title name
-	Pic      string
-	Line     string
-	Episode  string // episode name
+	ServerID     string // set for media server playback
+	MediaProduct mediaserver.Product
+	UserID       string
+	SeriesID     string
+	ConfigID     int64
+	Entry        library.Entry
+	VideoID      string
+	Name         string // title name
+	Pic          string
+	Line         string
+	Episode      string // episode name
 }
 
 // Recorder writes watch history for one playing episode. Progress
@@ -50,7 +55,9 @@ type Recorder struct {
 // the desktop's reveal-on-play.
 func (s *Service) RecordStart(ref HistoryRef, position float64) *Recorder {
 	r := &Recorder{svc: s, ref: ref, now: time.Now, pos: position}
-	r.save(position, 0)
+	if ref.ServerID == "" {
+		r.save(position, 0)
+	}
 	return r
 }
 
@@ -60,6 +67,9 @@ func (s *Service) RecordStart(ref HistoryRef, position float64) *Recorder {
 func (r *Recorder) Progress(position, duration float64, ended bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.skipEmptyMediaPosition(position, duration, ended) {
+		return
+	}
 	r.note(position, duration, ended)
 	if r.now().Sub(r.last) >= historySaveGap {
 		r.saveLocked()
@@ -71,8 +81,16 @@ func (r *Recorder) Progress(position, duration float64, ended bool) {
 func (r *Recorder) Finish(position, duration float64, ended bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.skipEmptyMediaPosition(position, duration, ended) {
+		return
+	}
 	r.note(position, duration, ended)
 	r.saveLocked()
+}
+
+func (r *Recorder) skipEmptyMediaPosition(position, duration float64, ended bool) bool {
+	return r.ref.ServerID != "" && position <= 0 && !ended &&
+		(duration <= 0 || r.pos <= 0 && r.last.IsZero())
 }
 
 // Finished reports whether the last noted position counts as watched
@@ -118,6 +136,11 @@ func (r *Recorder) saveLocked() {
 		Position: r.pos,
 		Duration: r.dur,
 		Origin:   r.ref.Entry.Label(),
+	}
+	if r.ref.ServerID != "" {
+		h.Kind = store.HistoryKindMedia
+		h.SiteKey, h.MediaUser, h.EntryKey = r.ref.MediaProduct.StorageServerID(r.ref.ServerID), r.ref.UserID, r.ref.SeriesID
+		h.Origin = r.ref.MediaProduct.DisplayName()
 	}
 	if err := r.svc.store.SaveHistory(h); err != nil {
 		logging.Warn(context.Background(), "history write failed", logging.Err(err))

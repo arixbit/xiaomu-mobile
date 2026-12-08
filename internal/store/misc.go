@@ -163,7 +163,7 @@ func (s *Store) ListLiveFavorites(liveSourceID int64) ([]LiveFavorite, error) {
 }
 
 // MediaServer is the non-secret part of an Emby/Jellyfin session
-// (§2.6, reserved in v1 — no UI entry). Access tokens and passwords
+// (§2.6). Access tokens and passwords
 // never enter this table; they live in Secrets.
 type MediaServer struct {
 	ID         int64
@@ -192,6 +192,20 @@ func (s *Store) AddMediaServer(m MediaServer) (int64, error) {
 		return 0, err
 	}
 	return res.LastInsertId()
+}
+
+// UpdateMediaServer replaces the connection metadata of a saved account.
+func (s *Store) UpdateMediaServer(m MediaServer) error {
+	res, err := s.db.Exec(`UPDATE media_servers SET base_url = ?, server_name = ?, username = ?,
+		device_id = ?, updated_at = ? WHERE id = ? AND product = ? AND server_id = ? AND user_id = ?`,
+		m.BaseURL, m.ServerName, m.Username, m.DeviceID, s.nowUnix(), m.ID, m.Product, m.ServerID, m.UserID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // ListMediaServers returns media servers in display order.

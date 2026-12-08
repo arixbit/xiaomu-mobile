@@ -159,7 +159,7 @@ func OpenContent(ctx context.Context, site config.Site, assets string) (Session,
 | # | 源 | 现有实现 | 对接口的映射 | 缺口 |
 |---|---|---|---|---|
 | 1 | 本地文件 | 桌面 `cmd/xiaomu` 直接处理，无 internal 包 | **不走 Session**：本地文件是「条目」不是「站点」，播放入口统一对待（架构第 5 项），续播键按文件标识（schema 文档） | 移动端要新写文件选择/书签层；接口层无缺口 |
-| 2 | Emby/Jellyfin | `mediaserver` 包（`Client`/`Session`/`Item`/`Page`/`Playback`，函数式 API） | **不硬套 Session**：它的分页是 offset（`Page.Next`）、层级是库→文件夹→条目、播放是 `DirectPlay`，与站点语义不同；移动端按它自己的 API 适配成「服务器源」，结果在 UI 层与 `Video` 对齐展示 | 无 Search 函数（要补或用 Children 过滤）；凭证存 Secrets（schema 文档）；**v1 不做 UI 入口**（已定裁剪），代码已移植、接口预留 |
+| 2 | Emby/Jellyfin | `mediaserver` 包（`Client`/`Session`/`Item`/`Page`/`Playback`，函数式 API） | **不硬套 Session**：它的分页是 offset（`Page.Next`）、层级是库→文件夹→条目、播放是 `DirectPlay`，与站点语义不同；移动端按它自己的 API 适配成「服务器源」，结果在 UI 层与 `Video` 对齐展示 | 无 Search 函数（要补或用 Children 过滤）；凭证存 Secrets（schema 文档）；Emby 和 Jellyfin 经底部「媒体库」浏览，沿用独立服务器会话，支持直播放和本机续播 |
 | 3 | CMS（XML/JSON） | `catalog` 包 `OpenCMS`/`cmsSession`，`catalog.Session` | 原样实现 Session 五方法 | 无 |
 | 4 | XBPQ | `xbpq.Session`（`Open` 返回分类） | 原样实现 Session 五方法 | 无 |
 | 5 | drpy2 JS | `catalog.Session` 经 `drpy.Engine`（`init/home/homeVod/category/search/detail/play` 五链路） | 原样实现 Session 五方法 | 引擎：桌面 quickjs 不支持移动 GOOS；移动端换 goja（fixture 已跑通）或 QuickJS C，**运行时待真机验证**，接口不变 |

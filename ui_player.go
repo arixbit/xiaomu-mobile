@@ -26,6 +26,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/danmaku"
 	"github.com/arixbit/xiaomu-mobile/internal/library"
+	"github.com/arixbit/xiaomu-mobile/internal/mediaserver"
 	"github.com/arixbit/xiaomu-mobile/internal/playback"
 )
 
@@ -59,6 +60,10 @@ type playerState struct {
 	liveName string
 	liveURL  string
 	liveHdrs map[string]string
+
+	mediaSession      *mediaserver.Session
+	mediaSeriesID     string
+	mediaResumeTarget float64
 
 	needsSourceDetail bool // selected source has no loaded detail yet
 
@@ -155,6 +160,18 @@ func (s *shell) openLivePlayer(ch liveChannelRow) {
 	s.openCurrentEpisode(p)
 }
 
+func (s *shell) openMediaPlayer(session mediaserver.Session, seriesID, title string, episodes []catalog.Episode, index int) {
+	p := &playerState{
+		title: title, mediaSession: &session, mediaSeriesID: seriesID,
+		detail: catalog.Detail{Sources: []catalog.Source{{Name: session.Product.DisplayName(), Episodes: episodes}}},
+		epIdx:  index, epRevealed: -1, fromTab: s.tab, rate: 1,
+		controlsUntil: time.Now().Add(4 * time.Second),
+	}
+	s.player = p
+	s.loadDanmakuPrefs(p)
+	s.openCurrentEpisode(p)
+}
+
 func (p *playerState) currentSource() (detailSource, bool) {
 	if p.srcIdx < 0 || p.srcIdx >= len(p.sources) {
 		return detailSource{}, false
@@ -194,6 +211,7 @@ func (p *playerState) beginPlayerRequest() context.Context {
 func (s *shell) openCurrentEpisode(p *playerState) {
 	ctx := p.beginPlayerRequest()
 	p.seeked = false
+	p.mediaResumeTarget = 0
 	p.vp = videoplayer.State{}
 	p.dmStatus = danmakuStatusText("", 0, nil)
 	p.dmSource, p.dmSuggested, p.dmCandidates = danmaku.Episode{}, nil, nil
@@ -201,10 +219,10 @@ func (s *shell) openCurrentEpisode(p *playerState) {
 	p.dmCounts, p.dmCounting = nil, 0
 	s.setDanmakuComments(p, nil)
 	var req playback.EpisodeRequest
-	if !p.live {
+	ep, _ := p.currentEpisode()
+	if !p.live && p.mediaSession == nil {
 		src, _ := p.currentSource()
 		line, _ := p.currentLine()
-		ep, _ := p.currentEpisode()
 		req = playback.EpisodeRequest{
 			ConfigID: src.configID, Platform: library.CurrentPlatform(),
 			Entry: src.entry, Line: line.Name, Episode: ep,
@@ -216,9 +234,13 @@ func (s *shell) openCurrentEpisode(p *playerState) {
 	go func() {
 		var opened *playback.Opened
 		var err error
-		if p.live {
+		var mediaPosition float64
+		switch {
+		case p.live:
 			opened, err = s.playback.Open(ctx, catalog.Playback{URL: p.liveURL, Headers: p.liveHdrs}, nil)
-		} else {
+		case p.mediaSession != nil:
+			opened, mediaPosition, err = s.playback.OpenMedia(ctx, *p.mediaSession, ep.ID)
+		default:
 			opened, err = s.playback.OpenEpisode(ctx, req)
 		}
 		s.update(func() {
@@ -232,12 +254,31 @@ func (s *shell) openCurrentEpisode(p *playerState) {
 			if err != nil {
 				if ctx.Err() == nil {
 					p.openErr = playerErrorText(err)
+					if errors.Is(err, mediaserver.ErrDirectPlay) || errors.Is(err, mediaserver.ErrUnauthorized) ||
+						errors.Is(err, mediaserver.ErrNotVideo) {
+						p.openErr = err.Error()
+					}
 				}
 				return
 			}
 			p.opened = opened
+			if p.mediaSession != nil {
+				p.startPos = mediaPosition
+			}
 			s.startEngine(p, opened)
-			if !p.live {
+			if p.mediaSession != nil {
+				if p.player != nil {
+					episode := ep.Name
+					if episode == p.title {
+						episode = ""
+					}
+					p.recorder = s.playback.RecordStart(playback.HistoryRef{
+						ServerID: p.mediaSession.ServerID, UserID: p.mediaSession.UserID, SeriesID: p.mediaSeriesID, MediaProduct: p.mediaSession.Product,
+						VideoID: ep.ID, Name: p.title, Episode: episode,
+					}, p.startPos)
+					s.loadDanmaku(p, opened)
+				}
+			} else if !p.live {
 				src, _ := p.currentSource()
 				line, _ := p.currentLine()
 				ep, _ := p.currentEpisode()
@@ -287,13 +328,19 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 		p.anchorPos = st.Position
 		p.anchorAt = now
 		p.seekPos = st.Position.Seconds()
-		if p.recorder != nil {
-			p.recorder.Progress(st.Position.Seconds(), st.Duration.Seconds(), st.Ended)
-		}
 		if !p.seeked && st.Ready && p.startPos > 3 && st.Duration > 0 &&
 			p.startPos < st.Duration.Seconds()-5 {
 			p.seeked = true
 			p.seekPlayback(player, time.Duration(p.startPos*float64(time.Second)))
+			if p.mediaSession != nil {
+				p.mediaResumeTarget = p.startPos
+			}
+		}
+		if p.mediaResumeTarget > 0 && st.Position.Seconds() >= p.mediaResumeTarget-2 {
+			p.mediaResumeTarget = 0
+		}
+		if p.recorder != nil && p.canRecordPosition() {
+			p.recorder.Progress(st.Position.Seconds(), st.Duration.Seconds(), st.Ended)
 		}
 		if st.Ended && !p.live {
 			s.advanceEpisode(p)
@@ -320,9 +367,9 @@ func (s *shell) switchPlayerEpisode(idx int) {
 	if p == nil || p.live || p.needsSourceDetail {
 		return
 	}
+	s.teardownEngine(p)
 	p.epIdx = idx
 	p.startPos = 0
-	s.teardownEngine(p)
 	s.openCurrentEpisode(p)
 }
 
@@ -385,6 +432,11 @@ func (s *shell) applyPlayerSource(p *playerState, ctx context.Context, detail ca
 	return true
 }
 
+func (p *playerState) canRecordPosition() bool {
+	return p.mediaSession == nil || (p.vp.Ready && p.mediaResumeTarget == 0 &&
+		(p.startPos <= 3 || p.seeked || p.vp.Duration.Seconds() > 0 && p.startPos >= p.vp.Duration.Seconds()-5))
+}
+
 // teardownEngine stops the engine, flushes history and unmounts
 // the proxy session (player first, per playback.Opened's contract).
 func (s *shell) teardownEngine(p *playerState) {
@@ -393,7 +445,9 @@ func (s *shell) teardownEngine(p *playerState) {
 	p.bufferSpeed = bufferDownloadSample{}
 	p.updateScreenAwake(videoplayer.State{}, mygo.Power.KeepAwake)
 	if p.recorder != nil {
-		p.recorder.Finish(p.vp.Position.Seconds(), p.vp.Duration.Seconds(), p.vp.Ended)
+		if p.canRecordPosition() {
+			p.recorder.Finish(p.vp.Position.Seconds(), p.vp.Duration.Seconds(), p.vp.Ended)
+		}
 		p.recorder = nil
 	}
 	if p.player != nil {
@@ -696,7 +750,7 @@ func (p *playerState) displayTitle() string {
 	if p.live {
 		return p.liveName
 	}
-	if ep, ok := p.currentEpisode(); ok && ep.Name != "" {
+	if ep, ok := p.currentEpisode(); ok && ep.Name != "" && (p.mediaSession == nil || ep.Name != p.title) {
 		return p.title + " · " + ep.Name
 	}
 	return p.title

@@ -6,8 +6,8 @@
 // provider's official page in the system browser for now;
 // capturing the credential in an in-app WebView is a later task
 // (the row states and logout are live). v1 cuts stay out: no
-// backup/restore, no playback history page, no media library, no
-// log export, no Emby entry.
+// backup/restore, no playback history page, no
+// log export.
 package main
 
 import (
@@ -35,7 +35,7 @@ const appVersion = app.Version
 const (
 	aboutMessage      = "小幕只是播放器，不提供任何内容"
 	disclaimerText    = "小幕只是播放器。它不提供、不收录、不分发任何影视内容。\n配置和规则由使用者自己提供，使用后果也由使用者自己承担。"
-	disclaimerPrivacy = "本软件完全开源、免费使用；\n你的数据只保存在这台手机上，不会上传到任何服务器。"
+	disclaimerPrivacy = "本软件完全开源、免费使用；\n小幕不收集数据。登录或播放时会连接你选择的服务器。"
 )
 
 // Settings sheets (prototype sh-*).
@@ -227,6 +227,9 @@ func (s *shell) settingsView(c *ui.Context) {
 		case setSheetUpdate:
 			s.updateSheet(c)
 		}
+		if s.media != nil {
+			s.mediaSheet(c, s.media)
+		}
 	})
 }
 
@@ -326,6 +329,10 @@ func (s *shell) settingsMenus(c *ui.Context) {
 			s.settings.liveNotice = ""
 			s.settings.confirmLiveDelete = 0
 			s.settings.sheet = setSheetLiveSources
+		}
+		divider(c, colLineSoft)
+		if menuRow(c, iconStackedPosters, "媒体库", "Emby / Jellyfin").Clicked() {
+			s.openMediaSettings()
 		}
 	})
 	menuCard(c, func() {

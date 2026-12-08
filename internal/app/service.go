@@ -61,6 +61,8 @@ type Service struct {
 	panMu    sync.Mutex
 	panCreds pan.Credentials
 
+	mediaMu sync.Mutex
+
 	doubanOnce sync.Once
 
 	// Injectable seams; nil means the production wiring. Tests in
@@ -97,7 +99,7 @@ func (s *Service) ContinueWatching(limit int) ([]store.History, error) {
 	if limit <= 0 {
 		limit = continueWatchingLimit
 	}
-	return s.store.ContinueWatching(limit)
+	return s.store.ContinueWatchingHome(limit)
 }
 
 // SearchHistory returns recent search queries, newest first.

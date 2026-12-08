@@ -22,3 +22,7 @@
 - [《触不可及》横版剧照 · IMDb](https://www.imdb.com/title/tt1675434/mediaviewer/rm934346752/)
 - [《让子弹飞》横版剧照 · IMDb](https://www.imdb.com/title/tt1533117/mediaviewer/rm3627331840/)
 - [《还有明天》横版剧照 · Netflix](https://www.netflix.com/va/title/81665319)
+
+## Emby 媒体库
+
+媒体库截图来自已连接 Emby 的 Android 真机。分类名称和封面由当时连接的服务器提供。
