@@ -10,9 +10,11 @@ import (
 )
 
 type picturePlaybackLog struct {
-	seeks  []time.Duration
-	rates  []float64
-	pauses int
+	seeks      []time.Duration
+	rates      []float64
+	pauses     int
+	levelModes []pictureGestureMode
+	levels     []float64
 }
 
 func (l *picturePlaybackLog) Seek(pos time.Duration) { l.seeks = append(l.seeks, pos) }
@@ -28,7 +30,10 @@ func TestPlayerPictureGestures(t *testing.T) {
 		taps := 0
 		tt := ui.NewTester(func(c *ui.Context) {
 			area := ui.Box(c).Fill()
-			handled := p.pictureGesturesAvailable() && p.handlePictureGesture(c, area, 400, log)
+			handled := p.pictureGesturesAvailable() && p.handlePictureGesture(c, area, 400, 220, log, func(mode pictureGestureMode, level float64) {
+				log.levelModes = append(log.levelModes, mode)
+				log.levels = append(log.levels, level)
+			})
 			if area.Clicked() && !handled {
 				taps++
 			}
@@ -70,6 +75,35 @@ func TestPlayerPictureGestures(t *testing.T) {
 		tt.FingerCancel()
 		if *taps != 1 || len(log.seeks) != 0 || len(log.rates) != 0 || p.pictureInput.showing() {
 			t.Fatalf("only the small movement should register as a tap: %+v, taps %d", log, *taps)
+		}
+	})
+
+	t.Run("left vertical drag changes brightness and right changes volume", func(t *testing.T) {
+		tt, p, log, taps := setup()
+		p.levelsReady = true
+		p.levels = playbackLevels{Brightness: 0.5, Volume: 0.5, DeviceVolume: true}
+		tt.FingerDown(80, 135)
+		tt.FingerMove(84, 80)
+		if rect, ok := tt.Find("亮度"); !ok || rect.X+rect.W/2 != 200 || tt.HasText("%") {
+			t.Fatalf("expected centered brightness feedback without percentages: %v, levels %v", rect, log.levels)
+		}
+		tt.FingerUp(84, 80)
+		if tt.HasText("亮度") {
+			t.Fatal("brightness meter stayed visible after release")
+		}
+		tt.FingerDown(320, 70)
+		tt.FingerMove(316, 125)
+		if rect, ok := tt.Find("音量"); !ok || rect.X+rect.W/2 != 200 || tt.HasText("%") {
+			t.Fatalf("expected centered volume feedback without percentages: %v, levels %v", rect, log.levels)
+		}
+		tt.FingerUp(316, 125)
+		if tt.HasText("音量") {
+			t.Fatal("volume meter stayed visible after release")
+		}
+		if !slices.Equal(log.levelModes, []pictureGestureMode{pictureBrightness, pictureVolume}) ||
+			!slices.Equal(log.levels, []float64{0.75, 0.25}) ||
+			len(log.seeks) != 0 || len(log.rates) != 0 || *taps != 0 {
+			t.Fatalf("vertical swipes should only change their assigned levels: %+v", log)
 		}
 	})
 

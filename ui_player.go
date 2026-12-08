@@ -85,11 +85,17 @@ type playerState struct {
 	releaseAwake func()
 
 	// Chrome.
-	fullscreen    bool
-	locked        bool
-	panel         int
-	controlsUntil time.Time
-	pictureInput  pictureGesture
+	fullscreen         bool
+	locked             bool
+	panel              int
+	controlsUntil      time.Time
+	pictureInput       pictureGesture
+	levels             playbackLevels
+	levelsReady        bool
+	brightnessAdjusted bool
+	volumeAdjusted     bool
+	volume             float64
+	backgroundPaused   bool
 
 	// Danmaku.
 	dmPrefs      danmakuPrefs
@@ -300,7 +306,8 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 		p.openErr = "播放器还没准备好"
 		return
 	}
-	player, err := videoplayer.New(s.win, opened.URL, videoplayer.Options{AutoPlay: true})
+	autoplay := !s.playbackInactive && !p.backgroundPaused
+	player, err := videoplayer.New(s.win, opened.URL, videoplayer.Options{AutoPlay: autoplay})
 	if err != nil {
 		if errors.Is(err, errors.ErrUnsupported) {
 			p.openErr = "这个设备上播放器还用不了，在手机上打开试试"
@@ -310,21 +317,38 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 		return
 	}
 	p.player = player
-	p.bufferAfter = time.Now().Add(playerStartBufferDelay)
+	if autoplay {
+		p.bufferAfter = time.Now().Add(playerStartBufferDelay)
+		if p.volumeAdjusted {
+			player.SetVolume(p.playerVolume())
+		}
+	}
+	p.updateScreenAwake(autoplay, mygo.Power.KeepAwake)
+	s.loadPlaybackLevels(p)
 	win := s.win
 	player.OnState(func(st videoplayer.State) {
 		// OnState runs on the UI thread. Invalidate coalesces status changes
 		// with the frame already requested by controls or danmaku.
-		if s.player != p || p.player != player || p.vp == st {
+		if s.player != p || p.player != player {
 			return
 		}
 		// Android can accept Pause only after preparation, which also starts autoplay.
-		if !p.vp.Ready && st.Ready && st.Playing && !p.playRequested() {
+		if st.Playing && (!p.playRequested() || s.playbackInactive) {
+			if p.backgroundPaused {
+				player.SetVolume(0)
+			}
 			player.Pause()
+		}
+		if p.vp == st {
+			return
+		}
+		// A play request made while Android was preparing could not start it.
+		if !p.vp.Ready && st.Ready && !st.Playing && p.playRequested() && !s.playbackInactive {
+			player.Play()
 		}
 		now := time.Now()
 		p.updatePlaybackProgress(st, now)
-		p.updateScreenAwake(st, mygo.Power.KeepAwake)
+		p.updateScreenAwake(p.playRequested() && !s.playbackInactive, mygo.Power.KeepAwake)
 		p.anchorPos = st.Position
 		p.anchorAt = now
 		p.seekPos = st.Position.Seconds()
@@ -342,7 +366,7 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 		if p.recorder != nil && p.canRecordPosition() {
 			p.recorder.Progress(st.Position.Seconds(), st.Duration.Seconds(), st.Ended)
 		}
-		if st.Ended && !p.live {
+		if st.Ended && !p.live && !s.playbackInactive && !p.backgroundPaused {
 			s.advanceEpisode(p)
 		}
 		win.Invalidate()
@@ -443,7 +467,7 @@ func (s *shell) teardownEngine(p *playerState) {
 	p.pictureInput = pictureGesture{}
 	p.bufferAfter = time.Time{}
 	p.bufferSpeed = bufferDownloadSample{}
-	p.updateScreenAwake(videoplayer.State{}, mygo.Power.KeepAwake)
+	p.updateScreenAwake(false, mygo.Power.KeepAwake)
 	if p.recorder != nil {
 		if p.canRecordPosition() {
 			p.recorder.Finish(p.vp.Position.Seconds(), p.vp.Duration.Seconds(), p.vp.Ended)
@@ -460,8 +484,8 @@ func (s *shell) teardownEngine(p *playerState) {
 	}
 }
 
-func (p *playerState) updateScreenAwake(st videoplayer.State, keepAwake func(string, bool) func()) {
-	if st.Playing && !st.Ended && st.Error == "" {
+func (p *playerState) updateScreenAwake(awake bool, keepAwake func(string, bool) func()) {
+	if awake {
 		if p.releaseAwake == nil {
 			p.releaseAwake = keepAwake("小幕正在播放", true)
 		}
@@ -480,6 +504,7 @@ func (s *shell) closePlayer() {
 		p.cancel()
 	}
 	s.teardownEngine(p)
+	p.restorePlaybackBrightness()
 	if p.fullscreen {
 		s.exitFullscreen(p)
 	}
@@ -633,7 +658,7 @@ func (s *shell) playerStage(c *ui.Context, p *playerState, fullscreen bool) {
 			playerScrims(c)
 			if !blocked && !p.locked {
 				tap := ui.Box(c.Key("player-picture-input")).Absolute().Left(0).Right(0).Top(0).Bottom(0)
-				handled := gestures && p.handlePictureGesture(c, tap, pictureWidth, p.player)
+				handled := gestures && p.handlePictureGesture(c, tap, pictureWidth, height-frameTop-frameBottom, p.player, p.applyPictureLevel)
 				if tap.Clicked() && !handled {
 					if split {
 						p.panel = panelNone
@@ -732,7 +757,7 @@ func (s *shell) controlsVisible(p *playerState) bool {
 }
 
 func (s *shell) togglePlay(p *playerState) {
-	if p.player == nil {
+	if p.player == nil || s.playbackInactive {
 		return
 	}
 	p.controlsUntil = time.Now().Add(4 * time.Second)
@@ -740,9 +765,12 @@ func (s *shell) togglePlay(p *playerState) {
 		p.bufferAfter = time.Time{}
 		p.player.Pause()
 	} else {
+		p.backgroundPaused = false
 		p.bufferAfter = time.Now().Add(playerStartBufferDelay)
+		p.player.SetVolume(p.playerVolume())
 		p.player.Play()
 	}
+	p.updateScreenAwake(p.playRequested(), mygo.Power.KeepAwake)
 	s.win.Invalidate()
 }
 
@@ -1106,7 +1134,7 @@ func playerGlyphButton(c *ui.Context, label string, draw iconDraw, filled bool) 
 
 func playerCircleButton(c *ui.Context, size float32, label string, glyph func()) ui.Element {
 	btn := ui.Column(c).Size(size, size).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).
-		Background(ui.RGBA(13, 17, 28, 0.45)).Border(1, colGlassBrd12).Radius(size / 2).
+		Background(colPlayerControl).Border(1, colGlassBrd12).Radius(size / 2).
 		Role(ui.RoleButton).Label(label)
 	if btn.Pressed() {
 		btn.Background(colAccentBrd).BorderColor(colAccent)

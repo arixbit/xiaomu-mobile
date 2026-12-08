@@ -9,7 +9,7 @@
   "urlSchemes": [
     "xiaomu"
   ],
-  "version": "0.0.6",
+  "version": "0.1",
   "icon": "resources/icon.png",
   "android": {
     "splash": "#0b1530",

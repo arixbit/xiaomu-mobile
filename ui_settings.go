@@ -50,13 +50,7 @@ const (
 	setSheetUpdate
 )
 
-// Playback toggles persisted ahead of their engine wiring (the
-// prototype sheet shows them; auto-next already happens in the
-// player, background audio needs platform work).
-const (
-	settingAutoNext = "playback.autoNext"
-	settingBGAudio  = "playback.backgroundAudio"
-)
+const settingAutoNext = "playback.autoNext"
 
 type settingsState struct {
 	started bool
@@ -90,7 +84,6 @@ type settingsState struct {
 	danmakuProtect bool
 	quality        int
 	autoNext       bool
-	bgAudio        bool
 
 	aboutUntil time.Time
 	notice     string
@@ -115,7 +108,7 @@ func (s *shell) loadSettings() {
 				counts[cfg.ID] = len(sites)
 			}
 		}
-		var protect, autoNext, bgAudio bool
+		var protect, autoNext bool
 		autoNext = true
 		size := danmakuDefaultSize
 		density, quality := "", ""
@@ -125,7 +118,6 @@ func (s *shell) loadSettings() {
 			_, _ = s.svc.GetSetting(app.SettingDanmakuDensity, &density)
 			_, _ = s.svc.GetSetting(app.SettingPlaybackQuality, &quality)
 			_, _ = s.svc.GetSetting(settingAutoNext, &autoNext)
-			_, _ = s.svc.GetSetting(settingBGAudio, &bgAudio)
 		}
 		s.update(func() {
 			s.settings.loading = false
@@ -142,7 +134,6 @@ func (s *shell) loadSettings() {
 			s.settings.danmakuDensity = densityPctFromValue(density)
 			s.settings.quality = qualityIndex(quality)
 			s.settings.autoNext = autoNext
-			s.settings.bgAudio = bgAudio
 		})
 	}()
 }
@@ -1036,9 +1027,6 @@ func (s *shell) playbackSheet(c *ui.Context) {
 		})
 		switchOptRow(c, "自动下一集", &s.settings.autoNext, func(on bool) {
 			s.saveSetting(settingAutoNext, on)
-		})
-		switchOptRow(c, "后台播放（只出声音）", &s.settings.bgAudio, func(on bool) {
-			s.saveSetting(settingBGAudio, on)
 		})
 		// 网盘画质偏好 is an implementation addition (not in the
 		// prototype sheet), kept at the end.

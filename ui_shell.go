@@ -48,7 +48,8 @@ type shell struct {
 	scan   *scanState
 	media  *mediaState
 
-	favoriteWrites map[string]*detailFavoriteWrite
+	playbackInactive bool
+	favoriteWrites   map[string]*detailFavoriteWrite
 }
 
 func newShell(svc *app.Service, pb *playback.Service) *shell {

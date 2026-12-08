@@ -17,7 +17,7 @@ import (
 
 // Version is the app version. mygo.json's version field is the
 // build manifest's copy; keep the two in step when releasing.
-const Version = "0.0.6"
+const Version = "0.1"
 
 // The releases list includes published prereleases used to distribute betas.
 const updateLatestURL = "https://api.github.com/repos/arixbit/xiaomu-mobile/releases?per_page=20"
@@ -98,7 +98,7 @@ func (s *Service) CheckUpdate(ctx context.Context) (UpdateInfo, error) {
 
 func numericReleaseVersion(version string) bool {
 	parts := strings.Split(version, ".")
-	if len(parts) != 3 {
+	if len(parts) < 2 || len(parts) > 3 {
 		return false
 	}
 	for _, part := range parts {

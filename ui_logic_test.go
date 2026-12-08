@@ -57,7 +57,7 @@ func TestPlaybackKeepsScreenAwakeOnlyWhilePlaying(t *testing.T) {
 		{Playing: true, Error: "test error"},
 		{Playing: true},
 	} {
-		p.updateScreenAwake(st, keepAwake)
+		p.updateScreenAwake(st.Playing && !st.Ended && st.Error == "", keepAwake)
 		if held != (st.Playing && !st.Ended && st.Error == "") {
 			t.Fatalf("display assertion does not match playback state %+v", st)
 		}
@@ -65,6 +65,28 @@ func TestPlaybackKeepsScreenAwakeOnlyWhilePlaying(t *testing.T) {
 	(&shell{}).teardownEngine(p)
 	if held || p.releaseAwake != nil || !acquired {
 		t.Fatal("closing the player should release its display assertion")
+	}
+}
+
+func TestPlaybackStaysPausedWhenAppReturns(t *testing.T) {
+	p := &playerState{
+		bufferAfter:  time.Now(),
+		pictureInput: pictureGesture{mode: pictureBrightness},
+		levelsReady:  true,
+	}
+	released := false
+	p.releaseAwake = func() { released = true }
+	s := &shell{player: p}
+	s.setPlaybackInactive(true)
+	if !s.playbackInactive || !p.backgroundPaused || p.playRequested() || !released || p.levelsReady {
+		t.Fatal("leaving the app should suspend playback and release the display assertion")
+	}
+	if p.pictureInput != (pictureGesture{}) {
+		t.Fatal("leaving the app should cancel an in-flight gesture")
+	}
+	s.setPlaybackInactive(false)
+	if s.playbackInactive || !p.backgroundPaused || p.playRequested() || p.releaseAwake != nil {
+		t.Fatal("returning to the app should leave playback paused")
 	}
 }
 
