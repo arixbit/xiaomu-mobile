@@ -264,14 +264,11 @@ func (s *shell) detailView(c *ui.Context) {
 					if len(d.sources) > 0 {
 						s.sourcesSection(c, d)
 					}
-					ui.Column(c).Padding(12, 16).Gap(10).Children(func() {
-						ui.Text(c, d.err).FontSize(14).TextColor(colMuted)
-						if ui.Button(c, "重试").Clicked() {
-							if len(d.sources) == 0 {
-								s.findDetailSources(d)
-							} else {
-								s.loadDetail(d, "")
-							}
+					retryBlock(c, d.err, 12, 16, func() {
+						if len(d.sources) == 0 {
+							s.findDetailSources(d)
+						} else {
+							s.loadDetail(d, "")
 						}
 					})
 				case d.findingSources && len(d.sources) == 0, d.loading && d.detail.Name == "":
@@ -439,7 +436,7 @@ func (s *shell) detailBody(c *ui.Context, d *detailState) {
 	if d.loading {
 		detailEpisodeSkeleton(c)
 	} else {
-		s.episodesSection(c, d, nil)
+		s.episodesSection(c, d)
 	}
 	s.sourcesSection(c, d)
 }
@@ -578,17 +575,11 @@ func (s *shell) finishDetailFavorite(key string, write *detailFavoriteWrite, att
 }
 
 // episodesSection renders 选集： one horizontal row (auto-scrolled
-// to the current episode) + 全部 expanding to a grid. A player
-// shares its scroll position with the strip and plays on selection.
-func (s *shell) episodesSection(c *ui.Context, d *detailState, p *playerState) {
+// to the current episode) + 全部 expanding to a grid.
+func (s *shell) episodesSection(c *ui.Context, d *detailState) {
 	eps := d.currentEpisodes()
-	inPlayer := p != nil
 	detailSectionRow(c, "选集", detailGap, func() {
-		toggle := "全部 ›"
-		if d.epsOpen {
-			toggle = "收起 ›"
-		}
-		if ui.Text(c, toggle).FontSize(12.5).TextColor(colMuted).Clicked() {
+		if ui.Text(c, toggleLabel(d.epsOpen)).FontSize(12.5).TextColor(colMuted).Clicked() {
 			d.epsOpen = !d.epsOpen
 		}
 	})
@@ -599,33 +590,27 @@ func (s *shell) episodesSection(c *ui.Context, d *detailState, p *playerState) {
 	if d.epsOpen {
 		ui.Grid(c).Columns(5).Gap(8).Padding(2, 16).FillWidth().Children(func() {
 			for i, ep := range eps {
-				s.episodeChip(c.Key(i), d, i, ep, inPlayer, 0)
+				s.episodeChip(c.Key(i), d, i, ep, 0)
 			}
 		})
 		return
 	}
 	chipW := fiveChipWidth(c)
-	row := ui.ScrollHorizontal(c).FillWidth().Height(detailChipH).Gap(8).Padding(0, 16).Clip().Scrollbars(false)
-	scroll := &d.epScroll
-	revealed := &d.epRevealed
-	if inPlayer {
-		scroll = &p.epScroll
-		revealed = &p.epRevealed
+	if d.epRevealed != d.epIdx {
+		d.epRevealed = d.epIdx
+		scrollEpisodeStrip(&d.epScroll, d.epIdx, chipW)
 	}
-	if *revealed != d.epIdx {
-		*revealed = d.epIdx
-		scrollEpisodeStrip(scroll, d.epIdx, chipW)
-	}
-	row.TrackScroll(scroll).Children(func() {
+	ui.ScrollHorizontal(c).FillWidth().Height(detailChipH).Gap(8).Padding(0, 16).Clip().Scrollbars(false).
+		TrackScroll(&d.epScroll).Children(func() {
 		for i, ep := range eps {
-			s.episodeChip(c.Key(i), d, i, ep, inPlayer, chipW)
+			s.episodeChip(c.Key(i), d, i, ep, chipW)
 		}
 	})
 }
 
 // episodeChip is the prototype .ep: fixed 52 wide, flat fill,
 // hairline border, radius 14; selected is accent-soft.
-func (s *shell) episodeChip(c *ui.Context, d *detailState, i int, ep catalog.Episode, inPlayer bool, chipW float32) {
+func (s *shell) episodeChip(c *ui.Context, d *detailState, i int, ep catalog.Episode, chipW float32) {
 	bg, fg, brd := ui.RGBA(255, 255, 255, 0.07), colText, ui.RGBA(255, 255, 255, 0.08)
 	if i == d.epIdx {
 		bg, fg, brd = colAccentSft, colAccentLt, colAccentBrd
@@ -643,9 +628,6 @@ func (s *shell) episodeChip(c *ui.Context, d *detailState, i int, ep catalog.Epi
 	}
 	if chip.Clicked() {
 		d.epIdx = i
-		if inPlayer {
-			s.switchPlayerEpisode(i)
-		}
 	}
 }
 
@@ -670,11 +652,7 @@ func (s *shell) sourcesSection(c *ui.Context, d *detailState) {
 			ui.Text(c, status).FontSize(12).TextColor(colMuted)
 			return
 		}
-		action := "全部 ›"
-		if d.srcOpen {
-			action = "收起 ›"
-		}
-		if ui.Text(c, action).FontSize(12.5).TextColor(colMuted).Clicked() {
+		if ui.Text(c, toggleLabel(d.srcOpen)).FontSize(12.5).TextColor(colMuted).Clicked() {
 			d.srcOpen = !d.srcOpen
 		}
 	})
@@ -683,7 +661,7 @@ func (s *shell) sourcesSection(c *ui.Context, d *detailState) {
 			skelChoiceChips(c, 3, 72, detailChipH, 999)
 		})
 	} else if len(d.sources) > 0 {
-		choices := func() {
+		expandableChipStrip(c, d.srcOpen, detailChipH, 0, func() {
 			for i, src := range d.sources {
 				label := src.label
 				if ms := latencyText(src.latency); ms != "" {
@@ -699,12 +677,7 @@ func (s *shell) sourcesSection(c *ui.Context, d *detailState) {
 					s.loadDetail(d, keep)
 				}
 			}
-		}
-		if d.srcOpen {
-			ui.Row(c).FillWidth().Wrap().Gap(8).Padding(0, 16).Children(choices)
-		} else {
-			ui.ScrollHorizontal(c).FillWidth().Height(detailChipH).Gap(8).Padding(0, 16).Children(choices)
-		}
+		})
 	}
 	if (waitingForSources || d.loading || d.err != "") && len(d.detail.Sources) != 1 {
 		detailLineSkeleton(c)
@@ -716,15 +689,11 @@ func (s *shell) sourcesSection(c *ui.Context, d *detailState) {
 	ui.Row(c).FillWidth().Height(detailLineHeadH).Margin(detailLineGap, 0, 0, 0).Padding(0, 16).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, "线路").FontSize(12).TextColor(colMuted)
 		ui.Box(c).Grow(1).Basis(0)
-		action := "全部 ›"
-		if d.lineOpen {
-			action = "收起 ›"
-		}
-		if ui.Text(c, action).FontSize(12.5).TextColor(colMuted).Clicked() {
+		if ui.Text(c, toggleLabel(d.lineOpen)).FontSize(12.5).TextColor(colMuted).Clicked() {
 			d.lineOpen = !d.lineOpen
 		}
 	})
-	choices := func() {
+	expandableChipStrip(c, d.lineOpen, detailChipH, 0, func() {
 		for i, line := range d.detail.Sources {
 			if chip(c.Key(i), line.Name, i == d.lineIdx).Height(detailChipH).Clicked() && i != d.lineIdx {
 				keep := ""
@@ -739,12 +708,7 @@ func (s *shell) sourcesSection(c *ui.Context, d *detailState) {
 				d.epRevealed = -1
 			}
 		}
-	}
-	if d.lineOpen {
-		ui.Row(c).FillWidth().Wrap().Gap(8).Padding(0, 16).Children(choices)
-	} else {
-		ui.ScrollHorizontal(c).FillWidth().Height(detailChipH).Gap(8).Padding(0, 16).Children(choices)
-	}
+	})
 }
 
 func detailLineSkeleton(c *ui.Context) {

@@ -43,7 +43,7 @@ type aliClient struct {
 	accessToken  string
 	driveID      string
 	tokenExpiry  time.Time
-	shareTokens  map[string]cachedStoken
+	shareTokens  tokenCache
 }
 
 var (
@@ -68,21 +68,12 @@ func NewAliClient(opt AliClientOptions) *aliClient {
 	if opt.AuthBase != "" {
 		authBase = strings.TrimRight(opt.AuthBase, "/")
 	}
-	hc := opt.HTTPClient
-	if hc == nil {
-		hc = httpx.NewClient(20 * time.Second)
-	}
-	credsFn := DefaultCredentials
-	if opt.Credentials != nil {
-		fixed := *opt.Credentials
-		credsFn = func() Credentials { return fixed }
-	}
+	hc, credsFn := resolveClientDeps(opt.HTTPClient, opt.Credentials)
 	return &aliClient{
-		apiBase:     apiBase,
-		authBase:    authBase,
-		httpClient:  hc,
-		credsFn:     credsFn,
-		shareTokens: map[string]cachedStoken{},
+		apiBase:    apiBase,
+		authBase:   authBase,
+		httpClient: hc,
+		credsFn:    credsFn,
 	}
 }
 
@@ -108,34 +99,18 @@ func (c *aliClient) ensureAccessToken(ctx context.Context) (accessToken, driveID
 		return strings.TrimSpace(creds.AliAccessToken), strings.TrimSpace(creds.AliDriveID), nil
 	}
 
-	payload, _ := json.Marshal(map[string]string{
+	raw, status, err := c.doPost(ctx, c.authBase+"/v2/account/token", map[string]string{
 		"grant_type":    "refresh_token",
 		"refresh_token": rt,
-	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.authBase+"/v2/account/token", bytes.NewReader(payload))
+	}, nil, 2<<20)
 	if err != nil {
 		return "", "", err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", aliUA)
-	req.Header.Set("Referer", aliReferer)
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return "", "", err
+	if status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusBadRequest {
+		return "", "", &AuthRequiredError{Provider: ProviderAli, Reason: "阿里云盘登录授权已过期，请重新登录"}
 	}
-	defer httpx.DrainAndClose(resp.Body)
-	raw, _, err := httpx.ReadLimit(resp.Body, resp.ContentLength, 2<<20)
-	if err != nil {
-		return "", "", err
-	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusBadRequest {
-		return "", "", &AuthRequiredError{
-			Provider: ProviderAli,
-			Reason:   "阿里云盘登录授权已过期，请重新登录",
-		}
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", "", fmt.Errorf("阿里云盘刷新授权失败：HTTP %d", resp.StatusCode)
+	if status < 200 || status >= 300 {
+		return "", "", fmt.Errorf("阿里云盘刷新授权失败：HTTP %d", status)
 	}
 	var tokenResp struct {
 		AccessToken    string `json:"access_token"`
@@ -147,33 +122,24 @@ func (c *aliClient) ensureAccessToken(ctx context.Context) (accessToken, driveID
 		return "", "", err
 	}
 	if tokenResp.AccessToken == "" {
-		return "", "", &AuthRequiredError{
-			Provider: ProviderAli,
-			Reason:   "阿里云盘授权无效，请重新登录",
-		}
+		return "", "", &AuthRequiredError{Provider: ProviderAli, Reason: "阿里云盘授权无效，请重新登录"}
 	}
 	ttl := time.Duration(max(tokenResp.ExpiresIn-120, 300)) * time.Second
-	did := tokenResp.DefaultDriveID
-	if did == "" {
-		did = creds.AliDriveID
-	}
+	did := firstNonEmpty(tokenResp.DefaultDriveID, creds.AliDriveID)
 	c.mu.Lock()
-	c.refreshToken = rt
-	c.accessToken = tokenResp.AccessToken
-	c.driveID = did
-	c.tokenExpiry = time.Now().Add(ttl)
+	c.refreshToken, c.accessToken, c.driveID, c.tokenExpiry = rt, tokenResp.AccessToken, did, time.Now().Add(ttl)
 	c.mu.Unlock()
 	return tokenResp.AccessToken, did, nil
 }
 
-func (c *aliClient) postJSON(ctx context.Context, endpoint string, body any, headers map[string]string, out any) error {
+func (c *aliClient) doPost(ctx context.Context, fullURL string, body any, headers map[string]string, limit int64) ([]byte, int, error) {
 	b, err := json.Marshal(body)
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.apiBase+endpoint, bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fullURL, bytes.NewReader(b))
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", aliUA)
@@ -183,20 +149,25 @@ func (c *aliClient) postJSON(ctx context.Context, endpoint string, body any, hea
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
 	defer httpx.DrainAndClose(resp.Body)
-	raw, _, err := httpx.ReadLimit(resp.Body, resp.ContentLength, 4<<20)
+	raw, _, err := httpx.ReadLimit(resp.Body, resp.ContentLength, limit)
+	return raw, resp.StatusCode, err
+}
+
+func (c *aliClient) postJSON(ctx context.Context, endpoint string, body any, headers map[string]string, out any) error {
+	raw, status, err := c.doPost(ctx, c.apiBase+endpoint, body, headers, 4<<20)
 	if err != nil {
 		return err
 	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		return &AuthRequiredError{
 			Provider: ProviderAli,
-			Reason:   fmt.Sprintf("阿里云盘登录状态无效或权限不足（HTTP %d），请重新登录", resp.StatusCode),
+			Reason:   fmt.Sprintf("阿里云盘登录状态无效或权限不足（HTTP %d），请重新登录", status),
 		}
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if status < 200 || status >= 300 {
 		var errDoc struct {
 			Code    string `json:"code"`
 			Message string `json:"message"`
@@ -204,7 +175,7 @@ func (c *aliClient) postJSON(ctx context.Context, endpoint string, body any, hea
 		if json.Unmarshal(raw, &errDoc) == nil && errDoc.Message != "" {
 			return fmt.Errorf("阿里云盘返回错误：%s", errDoc.Message)
 		}
-		return fmt.Errorf("阿里云盘返回 HTTP %d", resp.StatusCode)
+		return fmt.Errorf("阿里云盘返回 HTTP %d", status)
 	}
 	if out != nil {
 		return json.Unmarshal(raw, out)
@@ -227,29 +198,21 @@ func (c *aliClient) CheckAuth(ctx context.Context) (AuthStatus, error) {
 
 func (c *aliClient) shareToken(ctx context.Context, shareID, passcode string) (string, error) {
 	key := shareID + "\x00" + passcode
-	c.mu.Lock()
-	if cached, ok := c.shareTokens[key]; ok && time.Now().Before(cached.expires) {
-		c.mu.Unlock()
-		return cached.token, nil
+	if tok, ok := c.shareTokens.get(key); ok {
+		return tok, nil
 	}
-	c.mu.Unlock()
-
 	var resp struct {
 		ShareToken string `json:"share_token"`
 	}
-	err := c.postJSON(ctx, "/v2/share_link/get_share_token", map[string]string{
-		"share_id":  shareID,
-		"share_pwd": passcode,
-	}, nil, &resp)
-	if err != nil {
+	if err := c.postJSON(ctx, "/v2/share_link/get_share_token", map[string]string{
+		"share_id": shareID, "share_pwd": passcode,
+	}, nil, &resp); err != nil {
 		return "", err
 	}
 	if resp.ShareToken == "" {
 		return "", fmt.Errorf("未获取到阿里云盘分享令牌，分享可能已失效或需要提取码")
 	}
-	c.mu.Lock()
-	c.shareTokens[key] = cachedStoken{token: resp.ShareToken, expires: time.Now().Add(10 * time.Minute)}
-	c.mu.Unlock()
+	c.shareTokens.set(key, resp.ShareToken, 10*time.Minute)
 	return resp.ShareToken, nil
 }
 
@@ -321,9 +284,7 @@ func (c *aliClient) ExpandShare(ctx context.Context, ref ShareRef) ([]FileItem, 
 	if len(files) == 0 {
 		return nil, fmt.Errorf("此阿里云盘分享中没有找到可播放的视频文件")
 	}
-	sort.SliceStable(files, func(i, j int) bool {
-		return NaturalLess(files[i].Name, files[j].Name)
-	})
+	sortFilesNatural(files)
 	return files, nil
 }
 
@@ -346,10 +307,10 @@ func (c *aliClient) ResolvePlayback(ctx context.Context, item FileItem) (catalog
 		} `json:"video_preview_play_info"`
 	}
 	err = c.postJSON(ctx, "/v2/file/get_share_video_preview_play_info", map[string]any{
-		"share_id":       item.ShareID,
-		"file_id":        item.FileID,
-		"category":       "live_transcoding",
-		"template_id":    "",
+		"share_id":        item.ShareID,
+		"file_id":         item.FileID,
+		"category":        "live_transcoding",
+		"template_id":     "",
 		"get_preview_url": true,
 	}, map[string]string{
 		"Authorization": "Bearer " + accessToken,
@@ -394,12 +355,5 @@ func (c *aliClient) ResolvePlayback(ctx context.Context, item FileItem) (catalog
 	if len(streams) == 0 {
 		return catalog.Playback{}, fmt.Errorf("未获取到阿里云盘转码播放地址，请稍后重试或确认账号权限")
 	}
-	picked := PickPreferredStream(streams, c.credsFn().EffectiveQuality())
-	primary := streams[picked]
-	return catalog.Playback{
-		URL:      primary.URL,
-		Headers:  maps.Clone(primary.Headers),
-		Filename: primary.Filename,
-		Streams:  streams,
-	}, nil
+	return buildPlayback(streams, c.credsFn().EffectiveQuality()), nil
 }

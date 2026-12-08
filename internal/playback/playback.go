@@ -108,29 +108,26 @@ type Opened struct {
 	id  string // proxy session id
 }
 
-// BytesDownloaded reports the bytes received from upstream for this stream.
-func (o *Opened) BytesDownloaded() (int64, bool) {
+func (o *Opened) proxy() *proxy.Proxy {
 	if o == nil || o.svc == nil {
-		return 0, false
+		return nil
 	}
 	o.svc.mu.Lock()
-	px := o.svc.px
-	o.svc.mu.Unlock()
-	if px == nil {
-		return 0, false
+	defer o.svc.mu.Unlock()
+	return o.svc.px
+}
+
+// BytesDownloaded reports the bytes received from upstream for this stream.
+func (o *Opened) BytesDownloaded() (int64, bool) {
+	if px := o.proxy(); px != nil {
+		return px.SessionBytesDownloaded(o.id)
 	}
-	return px.SessionBytesDownloaded(o.id)
+	return 0, false
 }
 
 // Close unmounts the proxy session. The player must be stopped first.
 func (o *Opened) Close() {
-	if o == nil || o.svc == nil {
-		return
-	}
-	o.svc.mu.Lock()
-	px := o.svc.px
-	o.svc.mu.Unlock()
-	if px != nil {
+	if px := o.proxy(); px != nil {
 		px.RemoveSession(o.id)
 	}
 }
@@ -255,39 +252,23 @@ func (s *Service) openResolved(play catalog.Playback) (*Opened, error) {
 	if err != nil {
 		return nil, fmt.Errorf("代理启动失败：%w", err)
 	}
-	if stream, idx, ok := pickStream(play, s.quality); ok {
-		if err := checkMediaURL(stream.URL); err != nil {
-			return nil, err
-		}
-		id, localURL := px.RegisterSession(proxy.SessionConfig{
-			URL:      stream.URL,
-			Headers:  stream.Headers,
-			Filename: stream.Filename,
-			Prefetch: !stream.IsHLS,
-		})
-		return &Opened{
-			URL:      localURL,
-			Filename: effectiveFilename(stream.Filename, stream.URL),
-			Danmaku:  play.Danmaku,
-			Streams:  play.Streams,
-			Stream:   idx,
-			svc:      s,
-			id:       id,
-		}, nil
+	cfg := proxy.SessionConfig{URL: play.URL, Headers: play.Headers, Filename: play.Filename}
+	idx := -1
+	var streams []catalog.Stream
+	if stream, i, ok := pickStream(play, s.quality); ok {
+		cfg = proxy.SessionConfig{URL: stream.URL, Headers: stream.Headers, Filename: stream.Filename, Prefetch: !stream.IsHLS}
+		idx, streams = i, play.Streams
 	}
-	if err := checkMediaURL(play.URL); err != nil {
+	if err := checkMediaURL(cfg.URL); err != nil {
 		return nil, err
 	}
-	id, localURL := px.RegisterSession(proxy.SessionConfig{
-		URL:      play.URL,
-		Headers:  play.Headers,
-		Filename: play.Filename,
-	})
+	id, localURL := px.RegisterSession(cfg)
 	return &Opened{
 		URL:      localURL,
-		Filename: effectiveFilename(play.Filename, play.URL),
+		Filename: effectiveFilename(cfg.Filename, cfg.URL),
 		Danmaku:  play.Danmaku,
-		Stream:   -1,
+		Streams:  streams,
+		Stream:   idx,
 		svc:      s,
 		id:       id,
 	}, nil

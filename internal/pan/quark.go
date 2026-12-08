@@ -56,15 +56,9 @@ type quarkClient struct {
 	credsFn    func() Credentials
 
 	mu          sync.Mutex
-	stokenCache map[string]cachedStoken
+	stokenCache tokenCache
 	tempDirKey  string
 	tempDirFid  string
-	recentSaved []string
-}
-
-type cachedStoken struct {
-	token   string
-	expires time.Time
 }
 
 var (
@@ -105,24 +99,15 @@ func NewQuarkClient(opt ClientOptions) *quarkClient {
 	if opt.Product != "" {
 		prod = opt.Product
 	}
-	hc := opt.HTTPClient
-	if hc == nil {
-		hc = httpx.NewClient(20 * time.Second)
-	}
-	credsFn := DefaultCredentials
-	if opt.Credentials != nil {
-		fixed := *opt.Credentials
-		credsFn = func() Credentials { return fixed }
-	}
+	hc, credsFn := resolveClientDeps(opt.HTTPClient, opt.Credentials)
 	return &quarkClient{
-		provider:    p,
-		baseURL:     base,
-		referer:     ref,
-		ua:          ua,
-		product:     prod,
-		httpClient:  hc,
-		credsFn:     credsFn,
-		stokenCache: map[string]cachedStoken{},
+		provider:   p,
+		baseURL:    base,
+		referer:    ref,
+		ua:         ua,
+		product:    prod,
+		httpClient: hc,
+		credsFn:    credsFn,
 	}
 }
 
@@ -275,29 +260,22 @@ func (c *quarkClient) CheckAuth(ctx context.Context) (AuthStatus, error) {
 
 func (c *quarkClient) shareToken(ctx context.Context, shareID, passcode string) (string, error) {
 	key := shareID + "\x00" + passcode
-	c.mu.Lock()
-	if cached, ok := c.stokenCache[key]; ok && time.Now().Before(cached.expires) {
-		c.mu.Unlock()
-		return cached.token, nil
+	if tok, ok := c.stokenCache.get(key); ok {
+		return tok, nil
 	}
-	c.mu.Unlock()
 
 	var resp struct {
 		Stoken string `json:"stoken"`
 	}
-	payload := map[string]string{
-		"pwd_id":   shareID,
-		"passcode": passcode,
-	}
-	if _, err := c.doJSON(ctx, http.MethodPost, "/share/sharepage/token", payload, false, &resp); err != nil {
+	if _, err := c.doJSON(ctx, http.MethodPost, "/share/sharepage/token", map[string]string{
+		"pwd_id": shareID, "passcode": passcode,
+	}, false, &resp); err != nil {
 		return "", err
 	}
 	if strings.TrimSpace(resp.Stoken) == "" {
 		return "", fmt.Errorf("未获取到%s分享令牌，分享可能已失效或需要提取码", c.provider.Label())
 	}
-	c.mu.Lock()
-	c.stokenCache[key] = cachedStoken{token: resp.Stoken, expires: time.Now().Add(10 * time.Minute)}
-	c.mu.Unlock()
+	c.stokenCache.set(key, resp.Stoken, 10*time.Minute)
 	return resp.Stoken, nil
 }
 
@@ -374,15 +352,12 @@ func (c *quarkClient) ExpandShare(ctx context.Context, ref ShareRef) ([]FileItem
 	if len(files) == 0 {
 		return nil, fmt.Errorf("此%s分享中没有找到可播放的视频文件", c.provider.Label())
 	}
-	sort.SliceStable(files, func(i, j int) bool {
-		return NaturalLess(files[i].Name, files[j].Name)
-	})
+	sortFilesNatural(files)
 	return files, nil
 }
 
 func (c *quarkClient) ensureTempDir(ctx context.Context) (fid string, createdNew bool, err error) {
-	creds := c.credsFn()
-	dirName := creds.EffectiveTempDir()
+	dirName := c.credsFn().EffectiveTempDir()
 	cookie, err := c.cookie()
 	if err != nil {
 		return "", false, err
@@ -396,33 +371,16 @@ func (c *quarkClient) ensureTempDir(ctx context.Context) (fid string, createdNew
 	}
 	c.mu.Unlock()
 
-	var root struct {
-		List []struct {
-			Fid      string `json:"fid"`
-			FileName string `json:"file_name"`
-			Dir      bool   `json:"dir"`
-			FileType int    `json:"file_type"`
-		} `json:"list"`
-	}
-	if _, err := c.doJSON(ctx, http.MethodGet, "/file/sort?pdir_fid=0&_page=1&_size=100&_sort=file_type:asc", nil, true, &root); err != nil {
+	if fid, found, err := c.findTempDirFresh(ctx); err != nil {
 		return "", false, err
-	}
-	for _, entry := range root.List {
-		if (entry.Dir || entry.FileType == 0) && entry.FileName == dirName && entry.Fid != "" {
-			c.mu.Lock()
-			c.tempDirKey, c.tempDirFid = cacheKey, entry.Fid
-			c.mu.Unlock()
-			return entry.Fid, false, nil
-		}
+	} else if found {
+		return fid, false, nil
 	}
 	var created struct {
 		Fid string `json:"fid"`
 	}
 	payload := map[string]any{
-		"pdir_fid":      "0",
-		"file_name":     dirName,
-		"dir_path":      "",
-		"dir_init_lock": false,
+		"pdir_fid": "0", "file_name": dirName, "dir_path": "", "dir_init_lock": false,
 	}
 	if _, err := c.doJSON(ctx, http.MethodPost, "/file", payload, true, &created); err != nil {
 		return "", false, fmt.Errorf("创建临时目录 %q 失败：%w", dirName, err)
@@ -567,68 +525,57 @@ func formatByteSize(size int64) string {
 	return fmt.Sprintf("%.0f MB", float64(size)/float64(mb))
 }
 
-func (c *quarkClient) waitSaveTask(ctx context.Context, taskID string) (string, error) {
-	deadline := time.Now().Add(15 * time.Second)
-	for retry := 0; retry < 30 && time.Now().Before(deadline); retry++ {
+type quarkTaskResp struct {
+	Status  int    `json:"status"`
+	Message string `json:"message"`
+	SaveAs  struct {
+		SaveAsTopFids []string `json:"save_as_top_fids"`
+	} `json:"save_as"`
+}
+
+func (c *quarkClient) pollTask(ctx context.Context, taskID string, maxRetries int, timeout, interval time.Duration) (quarkTaskResp, error) {
+	deadline := time.Now().Add(timeout)
+	for retry := 0; retry < maxRetries && time.Now().Before(deadline); retry++ {
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return quarkTaskResp{}, err
 		}
-		var taskResp struct {
-			Status  int    `json:"status"`
-			Message string `json:"message"`
-			SaveAs  struct {
-				SaveAsTopFids []string `json:"save_as_top_fids"`
-			} `json:"save_as"`
-		}
+		var resp quarkTaskResp
 		endpoint := fmt.Sprintf("/task?task_id=%s&retry_index=%d", url.QueryEscape(taskID), retry)
-		if _, err := c.doJSON(ctx, http.MethodGet, endpoint, nil, true, &taskResp); err != nil {
-			return "", err
+		if _, err := c.doJSON(ctx, http.MethodGet, endpoint, nil, true, &resp); err != nil {
+			return quarkTaskResp{}, err
 		}
-		if taskResp.Status == 2 {
-			if len(taskResp.SaveAs.SaveAsTopFids) > 0 {
-				return taskResp.SaveAs.SaveAsTopFids[0], nil
-			}
-			return "", fmt.Errorf("转存完成但未获取到文件 ID")
-		}
-		if taskResp.Status == 3 {
-			if msg := strings.TrimSpace(taskResp.Message); msg != "" {
-				return "", fmt.Errorf("%s返回错误：%s", c.provider.Label(), msg)
-			}
-			return "", fmt.Errorf("转存%s文件失败", c.provider.Label())
+		if resp.Status == 2 || resp.Status == 3 {
+			return resp, nil
 		}
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-time.After(350 * time.Millisecond):
+			return quarkTaskResp{}, ctx.Err()
+		case <-time.After(interval):
 		}
 	}
-	return "", fmt.Errorf("转存%s文件超时，请重试", c.provider.Label())
+	return quarkTaskResp{}, fmt.Errorf("转存%s文件超时，请重试", c.provider.Label())
+}
+
+func (c *quarkClient) waitSaveTask(ctx context.Context, taskID string) (string, error) {
+	resp, err := c.pollTask(ctx, taskID, 30, 15*time.Second, 350*time.Millisecond)
+	if err != nil {
+		return "", err
+	}
+	if resp.Status == 2 {
+		if len(resp.SaveAs.SaveAsTopFids) > 0 {
+			return resp.SaveAs.SaveAsTopFids[0], nil
+		}
+		return "", fmt.Errorf("转存完成但未获取到文件 ID")
+	}
+	if msg := strings.TrimSpace(resp.Message); msg != "" {
+		return "", fmt.Errorf("%s返回错误：%s", c.provider.Label(), msg)
+	}
+	return "", fmt.Errorf("转存%s文件失败", c.provider.Label())
 }
 
 func (c *quarkClient) waitTaskDone(ctx context.Context, taskID string) {
-	if taskID == "" {
-		return
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for retry := 0; retry < 12 && time.Now().Before(deadline); retry++ {
-		if ctx.Err() != nil {
-			return
-		}
-		var taskResp struct {
-			Status int `json:"status"`
-		}
-		endpoint := fmt.Sprintf("/task?task_id=%s&retry_index=%d", url.QueryEscape(taskID), retry)
-		if _, err := c.doJSON(ctx, http.MethodGet, endpoint, nil, true, &taskResp); err != nil {
-			return
-		}
-		if taskResp.Status == 2 || taskResp.Status == 3 {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(200 * time.Millisecond):
-		}
+	if taskID != "" {
+		_, _ = c.pollTask(ctx, taskID, 12, 5*time.Second, 200*time.Millisecond)
 	}
 }
 
@@ -765,9 +712,6 @@ func (c *quarkClient) CleanupTemp(ctx context.Context) (int, error) {
 	if err := c.deleteAndPurge(ctx, fids); err != nil {
 		return 0, err
 	}
-	c.mu.Lock()
-	c.recentSaved = nil
-	c.mu.Unlock()
 	return len(fids), nil
 }
 
@@ -816,25 +760,10 @@ func (c *quarkClient) ResolveSavedFile(ctx context.Context, fid, filename string
 			}
 			hdr := maps.Clone(baseHeaders)
 			hdr["Cookie"] = mergeCookies(baseCookie, cookies)
-			native := IsNativePlayableFilename(filename)
-			stream := catalog.Stream{
-				Label:          "原画 " + ContainerLabel(filename),
-				Quality:        "original",
-				URL:            dlURL,
-				Headers:        hdr,
-				Filename:       filename,
-				NativePlayable: native,
-				IsOriginal:     true,
-				Size:           size,
-			}
+			stream := newOriginalStream(dlURL, filename, size, hdr)
 			originalStream = &stream
-			if native {
-				return catalog.Playback{
-					URL:      stream.URL,
-					Headers:  maps.Clone(stream.Headers),
-					Filename: stream.Filename,
-					Streams:  []catalog.Stream{stream},
-				}, nil
+			if stream.NativePlayable {
+				return buildPlayback([]catalog.Stream{stream}, "auto"), nil
 			}
 		}
 	} else {
@@ -899,64 +828,51 @@ func (c *quarkClient) ResolveSavedFile(ctx context.Context, fid, filename string
 		return catalog.Playback{}, fmt.Errorf("未获取到%s播放地址，请检查账号权限或稍后重试", c.provider.Label())
 	}
 
-	picked := PickPreferredStream(streams, c.credsFn().EffectiveQuality())
-	primary := streams[picked]
-	return catalog.Playback{
-		URL:      primary.URL,
-		Headers:  maps.Clone(primary.Headers),
-		Filename: primary.Filename,
-		Streams:  streams,
-	}, nil
+	return buildPlayback(streams, c.credsFn().EffectiveQuality()), nil
+}
+
+type qualitySpec struct {
+	rank  int
+	label string
+	low   bool
+}
+
+var qualitySpecs = map[string]qualitySpec{
+	"4k":     {60, "4K 转码", false},
+	"uhd":    {60, "4K 转码", false},
+	"2k":     {50, "2K 转码", false},
+	"qhd":    {50, "2K 转码", false},
+	"super":  {40, "1080P 转码", false},
+	"fhd":    {40, "1080P 转码", false},
+	"1080p":  {40, "1080P 转码", false},
+	"high":   {30, "720P 转码", false},
+	"hd":     {30, "720P 转码", false},
+	"720p":   {30, "720P 转码", false},
+	"normal": {20, "标清转码", true},
+	"sd":     {20, "标清转码", true},
+	"low":    {10, "流畅转码", true},
+	"ld":     {5, "LD 转码", true},
 }
 
 func isLowTranscodeQuality(q string) bool {
-	switch strings.ToLower(strings.TrimSpace(q)) {
-	case "low", "ld", "normal", "sd":
-		return true
-	default:
-		return false
-	}
+	return qualitySpecs[strings.ToLower(strings.TrimSpace(q))].low
 }
 
 func resolutionRank(q string) int {
-	switch strings.ToLower(q) {
-	case "4k", "uhd":
-		return 60
-	case "2k", "qhd":
-		return 50
-	case "super", "fhd", "1080p":
-		return 40
-	case "high", "hd", "720p":
-		return 30
-	case "normal", "sd":
-		return 20
-	case "low":
-		return 10
-	default:
-		return 5
+	if s, ok := qualitySpecs[strings.ToLower(q)]; ok {
+		return s.rank
 	}
+	return 5
 }
 
 func transcodeLabel(q string, w, h int) string {
-	switch strings.ToLower(q) {
-	case "4k", "uhd":
-		return "4K 转码"
-	case "2k", "qhd":
-		return "2K 转码"
-	case "super", "fhd", "1080p":
-		return "1080P 转码"
-	case "high", "hd", "720p":
-		return "720P 转码"
-	case "normal", "sd":
-		return "标清转码"
-	case "low":
-		return "流畅转码"
-	default:
-		if w > 0 && h > 0 {
-			return fmt.Sprintf("%dP 转码", h)
-		}
-		return strings.ToUpper(q) + " 转码"
+	if s, ok := qualitySpecs[strings.ToLower(q)]; ok {
+		return s.label
 	}
+	if w > 0 && h > 0 {
+		return fmt.Sprintf("%dP 转码", h)
+	}
+	return strings.ToUpper(q) + " 转码"
 }
 
 func mergeCookies(base string, extra []*http.Cookie) string {

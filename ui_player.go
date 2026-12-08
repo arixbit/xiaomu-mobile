@@ -126,28 +126,29 @@ type playerState struct {
 	dmStampGen    uint32
 }
 
+func (s *shell) launchPlayer(p *playerState) {
+	p.rate = 1
+	p.controlsUntil = time.Now().Add(4 * time.Second)
+	s.player = p
+	s.loadDanmakuPrefs(p)
+	s.openCurrentEpisode(p)
+}
+
 // openPlayerFromDetail starts playback of the detail page's
 // selected line/episode, resuming when it is the saved point.
 func (s *shell) openPlayerFromDetail(d *detailState) {
-	ep, ok := d.currentEpisode()
-	if !ok {
+	if _, ok := d.currentEpisode(); !ok {
 		return
 	}
 	startPos := 0.0
 	if d.isResumeEpisode() {
 		startPos = d.resume.Position
 	}
-	p := &playerState{
+	s.launchPlayer(&playerState{
 		title: d.detail.Name, pic: d.detail.Pic, detail: d.detail,
 		sources: d.sources, srcIdx: d.srcIdx, lineIdx: d.lineIdx, epIdx: d.epIdx,
-		fav: d.fav, fromTab: d.fromTab, startPos: startPos, rate: 1,
-		controlsUntil: time.Now().Add(4 * time.Second),
-	}
-	s.player = p
-	p.epRevealed = -1
-	s.loadDanmakuPrefs(p)
-	s.openCurrentEpisode(p)
-	_ = ep
+		epRevealed: -1, fav: d.fav, fromTab: d.fromTab, startPos: startPos,
+	})
 }
 
 // openLivePlayer starts one live channel in the player page.
@@ -156,26 +157,18 @@ func (s *shell) openLivePlayer(ch liveChannelRow) {
 		s.live.notice = "这个频道没有可播的地址"
 		return
 	}
-	p := &playerState{
+	s.launchPlayer(&playerState{
 		live: true, liveName: ch.Name, title: ch.Name,
-		liveURL: ch.Streams[0].URL, liveHdrs: ch.Streams[0].Headers,
-		fromTab: tabLive, rate: 1, controlsUntil: time.Now().Add(4 * time.Second),
-	}
-	s.player = p
-	s.loadDanmakuPrefs(p)
-	s.openCurrentEpisode(p)
+		liveURL: ch.Streams[0].URL, liveHdrs: ch.Streams[0].Headers, fromTab: tabLive,
+	})
 }
 
 func (s *shell) openMediaPlayer(session mediaserver.Session, seriesID, title string, episodes []catalog.Episode, index int) {
-	p := &playerState{
+	s.launchPlayer(&playerState{
 		title: title, mediaSession: &session, mediaSeriesID: seriesID,
 		detail: catalog.Detail{Sources: []catalog.Source{{Name: session.Product.DisplayName(), Episodes: episodes}}},
-		epIdx:  index, epRevealed: -1, fromTab: s.tab, rate: 1,
-		controlsUntil: time.Now().Add(4 * time.Second),
-	}
-	s.player = p
-	s.loadDanmakuPrefs(p)
-	s.openCurrentEpisode(p)
+		epIdx:  index, epRevealed: -1, fromTab: s.tab,
+	})
 }
 
 func (p *playerState) currentSource() (detailSource, bool) {
@@ -586,10 +579,6 @@ func (s *shell) refilterDanmaku(p *playerState) {
 	p.dmScreen.Reset(filterDanmaku(p.dmRaw, p.dmPrefs))
 }
 
-func (s *shell) saveDanmakuSetting(key string, value any) {
-	go func() { _ = s.svc.SetSetting(key, value) }()
-}
-
 // --- view ---
 
 func (s *shell) playerView(c *ui.Context) {
@@ -854,23 +843,17 @@ func (p *playerState) qualityBadge() string {
 	return strings.TrimSpace(stream.Label)
 }
 
+var canonicalQualities = map[string]string{
+	"original": "原画", "origin": "原画", "raw": "原画",
+	"4k": "4K", "uhd": "4K", "2160p": "4K",
+	"2k": "2K", "qhd": "2K", "1440p": "2K",
+	"fhd": "1080P", "1080p": "1080P", "1080": "1080P",
+	"720p": "720P", "720": "720P",
+	"480p": "480P", "480": "480P",
+}
+
 func canonicalQuality(q string) string {
-	switch strings.ToLower(strings.TrimSpace(q)) {
-	case "original", "origin", "raw":
-		return "原画"
-	case "4k", "uhd", "2160p":
-		return "4K"
-	case "2k", "qhd", "1440p":
-		return "2K"
-	case "fhd", "1080p", "1080":
-		return "1080P"
-	case "720p", "720":
-		return "720P"
-	case "480p", "480":
-		return "480P"
-	default:
-		return ""
-	}
+	return canonicalQualities[strings.ToLower(strings.TrimSpace(q))]
 }
 
 // pixelQualityText names a frame by its short side. Only sizes that
@@ -998,47 +981,42 @@ func (s *shell) playerBottomBar(c *ui.Context, p *playerState, fullscreen bool) 
 			s.playerSkip(c, p, 1)
 		}
 		s.playerSeek(c, p)
-		if p.live {
+		if !p.live {
+			s.playerDanmakuButton(c, p)
 			if fullscreen {
-				if playerGlyphButton(c, "退出全屏", iconFullscreen, false).Clicked() {
-					s.exitFullscreen(p)
+				if ui.Text(c, playerRateText(p.rate)).FontSize(13).Bold().TextColor(colText).
+					Padding(8, 4).Shrink(0).Role(ui.RoleButton).Label("倍速").Clicked() {
+					s.cycleRate(p)
 				}
-			} else if playerGlyphButton(c, "全屏", iconFullscreen, false).Clicked() {
+				if ui.Text(c, "选集").FontSize(13).Bold().TextColor(colText).Padding(8, 4).Shrink(0).
+					Role(ui.RoleButton).Clicked() {
+					p.togglePanel(panelEpisodes)
+				}
+				if playerGlyphButton(c, "更多", iconMore, true).Clicked() {
+					p.togglePanel(panelMore)
+				}
+			}
+		}
+		fsLabel := "全屏"
+		if fullscreen {
+			fsLabel = "退出全屏"
+		}
+		if playerGlyphButton(c, fsLabel, iconFullscreen, false).Clicked() {
+			if fullscreen {
+				s.exitFullscreen(p)
+			} else {
 				s.enterFullscreen(p)
 			}
-			return
-		}
-		s.playerDanmakuButton(c, p)
-		if fullscreen {
-			rate := ui.Text(c, playerRateText(p.rate)).FontSize(13).Bold().TextColor(colText).
-				Padding(8, 4).Shrink(0).Role(ui.RoleButton).Label("倍速")
-			if rate.Clicked() {
-				s.cycleRate(p)
-			}
-			if ui.Text(c, "选集").FontSize(13).Bold().TextColor(colText).Padding(8, 4).Shrink(0).
-				Role(ui.RoleButton).Clicked() {
-				if p.panel == panelEpisodes {
-					p.panel = panelNone
-				} else {
-					p.panel = panelEpisodes
-				}
-			}
-			if playerGlyphButton(c, "更多", iconMore, true).Clicked() {
-				if p.panel == panelMore {
-					p.panel = panelNone
-				} else {
-					p.panel = panelMore
-				}
-			}
-			if playerGlyphButton(c, "退出全屏", iconFullscreen, false).Clicked() {
-				s.exitFullscreen(p)
-			}
-			return
-		}
-		if playerGlyphButton(c, "全屏", iconFullscreen, false).Clicked() {
-			s.enterFullscreen(p)
 		}
 	})
+}
+
+func (p *playerState) togglePanel(target int) {
+	if p.panel == target {
+		p.panel = panelNone
+	} else {
+		p.panel = target
+	}
 }
 
 func (s *shell) playerPlayButton(c *ui.Context, p *playerState) {
@@ -1143,26 +1121,15 @@ func playerCircleButton(c *ui.Context, size float32, label string, glyph func())
 	return btn
 }
 
-// playerRateCycle is the fullscreen speed button order.
 var playerRateCycle = []float64{1, 1.25, 1.5, 2, 0.5, 0.75}
 
+var playerRateLabels = map[float64]string{0.5: "0.5x", 0.75: "0.75x", 1: "1.0x", 1.25: "1.25x", 1.5: "1.5x", 2: "2.0x"}
+
 func playerRateText(rate float64) string {
-	switch rate {
-	case 0.5:
-		return "0.5x"
-	case 0.75:
-		return "0.75x"
-	case 1:
-		return "1.0x"
-	case 1.25:
-		return "1.25x"
-	case 1.5:
-		return "1.5x"
-	case 2:
-		return "2.0x"
-	default:
-		return rateLabel(rate)
+	if s, ok := playerRateLabels[rate]; ok {
+		return s
 	}
+	return rateLabel(rate)
 }
 
 func (s *shell) cycleRate(p *playerState) {
@@ -1207,7 +1174,7 @@ func (s *shell) exitFullscreen(p *playerState) {
 
 func (s *shell) toggleDanmaku(p *playerState) {
 	p.dmPrefs.Enabled = !p.dmPrefs.Enabled
-	s.saveDanmakuSetting(app.SettingDanmakuEnabled, p.dmPrefs.Enabled)
+	s.saveSetting(app.SettingDanmakuEnabled, p.dmPrefs.Enabled)
 	if p.dmPrefs.Enabled && len(p.dmRaw) == 0 && p.opened != nil {
 		s.loadDanmaku(p, p.opened)
 	}
@@ -1309,14 +1276,10 @@ func (s *shell) playerEpisodeChip(c *ui.Context, p *playerState, i int, name str
 }
 
 func playerSection(c *ui.Context, title string, open bool, toggle func()) {
-	action := "全部 ›"
-	if open {
-		action = "收起 ›"
-	}
 	ui.Row(c).FillWidth().Padding(14, 16, 8, 16).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, title).FontSize(13).Bold().TextColor(colText)
 		ui.Box(c).Grow(1).Basis(0)
-		if ui.Text(c, action).FontSize(11).TextColor(colMuted).Clicked() {
+		if ui.Text(c, toggleLabel(open)).FontSize(11).TextColor(colMuted).Clicked() {
 			toggle()
 		}
 	})
@@ -1328,7 +1291,7 @@ func (s *shell) playerSources(c *ui.Context, p *playerState) {
 	}
 	if len(p.sources) > 0 {
 		playerSection(c, "可选源", p.srcOpen, func() { p.srcOpen = !p.srcOpen })
-		choices := func() {
+		expandableChipStrip(c, p.srcOpen, 0, 2, func() {
 			for i, src := range p.sources {
 				label := src.label
 				if ms := latencyText(src.latency); ms != "" {
@@ -1338,29 +1301,19 @@ func (s *shell) playerSources(c *ui.Context, p *playerState) {
 					s.switchPlayerSource(i)
 				}
 			}
-		}
-		if p.srcOpen {
-			ui.Row(c).FillWidth().Wrap().Gap(8).Padding(2, 16, 0, 16).Children(choices)
-		} else {
-			ui.ScrollHorizontal(c).FillWidth().Gap(8).Padding(2, 16).Children(choices)
-		}
+		})
 	}
 	if p.needsSourceDetail || len(p.detail.Sources) <= 1 {
 		return
 	}
 	playerSection(c, "线路", p.lineOpen, func() { p.lineOpen = !p.lineOpen })
-	choices := func() {
+	expandableChipStrip(c, p.lineOpen, 0, 2, func() {
 		for i, line := range p.detail.Sources {
 			if chip(c.Key(i), line.Name, i == p.lineIdx).Clicked() && i != p.lineIdx {
 				s.selectPlayerLine(p, i)
 			}
 		}
-	}
-	if p.lineOpen {
-		ui.Row(c).FillWidth().Wrap().Gap(8).Padding(2, 16, 0, 16).Children(choices)
-	} else {
-		ui.ScrollHorizontal(c).FillWidth().Gap(8).Padding(2, 16).Children(choices)
-	}
+	})
 }
 
 func (s *shell) selectPlayerLine(p *playerState, idx int) {
@@ -1611,7 +1564,7 @@ func (s *shell) danmakuMatchBody(c *ui.Context, p *playerState, landscape bool) 
 	row.Role(ui.RoleCheckBox).Label("防挡字幕").Checked(p.dmPrefs.ProtectSubtitle)
 	if row.Clicked() {
 		p.dmPrefs.ProtectSubtitle = !p.dmPrefs.ProtectSubtitle
-		s.saveDanmakuSetting(app.SettingDanmakuProtectSubtitle, p.dmPrefs.ProtectSubtitle)
+		s.saveSetting(app.SettingDanmakuProtectSubtitle, p.dmPrefs.ProtectSubtitle)
 	}
 }
 
@@ -1666,8 +1619,19 @@ func danmakuValueRow(c *ui.Context, label, value string) ui.Element {
 	return row
 }
 
+func danmakuSegmentedRow(c *ui.Context, label string, labels []string, selected int, onChange func(int)) {
+	ui.Row(c).FillWidth().Padding(6, 0).AlignItems(ui.Center).
+		BorderWidth(0, 0, 1, 0).BorderColor(ui.RGBA(255, 255, 255, 0.06)).Children(func() {
+		ui.Text(c, label).FontSize(12.5).TextColor(colMuted)
+		ui.Box(c).Grow(1).Basis(0)
+		idx := selected
+		if danmakuSegments(c, label, &idx, labels).Changed() && idx >= 0 && idx < len(labels) {
+			onChange(idx)
+		}
+	})
+}
+
 func (s *shell) danmakuDensityRow(c *ui.Context, p *playerState) {
-	labels := []string{"稀疏", "适中", "密集"}
 	values := []string{"low", "", "high"}
 	idx := 1
 	for i, value := range values {
@@ -1675,38 +1639,24 @@ func (s *shell) danmakuDensityRow(c *ui.Context, p *playerState) {
 			idx = i
 		}
 	}
-	ui.Row(c).FillWidth().Padding(6, 0).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(ui.RGBA(255, 255, 255, 0.06)).Children(func() {
-		ui.Text(c, "密度").FontSize(12.5).TextColor(colMuted)
-		ui.Box(c).Grow(1).Basis(0)
-		seg := danmakuSegments(c, "密度", &idx, labels)
-		if seg.Changed() && idx >= 0 && idx < len(values) {
-			p.dmPrefs.Density = values[idx]
-			s.saveDanmakuSetting(app.SettingDanmakuDensity, p.dmPrefs.Density)
-			s.refilterDanmaku(p)
-		}
+	danmakuSegmentedRow(c, "密度", []string{"稀疏", "适中", "密集"}, idx, func(i int) {
+		p.dmPrefs.Density = values[i]
+		s.saveSetting(app.SettingDanmakuDensity, p.dmPrefs.Density)
+		s.refilterDanmaku(p)
 	})
 }
 
 func (s *shell) danmakuSizeRow(c *ui.Context, p *playerState) {
-	labels := []string{"小", "中", "大"}
 	sizes := []float64{16, 22, 30}
 	idx := 1
-	switch {
-	case p.dmPrefs.Size < 19:
+	if p.dmPrefs.Size < 19 {
 		idx = 0
-	case p.dmPrefs.Size > 26:
+	} else if p.dmPrefs.Size > 26 {
 		idx = 2
 	}
-	ui.Row(c).FillWidth().Padding(6, 0).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(ui.RGBA(255, 255, 255, 0.06)).Children(func() {
-		ui.Text(c, "字号").FontSize(12.5).TextColor(colMuted)
-		ui.Box(c).Grow(1).Basis(0)
-		seg := danmakuSegments(c, "字号", &idx, labels)
-		if seg.Changed() && idx >= 0 && idx < len(sizes) {
-			p.dmPrefs.Size = sizes[idx]
-			s.saveDanmakuSetting(app.SettingDanmakuSize, p.dmPrefs.Size)
-		}
+	danmakuSegmentedRow(c, "字号", []string{"小", "中", "大"}, idx, func(i int) {
+		p.dmPrefs.Size = sizes[i]
+		s.saveSetting(app.SettingDanmakuSize, p.dmPrefs.Size)
 	})
 }
 
@@ -1785,7 +1735,7 @@ func (s *shell) pickDanmakuCandidate(p *playerState, cand danmaku.Episode) {
 			p.rememberDanmakuCount(cand.ID, len(comments))
 			if !p.dmPrefs.Enabled {
 				p.dmPrefs.Enabled = true
-				s.saveDanmakuSetting(app.SettingDanmakuEnabled, true)
+				s.saveSetting(app.SettingDanmakuEnabled, true)
 			}
 			if p.panel == panel {
 				p.panel = panelNone

@@ -154,21 +154,17 @@ func (p *Proxy) RegisterWrapSession(target string, headers map[string]string) (i
 // SetHeaders replaces the headers injected on later requests. The set is
 // unbound: credential headers in it are withheld until SetHeadersFor
 // ties the set to a target origin.
-func (p *Proxy) SetHeaders(h map[string]string) {
-	p.mu.Lock()
-	p.headers = clone(h)
-	p.boundOrigin = ""
-	p.invalidatePlaylistsLocked("u:|")
-	p.mu.Unlock()
-}
+func (p *Proxy) SetHeaders(h map[string]string) { p.setHeaders("", h) }
 
 // SetHeadersFor replaces the injected headers and binds them to target's
 // origin: credential headers are only sent to that origin, on every
 // request including rewritten HLS segments and keys.
-func (p *Proxy) SetHeadersFor(target string, h map[string]string) {
+func (p *Proxy) SetHeadersFor(target string, h map[string]string) { p.setHeaders(originOf(target), h) }
+
+func (p *Proxy) setHeaders(origin string, h map[string]string) {
 	p.mu.Lock()
 	p.headers = clone(h)
-	p.boundOrigin = originOf(target)
+	p.boundOrigin = origin
 	p.invalidatePlaylistsLocked("u:|")
 	p.mu.Unlock()
 }

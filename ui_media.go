@@ -247,74 +247,74 @@ func (s *shell) mediaLoginSheet(c *ui.Context, m *mediaState) {
 	})
 }
 
+func (s *shell) runMedia(m *mediaState, fn func(context.Context) (func(), error)) {
+	ctx := m.begin()
+	go func() {
+		apply, err := fn(ctx)
+		s.update(func() {
+			if !s.activeMedia(m) || ctx.Err() != nil {
+				return
+			}
+			m.stop()
+			if err != nil {
+				m.err = mediaErrorText(err)
+			}
+			if apply != nil {
+				apply()
+			}
+		})
+	}()
+}
+
 func (s *shell) saveMediaAccount(m *mediaState) {
 	row, address, user, password := *m.form, strings.TrimSpace(m.address), strings.TrimSpace(m.user), m.pass
 	if row.ID == 0 && (address == "" || user == "") {
 		m.err = "请填写服务器地址和用户名"
 		return
 	}
-	ctx := m.begin()
 	m.pass = ""
-	go func() {
+	s.runMedia(m, func(ctx context.Context) (func(), error) {
 		saved, err := s.svc.SaveMediaServer(ctx, address, user, password, row)
-		s.update(func() {
-			if !s.activeMedia(m) || ctx.Err() != nil {
-				return
-			}
-			m.stop()
-			if err != nil {
-				m.err = mediaErrorText(err)
-				return
-			}
+		if err != nil {
+			return nil, err
+		}
+		return func() {
 			m.form = nil
 			if library := &s.private; library.accountID == saved.ID {
 				library.resetAccount()
 			}
 			s.loadMediaServers(m)
 			s.loadContinueWatching()
-		})
-	}()
+		}, nil
+	})
 }
 
 func (s *shell) removeMediaAccount(m *mediaState, id int64) {
-	ctx := m.begin()
-	go func() {
-		err := s.svc.RemoveMediaServer(ctx, id)
-		s.update(func() {
-			if !s.activeMedia(m) || ctx.Err() != nil {
-				return
-			}
-			m.stop()
+	s.runMedia(m, func(ctx context.Context) (func(), error) {
+		if err := s.svc.RemoveMediaServer(ctx, id); err != nil {
+			return func() { m.remove = 0 }, err
+		}
+		return func() {
 			m.remove = 0
-			if err != nil {
-				m.err = mediaErrorText(err)
-				return
-			}
 			s.loadMediaServers(m)
 			s.loadContinueWatching()
-		})
-	}()
+		}, nil
+	})
 }
 
 func (s *shell) openMediaAccount(m *mediaState, id int64) {
 	m.resetAccount()
 	m.accountID = id
-	ctx := m.begin()
-	go func() {
+	s.runMedia(m, func(context.Context) (func(), error) {
 		session, err := s.svc.MediaSession(id)
-		s.update(func() {
-			if !s.activeMedia(m) || ctx.Err() != nil {
-				return
-			}
-			m.stop()
-			if err != nil {
-				m.err = mediaErrorText(err)
-				return
-			}
+		if err != nil {
+			return nil, err
+		}
+		return func() {
 			m.session = session
 			s.openMediaPage(m, mediaserver.Item{Name: session.ServerName})
-		})
-	}()
+		}, nil
+	})
 }
 
 func (s *shell) openMediaPage(m *mediaState, item mediaserver.Item) {
@@ -324,8 +324,8 @@ func (s *shell) openMediaPage(m *mediaState, item mediaserver.Item) {
 }
 
 func (s *shell) loadMediaPage(m *mediaState, p *mediaPage, start int) {
-	ctx, session, item := m.begin(), m.session, p.item
-	go func() {
+	session, item := m.session, p.item
+	s.runMedia(m, func(ctx context.Context) (func(), error) {
 		var page mediaserver.Page
 		var err error
 		switch {
@@ -340,23 +340,18 @@ func (s *shell) loadMediaPage(m *mediaState, p *mediaPage, start int) {
 			}
 			page, err = mediaserver.Children(ctx, session, item.ID, sort, start, 48)
 		}
-		s.update(func() {
-			if !s.activeMedia(m) || ctx.Err() != nil {
-				return
-			}
-			m.stop()
-			if err != nil {
-				m.err = mediaErrorText(err)
-				return
-			}
+		if err != nil {
+			return nil, err
+		}
+		return func() {
 			if start == 0 {
 				p.items = page.Items
 			} else {
 				p.items = append(p.items, page.Items...)
 			}
 			p.next = page.Next
-		})
-	}()
+		}, nil
+	})
 }
 
 func (s *shell) mediaBrowseView(c *ui.Context, m *mediaState, p *mediaPage) {

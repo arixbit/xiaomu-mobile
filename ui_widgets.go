@@ -152,6 +152,74 @@ func ghostButton(c *ui.Context, label string) ui.Element {
 		Background(colFlat2).Border(1, colLine).Radius(999).Padding(13, 16).FillWidth().TextAlign(ui.Center)
 }
 
+func toggleLabel(open bool) string {
+	if open {
+		return "收起 ›"
+	}
+	return "全部 ›"
+}
+
+func expandableChipStrip(c *ui.Context, open bool, height, padV float32, choices func()) {
+	if open {
+		ui.Row(c).FillWidth().Wrap().Gap(8).Padding(padV, 16, 0, 16).Children(choices)
+		return
+	}
+	row := ui.ScrollHorizontal(c).FillWidth().Gap(8).Padding(padV, 16)
+	if height > 0 {
+		row.Height(height)
+	}
+	row.Children(choices)
+}
+
+func retryBlock(c *ui.Context, msg string, padV, padH float32, onRetry func()) {
+	ui.Column(c).Padding(padV, padH).Gap(10).Children(func() {
+		ui.Text(c, msg).FontSize(14).TextColor(colMuted)
+		if ui.Button(c, "重试").Clicked() {
+			onRetry()
+		}
+	})
+}
+
+func noticeBanner(c *ui.Context, msg string, mTop, mBottom float32) {
+	if msg == "" {
+		return
+	}
+	ui.Text(c, msg).FontSize(13).TextColor(colAccentLt).
+		Background(colAccentSft).Radius(8).Padding(8, 12).Margin(mTop, 16, mBottom, 16)
+}
+
+type urlImportSheetOpts struct {
+	title, label, placeholder, hint, errText string
+	dst                                      *string
+	busy, showScan, scanLive                 bool
+	onClose, onSubmit                        func()
+}
+
+func (s *shell) urlImportSheet(c *ui.Context, o urlImportSheetOpts) {
+	sheetShell(c, o.title, o.onClose, func() {
+		fieldLabel(c, o.label)
+		in := fieldInput(c, o.dst, o.placeholder)
+		in.Keyboard(ui.KeyboardURL).ReturnKey(ui.ReturnGo)
+		if ghostButton(c, "📋 从剪贴板粘贴").Clicked() {
+			s.pasteInto(o.dst)
+		}
+		if o.showScan && ghostButton(c, "📷 扫码导入").Clicked() {
+			s.openScan(o.scanLive)
+		}
+		btnLabel := "导入"
+		if o.busy {
+			btnLabel = "导入中…"
+		}
+		if accentButton(c, btnLabel).Clicked() || in.Submitted() {
+			o.onSubmit()
+		}
+		if o.errText != "" {
+			ui.Text(c, o.errText).FontSize(13).TextColor(colAccentLt)
+		}
+		ui.Text(c, o.hint).FontSize(12).TextColor(colMuted)
+	})
+}
+
 // --- icons (prototype inline SVG, stroke 1.8, round caps/joins) ---
 
 // iconDraw draws one stroked icon path into a 24×24 box scaled to r.
@@ -181,97 +249,83 @@ func pt(r ui.Rect, x, y float32) (float32, float32) {
 	return r.X + x*r.W/24, r.Y + y*r.H/24
 }
 
+func pathPoly(p *ui.Path, r ui.Rect, closed bool, pts ...[2]float32) {
+	if len(pts) == 0 {
+		return
+	}
+	p.MoveTo(pt(r, pts[0][0], pts[0][1]))
+	for _, xy := range pts[1:] {
+		p.LineTo(pt(r, xy[0], xy[1]))
+	}
+	if closed {
+		p.Close()
+	}
+}
+
+func pathRect(p *ui.Path, r ui.Rect, x, y, w, h float32) {
+	pathPoly(p, r, true, [2]float32{x, y}, [2]float32{x + w, y}, [2]float32{x + w, y + h}, [2]float32{x, y + h})
+}
+
+func pathSegs(p *ui.Path, r ui.Rect, segs ...[4]float32) {
+	for _, s := range segs {
+		p.MoveTo(pt(r, s[0], s[1]))
+		p.LineTo(pt(r, s[2], s[3]))
+	}
+}
+
+func pathQuad(p *ui.Path, r ui.Rect, cx, cy, x, y float32) {
+	x1, y1 := pt(r, cx, cy)
+	x2, y2 := pt(r, x, y)
+	p.QuadTo(x1, y1, x2, y2)
+}
+
+func pathCube(p *ui.Path, r ui.Rect, c1x, c1y, c2x, c2y, ex, ey float32) {
+	x1, y1 := pt(r, c1x, c1y)
+	x2, y2 := pt(r, c2x, c2y)
+	x3, y3 := pt(r, ex, ey)
+	p.CubeTo(x1, y1, x2, y2, x3, y3)
+}
+
 func iconHome(p *ui.Path, r ui.Rect) {
-	// M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z
-	x, y := pt(r, 3, 11)
-	p.MoveTo(x, y)
-	x, y = pt(r, 12, 3)
-	p.LineTo(x, y)
-	x, y = pt(r, 21, 11)
-	p.LineTo(x, y)
-	x, y = pt(r, 21, 20)
-	p.LineTo(x, y)
-	x, y = pt(r, 15, 20)
-	p.LineTo(x, y)
-	x, y = pt(r, 15, 14)
-	p.LineTo(x, y)
-	x, y = pt(r, 9, 14)
-	p.LineTo(x, y)
-	x, y = pt(r, 9, 20)
-	p.LineTo(x, y)
-	x, y = pt(r, 3, 20)
-	p.LineTo(x, y).Close()
+	pathPoly(p, r, true, [2]float32{3, 11}, [2]float32{12, 3}, [2]float32{21, 11},
+		[2]float32{21, 20}, [2]float32{15, 20}, [2]float32{15, 14}, [2]float32{9, 14}, [2]float32{9, 20}, [2]float32{3, 20})
 }
 
 func iconStackedPosters(p *ui.Path, r ui.Rect) {
-	// Only the top and right edges of the rear poster are exposed.
 	p.MoveTo(pt(r, 8, 3))
 	p.LineTo(pt(r, 18, 3))
-	cx, cy := pt(r, 20, 3)
-	x, y := pt(r, 20, 5)
-	p.QuadTo(cx, cy, x, y)
+	pathQuad(p, r, 20, 3, 20, 5)
 	p.LineTo(pt(r, 20, 17))
 
 	p.MoveTo(pt(r, 6, 6))
 	p.LineTo(pt(r, 14, 6))
-	cx, cy = pt(r, 16, 6)
-	x, y = pt(r, 16, 8)
-	p.QuadTo(cx, cy, x, y)
+	pathQuad(p, r, 16, 6, 16, 8)
 	p.LineTo(pt(r, 16, 19))
-	cx, cy = pt(r, 16, 21)
-	x, y = pt(r, 14, 21)
-	p.QuadTo(cx, cy, x, y)
+	pathQuad(p, r, 16, 21, 14, 21)
 	p.LineTo(pt(r, 6, 21))
-	cx, cy = pt(r, 4, 21)
-	x, y = pt(r, 4, 19)
-	p.QuadTo(cx, cy, x, y)
+	pathQuad(p, r, 4, 21, 4, 19)
 	p.LineTo(pt(r, 4, 8))
-	cx, cy = pt(r, 4, 6)
-	x, y = pt(r, 6, 6)
-	p.QuadTo(cx, cy, x, y).Close()
+	pathQuad(p, r, 4, 6, 6, 6)
+	p.Close()
 
-	p.MoveTo(pt(r, 9, 11))
-	p.LineTo(pt(r, 13, 13.5))
-	p.LineTo(pt(r, 9, 16)).Close()
+	pathPoly(p, r, true, [2]float32{9, 11}, [2]float32{13, 13.5}, [2]float32{9, 16})
 }
 
 func iconTV(p *ui.Path, r ui.Rect) {
-	// rect x2.5 y6 w19 h13 rx2; M8.5 3L12 6l3.5-3; M10 9.8v4.4l3.8-2.2z
-	x, y := pt(r, 2.5, 6)
-	p.MoveTo(x, y)
-	x, y = pt(r, 21.5, 6)
-	p.LineTo(x, y)
-	x, y = pt(r, 21.5, 19)
-	p.LineTo(x, y)
-	x, y = pt(r, 2.5, 19)
-	p.LineTo(x, y).Close()
-	x, y = pt(r, 8.5, 3)
-	p.MoveTo(x, y)
-	x, y = pt(r, 12, 6)
-	p.LineTo(x, y)
-	x, y = pt(r, 15.5, 3)
-	p.LineTo(x, y)
-	x, y = pt(r, 10, 9.8)
-	p.MoveTo(x, y)
-	x, y = pt(r, 10, 14.2)
-	p.LineTo(x, y)
-	x, y = pt(r, 13.8, 12)
-	p.LineTo(x, y).Close()
+	pathRect(p, r, 2.5, 6, 19, 13)
+	pathPoly(p, r, false, [2]float32{8.5, 3}, [2]float32{12, 6}, [2]float32{15.5, 3})
+	pathPoly(p, r, true, [2]float32{10, 9.8}, [2]float32{10, 14.2}, [2]float32{13.8, 12})
 }
 
 func iconGear(p *ui.Path, r ui.Rect) {
-	// Toothed gear outline (the prototype's feather settings path
-	// approximated with an 8-tooth polygon; MyGo Path has no arcs)
-	// + hub circle r3.
 	cx, cy := pt(r, 12, 12)
 	p.Circle(cx, cy, 3*r.W/24)
 	const teeth = 8
-	rOut, rIn := float32(9.2), float32(7.4)
 	for i := 0; i < teeth*4; i++ {
 		a := float64(i) * math.Pi / (teeth * 2)
-		rad := rIn
+		rad := float32(7.4)
 		if i%4 == 1 || i%4 == 2 {
-			rad = rOut
+			rad = 9.2
 		}
 		x, y := pt(r, 12+rad*float32(math.Cos(a)), 12+rad*float32(math.Sin(a)))
 		if i == 0 {
@@ -284,214 +338,83 @@ func iconGear(p *ui.Path, r ui.Rect) {
 }
 
 func iconSearch(p *ui.Path, r ui.Rect) {
-	// circle cx11 cy11 r7; line 21,21 → 16.5,16.5
 	cx, cy := pt(r, 11, 11)
 	p.Circle(cx, cy, 7*r.W/24)
-	x, y := pt(r, 21, 21)
-	p.MoveTo(x, y)
-	x, y = pt(r, 16.5, 16.5)
-	p.LineTo(x, y)
+	pathSegs(p, r, [4]float32{21, 21, 16.5, 16.5})
 }
 
 func iconLayers(p *ui.Path, r ui.Rect) {
-	// M12 3l9 5-9 5-9-5z; M3 13l9 5 9-5
-	x, y := pt(r, 12, 3)
-	p.MoveTo(x, y)
-	x, y = pt(r, 21, 8)
-	p.LineTo(x, y)
-	x, y = pt(r, 12, 13)
-	p.LineTo(x, y)
-	x, y = pt(r, 3, 8)
-	p.LineTo(x, y).Close()
-	x, y = pt(r, 3, 13)
-	p.MoveTo(x, y)
-	x, y = pt(r, 12, 18)
-	p.LineTo(x, y)
-	x, y = pt(r, 21, 13)
-	p.LineTo(x, y)
+	pathPoly(p, r, true, [2]float32{12, 3}, [2]float32{21, 8}, [2]float32{12, 13}, [2]float32{3, 8})
+	pathPoly(p, r, false, [2]float32{3, 13}, [2]float32{12, 18}, [2]float32{21, 13})
 }
 
 func iconCloud(p *ui.Path, r ui.Rect) {
-	// M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z — arcs
-	// approximated with cubic segments.
-	x, y := pt(r, 17.5, 19)
-	p.MoveTo(x, y)
-	x, y = pt(r, 9, 19)
-	p.LineTo(x, y)
-	// big arc: from (9,19) up around to (15.71,10)
-	c1x, c1y := pt(r, 5.1, 19)
-	c2x, c2y := pt(r, 2, 15.9)
-	ex, ey := pt(r, 2, 12)
-	p.CubeTo(c1x, c1y, c2x, c2y, ex, ey)
-	c1x, c1y = pt(r, 2, 8.1)
-	c2x, c2y = pt(r, 5.1, 5)
-	ex, ey = pt(r, 9, 5)
-	p.CubeTo(c1x, c1y, c2x, c2y, ex, ey)
-	c1x, c1y = pt(r, 12.6, 5)
-	c2x, c2y = pt(r, 15.3, 7.1)
-	ex, ey = pt(r, 15.71, 10)
-	p.CubeTo(c1x, c1y, c2x, c2y, ex, ey)
-	x, y = pt(r, 17.5, 10)
-	p.LineTo(x, y)
-	// small arc down to (17.5,19)
-	c1x, c1y = pt(r, 20, 10)
-	c2x, c2y = pt(r, 22, 12)
-	ex, ey = pt(r, 22, 14.5)
-	p.CubeTo(c1x, c1y, c2x, c2y, ex, ey)
-	c1x, c1y = pt(r, 22, 17)
-	c2x, c2y = pt(r, 20, 19)
-	ex, ey = pt(r, 17.5, 19)
-	p.CubeTo(c1x, c1y, c2x, c2y, ex, ey)
+	pathPoly(p, r, false, [2]float32{17.5, 19}, [2]float32{9, 19})
+	pathCube(p, r, 5.1, 19, 2, 15.9, 2, 12)
+	pathCube(p, r, 2, 8.1, 5.1, 5, 9, 5)
+	pathCube(p, r, 12.6, 5, 15.3, 7.1, 15.71, 10)
+	p.LineTo(pt(r, 17.5, 10))
+	pathCube(p, r, 20, 10, 22, 12, 22, 14.5)
+	pathCube(p, r, 22, 17, 20, 19, 17.5, 19)
 	p.Close()
 }
 
 func iconSliders(p *ui.Path, r ui.Rect) {
-	// lines + knobs (prototype 播放与弹幕设置 icon)
-	for _, seg := range [][4]float32{{4, 7, 14, 7}, {4, 17, 8, 17}, {14, 17, 20, 17}} {
-		x, y := pt(r, seg[0], seg[1])
-		p.MoveTo(x, y)
-		x, y = pt(r, seg[2], seg[3])
-		p.LineTo(x, y)
+	pathSegs(p, r, [4]float32{4, 7, 14, 7}, [4]float32{4, 17, 8, 17}, [4]float32{14, 17, 20, 17})
+	for _, c := range [][2]float32{{17, 7}, {11, 17}} {
+		cx, cy := pt(r, c[0], c[1])
+		p.Circle(cx, cy, 2.2*r.W/24)
 	}
-	cx, cy := pt(r, 17, 7)
-	p.Circle(cx, cy, 2.2*r.W/24)
-	cx, cy = pt(r, 11, 17)
-	p.Circle(cx, cy, 2.2*r.W/24)
 }
 
 func iconRefresh(p *ui.Path, r ui.Rect) {
-	// M21 12a9 9 0 1 1-2.6-6.4; M21 3v6h-6
-	cx, cy := pt(r, 12, 12)
-	// arc approximated: start at (21,12) sweep around to (18.4,5.6)
-	x, y := pt(r, 21, 12)
-	p.MoveTo(x, y)
-	_ = cx
-	_ = cy
-	c1x, c1y := pt(r, 21, 17)
-	c2x, c2y := pt(r, 17, 21)
-	ex, ey := pt(r, 12, 21)
-	p.CubeTo(c1x, c1y, c2x, c2y, ex, ey)
-	c1x, c1y = pt(r, 7, 21)
-	c2x, c2y = pt(r, 3, 17)
-	ex, ey = pt(r, 3, 12)
-	p.CubeTo(c1x, c1y, c2x, c2y, ex, ey)
-	c1x, c1y = pt(r, 3, 7)
-	c2x, c2y = pt(r, 7, 3)
-	ex, ey = pt(r, 12, 3)
-	p.CubeTo(c1x, c1y, c2x, c2y, ex, ey)
-	c1x, c1y = pt(r, 14.8, 3)
-	c2x, c2y = pt(r, 17.2, 4)
-	ex, ey = pt(r, 18.4, 5.6)
-	p.CubeTo(c1x, c1y, c2x, c2y, ex, ey)
-	x, y = pt(r, 21, 3)
-	p.MoveTo(x, y)
-	x, y = pt(r, 21, 9)
-	p.LineTo(x, y)
-	x, y = pt(r, 15, 9)
-	p.LineTo(x, y)
+	p.MoveTo(pt(r, 21, 12))
+	pathCube(p, r, 21, 17, 17, 21, 12, 21)
+	pathCube(p, r, 7, 21, 3, 17, 3, 12)
+	pathCube(p, r, 3, 7, 7, 3, 12, 3)
+	pathCube(p, r, 14.8, 3, 17.2, 4, 18.4, 5.6)
+	pathPoly(p, r, false, [2]float32{21, 3}, [2]float32{21, 9}, [2]float32{15, 9})
 }
 
 func iconInfo(p *ui.Path, r ui.Rect) {
 	cx, cy := pt(r, 12, 12)
 	p.Circle(cx, cy, 9*r.W/24)
-	x, y := pt(r, 12, 11)
-	p.MoveTo(x, y)
-	x, y = pt(r, 12, 16)
-	p.LineTo(x, y)
-	x, y = pt(r, 12, 8)
-	p.MoveTo(x, y)
-	x, y = pt(r, 12, 8.01)
-	p.LineTo(x, y)
+	pathSegs(p, r, [4]float32{12, 11, 12, 16}, [4]float32{12, 8, 12, 8.01})
 }
 
 // Player glyphs (24×24 view box).
 
 func iconPlay(p *ui.Path, r ui.Rect) {
-	x, y := pt(r, 7, 4.5)
-	p.MoveTo(x, y)
-	x, y = pt(r, 7, 19.5)
-	p.LineTo(x, y)
-	x, y = pt(r, 20, 12)
-	p.LineTo(x, y)
-	p.Close()
+	pathPoly(p, r, true, [2]float32{7, 4.5}, [2]float32{7, 19.5}, [2]float32{20, 12})
 }
 
 func iconPause(p *ui.Path, r ui.Rect) {
-	for _, box := range [][4]float32{{6, 4.5, 4, 15}, {14, 4.5, 4, 15}} {
-		x0, y0 := pt(r, box[0], box[1])
-		x1, y1 := pt(r, box[0]+box[2], box[1]+box[3])
-		p.MoveTo(x0, y0)
-		p.LineTo(x1, y0)
-		p.LineTo(x1, y1)
-		p.LineTo(x0, y1)
-		p.Close()
-	}
+	pathRect(p, r, 6, 4.5, 4, 15)
+	pathRect(p, r, 14, 4.5, 4, 15)
 }
 
 func iconPrev(p *ui.Path, r ui.Rect) {
-	x0, y0 := pt(r, 6, 5)
-	x1, y1 := pt(r, 8.4, 19)
-	p.MoveTo(x0, y0)
-	p.LineTo(x1, y0)
-	p.LineTo(x1, y1)
-	p.LineTo(x0, y1)
-	p.Close()
-	x, y := pt(r, 20, 5.5)
-	p.MoveTo(x, y)
-	x, y = pt(r, 20, 18.5)
-	p.LineTo(x, y)
-	x, y = pt(r, 9.5, 12)
-	p.LineTo(x, y)
-	p.Close()
+	pathRect(p, r, 6, 5, 2.4, 14)
+	pathPoly(p, r, true, [2]float32{20, 5.5}, [2]float32{20, 18.5}, [2]float32{9.5, 12})
 }
 
 func iconNext(p *ui.Path, r ui.Rect) {
-	x0, y0 := pt(r, 15.6, 5)
-	x1, y1 := pt(r, 18, 19)
-	p.MoveTo(x0, y0)
-	p.LineTo(x1, y0)
-	p.LineTo(x1, y1)
-	p.LineTo(x0, y1)
-	p.Close()
-	x, y := pt(r, 4, 5.5)
-	p.MoveTo(x, y)
-	x, y = pt(r, 4, 18.5)
-	p.LineTo(x, y)
-	x, y = pt(r, 14.5, 12)
-	p.LineTo(x, y)
-	p.Close()
+	pathRect(p, r, 15.6, 5, 2.4, 14)
+	pathPoly(p, r, true, [2]float32{4, 5.5}, [2]float32{4, 18.5}, [2]float32{14.5, 12})
 }
 
 func iconFullscreen(p *ui.Path, r ui.Rect) {
-	for _, seg := range [][4]float32{
-		{4, 9, 4, 4}, {4, 4, 9, 4},
-		{20, 9, 20, 4}, {20, 4, 15, 4},
-		{4, 15, 4, 20}, {4, 20, 9, 20},
-		{20, 15, 20, 20}, {20, 20, 15, 20},
-	} {
-		x, y := pt(r, seg[0], seg[1])
-		p.MoveTo(x, y)
-		x, y = pt(r, seg[2], seg[3])
-		p.LineTo(x, y)
-	}
+	pathSegs(p, r,
+		[4]float32{4, 9, 4, 4}, [4]float32{4, 4, 9, 4},
+		[4]float32{20, 9, 20, 4}, [4]float32{20, 4, 15, 4},
+		[4]float32{4, 15, 4, 20}, [4]float32{4, 20, 9, 20},
+		[4]float32{20, 15, 20, 20}, [4]float32{20, 20, 15, 20},
+	)
 }
 
 func iconDanmaku(p *ui.Path, r ui.Rect) {
-	x, y := pt(r, 3, 5)
-	p.MoveTo(x, y)
-	x, y = pt(r, 21, 5)
-	p.LineTo(x, y)
-	x, y = pt(r, 21, 19)
-	p.LineTo(x, y)
-	x, y = pt(r, 3, 19)
-	p.LineTo(x, y)
-	p.Close()
-	for _, seg := range [][4]float32{{7, 10, 13, 10}, {7, 14, 17, 14}} {
-		x, y = pt(r, seg[0], seg[1])
-		p.MoveTo(x, y)
-		x, y = pt(r, seg[2], seg[3])
-		p.LineTo(x, y)
-	}
+	pathRect(p, r, 3, 5, 18, 14)
+	pathSegs(p, r, [4]float32{7, 10, 13, 10}, [4]float32{7, 14, 17, 14})
 }
 
 func iconMore(p *ui.Path, r ui.Rect) {
@@ -502,11 +425,9 @@ func iconMore(p *ui.Path, r ui.Rect) {
 }
 
 func iconStar(p *ui.Path, r ui.Rect) {
-	x, y := pt(r, 12, 3.5)
-	p.MoveTo(x, y)
-	for _, xy := range [][2]float32{{14.6, 8.8}, {20.5, 9.7}, {16.2, 13.8}, {17.2, 19.6}, {12, 16.9}, {6.8, 19.6}, {7.8, 13.8}, {3.5, 9.7}, {9.4, 8.8}} {
-		x, y = pt(r, xy[0], xy[1])
-		p.LineTo(x, y)
-	}
-	p.Close()
+	pathPoly(p, r, true,
+		[2]float32{12, 3.5}, [2]float32{14.6, 8.8}, [2]float32{20.5, 9.7},
+		[2]float32{16.2, 13.8}, [2]float32{17.2, 19.6}, [2]float32{12, 16.9},
+		[2]float32{6.8, 19.6}, [2]float32{7.8, 13.8}, [2]float32{3.5, 9.7}, [2]float32{9.4, 8.8},
+	)
 }

@@ -6,12 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"net/url"
 	"path"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,14 +45,12 @@ type baiduClient struct {
 	httpClient *http.Client
 	credsFn    func() Credentials
 
-	mu           sync.Mutex
-	bdstokenKey  string
-	bdstoken     string
-	bdstokenExp  time.Time
-	tempDirKey   string
-	tempDirReady bool
-	randskCache  map[string]cachedStoken
-	recentSaved  []string
+	mu            sync.Mutex
+	bdstokenCache tokenCache
+	tempDirKey    string
+	tempDirReady  bool
+	randskCache   tokenCache
+	recentSaved   []string
 }
 
 var (
@@ -82,21 +78,12 @@ func NewBaiduClient(opt BaiduClientOptions) *baiduClient {
 	if opt.PCSBase != "" {
 		pcsBase = strings.TrimRight(opt.PCSBase, "/")
 	}
-	hc := opt.HTTPClient
-	if hc == nil {
-		hc = httpx.NewClient(20 * time.Second)
-	}
-	credsFn := DefaultCredentials
-	if opt.Credentials != nil {
-		fixed := *opt.Credentials
-		credsFn = func() Credentials { return fixed }
-	}
+	hc, credsFn := resolveClientDeps(opt.HTTPClient, opt.Credentials)
 	return &baiduClient{
-		webBase:     webBase,
-		pcsBase:     pcsBase,
-		httpClient:  hc,
-		credsFn:     credsFn,
-		randskCache: map[string]cachedStoken{},
+		webBase:    webBase,
+		pcsBase:    pcsBase,
+		httpClient: hc,
+		credsFn:    credsFn,
 	}
 }
 
@@ -119,12 +106,33 @@ func baiduShortURL(shareID string) string {
 	return s
 }
 
-func baiduSharePageURL(shareID string) string {
+func baiduFullShareID(shareID string) string {
 	s := strings.TrimSpace(shareID)
 	if !strings.HasPrefix(s, "1") {
-		s = "1" + s
+		return "1" + s
 	}
-	return baiduWebBase + "/s/" + s
+	return s
+}
+
+func baiduSharePageURL(shareID string) string {
+	return baiduWebBase + "/s/" + baiduFullShareID(shareID)
+}
+
+func randskCookie(randsk string) string {
+	if randsk == "" {
+		return ""
+	}
+	return "BDCLND=" + randsk
+}
+
+func baiduQuery(extra map[string]string) url.Values {
+	q := url.Values{
+		"web": {"1"}, "app_id": {baiduWebAppID}, "channel": {"chunlei"}, "clienttype": {"0"},
+	}
+	for k, v := range extra {
+		q.Set(k, v)
+	}
+	return q
 }
 
 func (c *baiduClient) doReq(ctx context.Context, method, fullURL string, form url.Values, referer, ua, extraCookie string, needAuth bool) ([]byte, []*http.Cookie, int, error) {
@@ -198,36 +206,39 @@ func (c *baiduClient) doReq(ctx context.Context, method, fullURL string, form ur
 	return raw, resp.Cookies(), resp.StatusCode, nil
 }
 
+func (c *baiduClient) doJSON(ctx context.Context, method, fullURL string, form url.Values, referer, ua, extraCookie string, needAuth bool, out any, parseErrFmt string) ([]*http.Cookie, error) {
+	raw, cookies, _, err := c.doReq(ctx, method, fullURL, form, referer, ua, extraCookie, needAuth)
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		if parseErrFmt != "" {
+			return nil, fmt.Errorf(parseErrFmt, err)
+		}
+		return nil, err
+	}
+	return cookies, nil
+}
+
 func (c *baiduClient) ensureBDSToken(ctx context.Context) (string, error) {
 	cookie, err := c.cookie()
 	if err != nil {
 		return "", err
 	}
-	c.mu.Lock()
-	if c.bdstokenKey == cookie && c.bdstoken != "" && time.Now().Before(c.bdstokenExp) {
-		tok := c.bdstoken
-		c.mu.Unlock()
+	if tok, ok := c.bdstokenCache.get(cookie); ok {
 		return tok, nil
 	}
-	c.mu.Unlock()
 
 	endpoint := c.webBase + "/api/gettemplatevariable?fields=" + url.QueryEscape(`["bdstoken"]`) + "&" + baiduCommonArgs
-	raw, _, _, err := c.doReq(ctx, http.MethodGet, endpoint, nil, baiduReferer, baiduWebUA, "", true)
-	if err != nil {
-		return "", err
-	}
 	var resp struct {
 		Errno  int             `json:"errno"`
 		Result json.RawMessage `json:"result"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return "", fmt.Errorf("解析百度网盘授权状态失败：%w", err)
+	if _, err := c.doJSON(ctx, http.MethodGet, endpoint, nil, baiduReferer, baiduWebUA, "", true, &resp, "解析百度网盘授权状态失败：%w"); err != nil {
+		return "", err
 	}
 	if resp.Errno == -6 {
-		return "", &AuthRequiredError{
-			Provider: ProviderBaidu,
-			Reason:   "百度网盘登录状态无效或已过期，请重新登录",
-		}
+		return "", &AuthRequiredError{Provider: ProviderBaidu, Reason: "百度网盘登录状态无效或已过期，请重新登录"}
 	}
 	if resp.Errno != 0 {
 		return "", fmt.Errorf("获取百度网盘令牌失败（错误码 %d）", resp.Errno)
@@ -236,17 +247,10 @@ func (c *baiduClient) ensureBDSToken(ctx context.Context) (string, error) {
 		BDSToken string `json:"bdstoken"`
 	}
 	if err := json.Unmarshal(resp.Result, &result); err != nil || strings.TrimSpace(result.BDSToken) == "" {
-		return "", &AuthRequiredError{
-			Provider: ProviderBaidu,
-			Reason:   "百度网盘登录状态无效或已过期，请重新登录",
-		}
+		return "", &AuthRequiredError{Provider: ProviderBaidu, Reason: "百度网盘登录状态无效或已过期，请重新登录"}
 	}
 	tok := strings.TrimSpace(result.BDSToken)
-	c.mu.Lock()
-	c.bdstokenKey = cookie
-	c.bdstoken = tok
-	c.bdstokenExp = time.Now().Add(10 * time.Minute)
-	c.mu.Unlock()
+	c.bdstokenCache.set(cookie, tok, 10*time.Minute)
 	return tok, nil
 }
 
@@ -270,31 +274,21 @@ func (c *baiduClient) verifyShare(ctx context.Context, shareID, passcode string)
 	}
 	surl := baiduShortURL(shareID)
 	key := surl + "\x00" + passcode
-	c.mu.Lock()
-	if cached, ok := c.randskCache[key]; ok && time.Now().Before(cached.expires) {
-		c.mu.Unlock()
-		return cached.token, nil
+	if tok, ok := c.randskCache.get(key); ok {
+		return tok, nil
 	}
-	c.mu.Unlock()
 
 	endpoint := fmt.Sprintf("%s/share/verify?surl=%s&t=%d&%s", c.webBase, url.QueryEscape(surl), time.Now().UnixMilli(), baiduCommonArgs)
-	form := url.Values{
-		"pwd":       {passcode},
-		"vcode":     {""},
-		"vcode_str": {""},
-	}
+	form := url.Values{"pwd": {passcode}, "vcode": {""}, "vcode_str": {""}}
 	referer := c.webBase + "/share/init?surl=" + url.QueryEscape(surl)
-	raw, cookies, _, err := c.doReq(ctx, http.MethodPost, endpoint, form, referer, baiduWebUA, "", false)
-	if err != nil {
-		return "", err
-	}
 	var resp struct {
 		Errno  int    `json:"errno"`
 		Randsk string `json:"randsk"`
 		ErrMsg string `json:"err_msg"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return "", fmt.Errorf("解析百度网盘分享验证响应失败：%w", err)
+	cookies, err := c.doJSON(ctx, http.MethodPost, endpoint, form, referer, baiduWebUA, "", false, &resp, "解析百度网盘分享验证响应失败：%w")
+	if err != nil {
+		return "", err
 	}
 	if resp.Errno != 0 {
 		return "", baiduShareErrno(resp.Errno, resp.ErrMsg)
@@ -309,9 +303,7 @@ func (c *baiduClient) verifyShare(ctx context.Context, shareID, passcode string)
 		}
 	}
 	if randsk != "" {
-		c.mu.Lock()
-		c.randskCache[key] = cachedStoken{token: randsk, expires: time.Now().Add(10 * time.Minute)}
-		c.mu.Unlock()
+		c.randskCache.set(key, randsk, 10*time.Minute)
 	}
 	return randsk, nil
 }
@@ -365,17 +357,9 @@ type baiduShareEntry struct {
 }
 
 func (c *baiduClient) listSharePage(ctx context.Context, surl, randsk, shareID, uk, dir string, root bool, page int) (outShareID, outUK string, list []baiduShareEntry, err error) {
-	q := url.Values{
-		"web":        {"1"},
-		"app_id":     {baiduWebAppID},
-		"channel":    {"chunlei"},
-		"clienttype": {"0"},
-		"shorturl":   {surl},
-		"page":       {strconv.Itoa(page)},
-		"num":        {"100"},
-		"order":      {"name"},
-		"desc":       {"0"},
-	}
+	q := baiduQuery(map[string]string{
+		"shorturl": surl, "page": strconv.Itoa(page), "num": "100", "order": "name", "desc": "0",
+	})
 	if root {
 		q.Set("root", "1")
 	} else {
@@ -388,15 +372,6 @@ func (c *baiduClient) listSharePage(ctx context.Context, surl, randsk, shareID, 
 	if uk != "" {
 		q.Set("uk", uk)
 	}
-	extraCookie := ""
-	if randsk != "" {
-		extraCookie = "BDCLND=" + randsk
-	}
-	endpoint := c.webBase + "/share/list?" + q.Encode()
-	raw, _, _, err := c.doReq(ctx, http.MethodGet, endpoint, nil, baiduSharePageURL(surl), baiduWebUA, extraCookie, false)
-	if err != nil {
-		return "", "", nil, err
-	}
 	var resp struct {
 		Errno    int               `json:"errno"`
 		ErrMsg   string            `json:"err_msg"`
@@ -405,8 +380,8 @@ func (c *baiduClient) listSharePage(ctx context.Context, surl, randsk, shareID, 
 		UK       baiduFlexID       `json:"uk"`
 		List     []baiduShareEntry `json:"list"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return "", "", nil, fmt.Errorf("解析百度网盘分享目录失败：%w", err)
+	if _, err := c.doJSON(ctx, http.MethodGet, c.webBase+"/share/list?"+q.Encode(), nil, baiduSharePageURL(surl), baiduWebUA, randskCookie(randsk), false, &resp, "解析百度网盘分享目录失败：%w"); err != nil {
+		return "", "", nil, err
 	}
 	if resp.Errno != 0 {
 		return "", "", nil, baiduShareErrno(resp.Errno, resp.ErrMsg)
@@ -419,15 +394,7 @@ func (c *baiduClient) listSharePage(ctx context.Context, surl, randsk, shareID, 
 }
 
 func (c *baiduClient) scrapeShareMeta(ctx context.Context, shareID, randsk string) (sid, uk string) {
-	extraCookie := ""
-	if randsk != "" {
-		extraCookie = "BDCLND=" + randsk
-	}
-	s := strings.TrimSpace(shareID)
-	if !strings.HasPrefix(s, "1") {
-		s = "1" + s
-	}
-	raw, _, _, err := c.doReq(ctx, http.MethodGet, c.webBase+"/s/"+url.PathEscape(s), nil, baiduReferer, baiduWebUA, extraCookie, false)
+	raw, _, _, err := c.doReq(ctx, http.MethodGet, c.webBase+"/s/"+url.PathEscape(baiduFullShareID(shareID)), nil, baiduReferer, baiduWebUA, randskCookie(randsk), false)
 	if err != nil {
 		return "", ""
 	}
@@ -441,6 +408,19 @@ func (c *baiduClient) scrapeShareMeta(ctx context.Context, shareID, randsk strin
 	return sid, uk
 }
 
+func (c *baiduClient) fillShareMeta(ctx context.Context, refShareID, randsk, shareID, uk string) (string, string) {
+	if shareID == "" || uk == "" {
+		s2, u2 := c.scrapeShareMeta(ctx, refShareID, randsk)
+		if shareID == "" {
+			shareID = s2
+		}
+		if uk == "" {
+			uk = u2
+		}
+	}
+	return shareID, uk
+}
+
 // ExpandShare recursively lists video files inside a Baidu Netdisk share.
 func (c *baiduClient) ExpandShare(ctx context.Context, ref ShareRef) ([]FileItem, error) {
 	randsk, err := c.verifyShare(ctx, ref.ShareID, ref.Passcode)
@@ -452,15 +432,7 @@ func (c *baiduClient) ExpandShare(ctx context.Context, ref ShareRef) ([]FileItem
 	if err != nil {
 		return nil, err
 	}
-	if shareID == "" || uk == "" {
-		s2, u2 := c.scrapeShareMeta(ctx, ref.ShareID, randsk)
-		if shareID == "" {
-			shareID = s2
-		}
-		if uk == "" {
-			uk = u2
-		}
-	}
+	shareID, uk = c.fillShareMeta(ctx, ref.ShareID, randsk, shareID, uk)
 	metaToken := ""
 	if shareID != "" && uk != "" {
 		metaToken = shareID + ":" + uk
@@ -519,9 +491,7 @@ func (c *baiduClient) ExpandShare(ctx context.Context, ref ShareRef) ([]FileItem
 	if len(files) == 0 {
 		return nil, fmt.Errorf("此百度网盘分享中没有找到可播放的视频文件")
 	}
-	sort.SliceStable(files, func(i, j int) bool {
-		return NaturalLess(files[i].Name, files[j].Name)
-	})
+	sortFilesNatural(files)
 	return files, nil
 }
 
@@ -554,15 +524,11 @@ func (c *baiduClient) ensureTempDir(ctx context.Context, bdstoken string) (strin
 		"block_list": {"[]"},
 		"rtype":      {"0"},
 	}
-	raw, _, _, err := c.doReq(ctx, http.MethodPost, endpoint, form, baiduReferer, baiduWebUA, "", true)
-	if err != nil {
-		return "", err
-	}
 	var resp struct {
 		Errno int `json:"errno"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return "", fmt.Errorf("创建百度网盘临时目录失败：%w", err)
+	if _, err := c.doJSON(ctx, http.MethodPost, endpoint, form, baiduReferer, baiduWebUA, "", true, &resp, "创建百度网盘临时目录失败：%w"); err != nil {
+		return "", err
 	}
 	// errno -8 means directory already exists.
 	if resp.Errno != 0 && resp.Errno != -8 {
@@ -605,15 +571,7 @@ func (c *baiduClient) transferShareFile(ctx context.Context, item FileItem, bdst
 		if err != nil {
 			return "", "", err
 		}
-		if shareID == "" || uk == "" {
-			s2, u2 := c.scrapeShareMeta(ctx, item.ShareID, randsk)
-			if shareID == "" {
-				shareID = s2
-			}
-			if uk == "" {
-				uk = u2
-			}
-		}
+		shareID, uk = c.fillShareMeta(ctx, item.ShareID, randsk, shareID, uk)
 		if shareID == "" || uk == "" {
 			return "", "", fmt.Errorf("无法获取百度网盘分享元数据（shareid/uk）")
 		}
@@ -621,10 +579,7 @@ func (c *baiduClient) transferShareFile(ctx context.Context, item FileItem, bdst
 
 	endpoint := fmt.Sprintf("%s/share/transfer?shareid=%s&from=%s&ondup=newcopy&async=1&%s&bdstoken=%s",
 		c.webBase, url.QueryEscape(shareID), url.QueryEscape(uk), baiduCommonArgs, url.QueryEscape(bdstoken))
-	form := url.Values{
-		"fsidlist": {"[" + item.FileID + "]"},
-		"path":     {tempDir},
-	}
+	form := url.Values{"fsidlist": {"[" + item.FileID + "]"}, "path": {tempDir}}
 	if randsk != "" {
 		sekey := randsk
 		if unescaped, uerr := url.QueryUnescape(randsk); uerr == nil && unescaped != "" {
@@ -632,11 +587,7 @@ func (c *baiduClient) transferShareFile(ctx context.Context, item FileItem, bdst
 		}
 		form.Set("sekey", sekey)
 	}
-	extraCookie := ""
-	if randsk != "" {
-		extraCookie = "BDCLND=" + randsk
-	}
-	raw, _, _, err := c.doReq(ctx, http.MethodPost, endpoint, form, baiduSharePageURL(item.ShareID), baiduWebUA, extraCookie, true)
+	raw, _, _, err := c.doReq(ctx, http.MethodPost, endpoint, form, baiduSharePageURL(item.ShareID), baiduWebUA, randskCookie(randsk), true)
 	if err != nil {
 		return "", "", fmt.Errorf("转存百度网盘文件失败：%w", err)
 	}
@@ -717,26 +668,14 @@ func (c *baiduClient) deletePaths(ctx context.Context, paths []string, bdstoken 
 }
 
 func (c *baiduClient) listDirFiles(ctx context.Context, dirPath string) ([]baiduShareEntry, error) {
-	q := url.Values{
-		"dir":        {dirPath},
-		"order":      {"time"},
-		"desc":       {"1"},
-		"num":        {"100"},
-		"page":       {"1"},
-		"web":        {"1"},
-		"app_id":     {baiduWebAppID},
-		"channel":    {"chunlei"},
-		"clienttype": {"0"},
-	}
-	raw, _, _, err := c.doReq(ctx, http.MethodGet, c.webBase+"/api/list?"+q.Encode(), nil, baiduReferer, baiduWebUA, "", true)
-	if err != nil {
-		return nil, err
-	}
+	q := baiduQuery(map[string]string{
+		"dir": dirPath, "order": "time", "desc": "1", "num": "100", "page": "1",
+	})
 	var resp struct {
 		Errno int               `json:"errno"`
 		List  []baiduShareEntry `json:"list"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if _, err := c.doJSON(ctx, http.MethodGet, c.webBase+"/api/list?"+q.Encode(), nil, baiduReferer, baiduWebUA, "", true, &resp, ""); err != nil {
 		return nil, err
 	}
 	if resp.Errno == -9 {
@@ -791,10 +730,6 @@ func (c *baiduClient) locateDownload(ctx context.Context, savedPath string) (str
 		"clienttype": {"17"},
 		"path":       {savedPath},
 	}
-	raw, _, _, err := c.doReq(ctx, http.MethodGet, c.pcsBase+"/rest/2.0/pcs/file?"+q.Encode(), nil, baiduReferer, baiduLocateUA, "", true)
-	if err != nil {
-		return "", err
-	}
 	var resp struct {
 		ErrorCode int    `json:"error_code"`
 		ErrorMsg  string `json:"error_msg"`
@@ -802,7 +737,7 @@ func (c *baiduClient) locateDownload(ctx context.Context, savedPath string) (str
 			URL string `json:"url"`
 		} `json:"urls"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if _, err := c.doJSON(ctx, http.MethodGet, c.pcsBase+"/rest/2.0/pcs/file?"+q.Encode(), nil, baiduReferer, baiduLocateUA, "", true, &resp, ""); err != nil {
 		return "", err
 	}
 	if resp.ErrorCode != 0 {
@@ -850,18 +785,7 @@ func (c *baiduClient) filemetasDlink(ctx context.Context, savedPath, savedFsID s
 			return "", "", 0, fmt.Errorf("未在临时目录中找到已转存的百度网盘文件")
 		}
 	}
-	q := url.Values{
-		"dlink":      {"1"},
-		"fsids":      {"[" + savedFsID + "]"},
-		"web":        {"1"},
-		"app_id":     {baiduWebAppID},
-		"channel":    {"chunlei"},
-		"clienttype": {"0"},
-	}
-	raw, _, _, err := c.doReq(ctx, http.MethodGet, c.webBase+"/api/filemetas?"+q.Encode(), nil, baiduReferer, baiduWebUA, "", true)
-	if err != nil {
-		return "", "", 0, err
-	}
+	q := baiduQuery(map[string]string{"dlink": "1", "fsids": "[" + savedFsID + "]"})
 	var resp struct {
 		Errno int `json:"errno"`
 		Info  []struct {
@@ -870,7 +794,7 @@ func (c *baiduClient) filemetasDlink(ctx context.Context, savedPath, savedFsID s
 			Size     int64  `json:"size"`
 		} `json:"info"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if _, err := c.doJSON(ctx, http.MethodGet, c.webBase+"/api/filemetas?"+q.Encode(), nil, baiduReferer, baiduWebUA, "", true, &resp, ""); err != nil {
 		return "", "", 0, err
 	}
 	if resp.Errno != 0 {
@@ -939,20 +863,6 @@ func (c *baiduClient) ResolvePlayback(ctx context.Context, item FileItem) (catal
 		"Referer":    baiduReferer,
 		"Cookie":     cookie,
 	}
-	stream := catalog.Stream{
-		Label:          "原画 " + ContainerLabel(filename),
-		Quality:        "original",
-		URL:            streamURL,
-		Headers:        headers,
-		Filename:       filename,
-		NativePlayable: IsNativePlayableFilename(filename),
-		IsOriginal:     true,
-		Size:           size,
-	}
-	return catalog.Playback{
-		URL:      stream.URL,
-		Headers:  maps.Clone(headers),
-		Filename: stream.Filename,
-		Streams:  []catalog.Stream{stream},
-	}, nil
+	stream := newOriginalStream(streamURL, filename, size, headers)
+	return buildPlayback([]catalog.Stream{stream}, "auto"), nil
 }

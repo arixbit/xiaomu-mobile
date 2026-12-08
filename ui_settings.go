@@ -95,21 +95,25 @@ type settingsState struct {
 	updateCancel   func()
 }
 
+func (s *shell) fetchConfigsWithCounts() ([]store.Config, map[int64]int, error) {
+	configs, err := s.svc.Configs()
+	counts := map[int64]int{}
+	for _, cfg := range configs {
+		if sites, serr := s.svc.Sites(cfg.ID); serr == nil {
+			counts[cfg.ID] = len(sites)
+		}
+	}
+	return configs, counts, err
+}
+
 func (s *shell) loadSettings() {
 	s.settings.loading = true
 	s.settings.err = ""
 	go func() {
-		configs, err := s.svc.Configs()
+		configs, counts, err := s.fetchConfigsWithCounts()
 		liveSources, _ := s.svc.LiveSources()
 		panStates := s.svc.PanProviders()
-		counts := map[int64]int{}
-		for _, cfg := range configs {
-			if sites, serr := s.svc.Sites(cfg.ID); serr == nil {
-				counts[cfg.ID] = len(sites)
-			}
-		}
-		var protect, autoNext bool
-		autoNext = true
+		protect, autoNext := false, true
 		size := danmakuDefaultSize
 		density, quality := "", ""
 		if s.svc != nil {
@@ -140,13 +144,7 @@ func (s *shell) loadSettings() {
 
 func (s *shell) reloadConfigs() {
 	go func() {
-		configs, err := s.svc.Configs()
-		counts := map[int64]int{}
-		for _, cfg := range configs {
-			if sites, serr := s.svc.Sites(cfg.ID); serr == nil {
-				counts[cfg.ID] = len(sites)
-			}
-		}
+		configs, counts, err := s.fetchConfigsWithCounts()
 		s.update(func() {
 			if err == nil {
 				s.settings.configs = configRowsOf(configs)
@@ -378,12 +376,7 @@ func (s *shell) sourcesSheet(c *ui.Context) {
 			ui.Text(c, s.settings.notice).FontSize(13).TextColor(colAccentLt)
 		}
 		if s.settings.err != "" {
-			ui.Column(c).Gap(10).Children(func() {
-				ui.Text(c, s.settings.err).FontSize(14).TextColor(colMuted)
-				if ui.Button(c, "重试").Clicked() {
-					s.loadSettings()
-				}
-			})
+			retryBlock(c, s.settings.err, 0, 0, s.loadSettings)
 		}
 		ui.Text(c, "点播配置").FontSize(13).TextColor(colMuted)
 		if len(s.settings.configs) == 0 && s.settings.err == "" {
@@ -521,54 +514,22 @@ func (s *shell) configOptRow(c *ui.Context, row configRow) {
 }
 
 func (s *shell) importSheet(c *ui.Context) {
-	sheetShell(c, "导入配置", func() { s.settings.sheet = setSheetNone }, func() {
-		fieldLabel(c, "配置地址（粘贴链接）")
-		in := fieldInput(c, &s.settings.importURL, "https://…/config.json")
-		in.Keyboard(ui.KeyboardURL).ReturnKey(ui.ReturnGo)
-		if ghostButton(c, "📋 从剪贴板粘贴").Clicked() {
-			s.pasteInto(&s.settings.importURL)
-		}
-		if ghostButton(c, "📷 扫码导入").Clicked() {
-			s.openScan(false)
-		}
-		label := "导入"
-		if s.settings.importing {
-			label = "导入中…"
-		}
-		if accentButton(c, label).Clicked() || in.Submitted() {
-			s.startImport()
-		}
-		if s.settings.notice != "" {
-			ui.Text(c, s.settings.notice).FontSize(13).TextColor(colAccentLt)
-		}
-		ui.Text(c, "小幕不内置、不推荐任何配置。导入谁的配置就运行谁的代码（JS/jar 蜘蛛同理），只用你信得过的。").
-			FontSize(12).TextColor(colMuted)
+	s.urlImportSheet(c, urlImportSheetOpts{
+		title: "导入配置", label: "配置地址（粘贴链接）", placeholder: "https://…/config.json",
+		dst: &s.settings.importURL, busy: s.settings.importing, showScan: true,
+		errText: s.settings.notice,
+		hint:    "小幕不内置、不推荐任何配置。导入谁的配置就运行谁的代码（JS/jar 蜘蛛同理），只用你信得过的。",
+		onClose: func() { s.settings.sheet = setSheetNone }, onSubmit: s.startImport,
 	})
 }
 
 func (s *shell) importLiveSheetSettings(c *ui.Context) {
-	sheetShell(c, "导入直播源", func() { s.settings.sheet = setSheetLiveSources }, func() {
-		fieldLabel(c, "直播源地址（M3U / TXT 频道表链接）")
-		in := fieldInput(c, &s.settings.importLiveURL, "https://…/channels.m3u")
-		in.Keyboard(ui.KeyboardURL).ReturnKey(ui.ReturnGo)
-		if ghostButton(c, "📋 从剪贴板粘贴").Clicked() {
-			s.pasteInto(&s.settings.importLiveURL)
-		}
-		if ghostButton(c, "📷 扫码导入").Clicked() {
-			s.openScan(true)
-		}
-		label := "导入"
-		if s.settings.importingLive {
-			label = "导入中…"
-		}
-		if accentButton(c, label).Clicked() || in.Submitted() {
-			s.startSettingsLiveImport()
-		}
-		if s.settings.importLiveError != "" {
-			ui.Text(c, s.settings.importLiveError).FontSize(13).TextColor(colAccentLt)
-		}
-		ui.Text(c, "启用的直播源会一起显示在直播页。").
-			FontSize(12).TextColor(colMuted)
+	s.urlImportSheet(c, urlImportSheetOpts{
+		title: "导入直播源", label: "直播源地址（M3U / TXT 频道表链接）", placeholder: "https://…/channels.m3u",
+		dst: &s.settings.importLiveURL, busy: s.settings.importingLive, showScan: true, scanLive: true,
+		errText: s.settings.importLiveError,
+		hint:    "启用的直播源会一起显示在直播页。",
+		onClose: func() { s.settings.sheet = setSheetLiveSources }, onSubmit: s.startSettingsLiveImport,
 	})
 }
 
@@ -752,10 +713,7 @@ func (s *shell) panPage(c *ui.Context) {
 			ui.Text(c, "网盘账号").FontSize(17).Bold().TextColor(colText)
 		})
 		ui.Text(c, "登录后可播放对应网盘里的视频，授权只保存在本机。").FontSize(12).TextColor(colMuted).Padding(2, 16, 8, 16)
-		if s.settings.notice != "" {
-			ui.Text(c, s.settings.notice).FontSize(13).TextColor(colAccentLt).
-				Background(colAccentSft).Radius(8).Padding(8, 12).Margin(0, 16, 8, 16)
-		}
+		noticeBanner(c, s.settings.notice, 0, 8)
 		pageScroll(c).Children(func() {
 			ui.Column(c).FillWidth().Padding(0, 0, 16, 0).Children(func() {
 				menuCard(c, func() {

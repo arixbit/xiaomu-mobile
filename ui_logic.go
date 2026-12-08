@@ -234,26 +234,23 @@ func latencyText(d time.Duration) string {
 // failureText turns the six frozen error classes into one human
 // sentence for the page. The original error text is kept out of the
 // UI (it stays in the log via the aggregation layer).
+var failureClassTexts = map[library.Class]string{
+	library.ClassTimeout:     "这个源响应超时，换个源试试",
+	library.ClassNetwork:     "连不上这个源，检查网络或换个源",
+	library.ClassParse:       "这个源返回的内容看不懂，可能已失效",
+	library.ClassUnsupported: "这个源的类型暂时不支持",
+	library.ClassAuth:        "这个源需要先登录",
+	library.ClassPlatform:    "这个源在这个系统上用不了",
+}
+
 func failureText(f *library.Failure) string {
 	if f == nil {
 		return ""
 	}
-	switch f.Class {
-	case library.ClassTimeout:
-		return "这个源响应超时，换个源试试"
-	case library.ClassNetwork:
-		return "连不上这个源，检查网络或换个源"
-	case library.ClassParse:
-		return "这个源返回的内容看不懂，可能已失效"
-	case library.ClassUnsupported:
-		return "这个源的类型暂时不支持"
-	case library.ClassAuth:
-		return "这个源需要先登录"
-	case library.ClassPlatform:
-		return "这个源在这个系统上用不了"
-	default:
-		return "这个源没返回结果"
+	if msg, ok := failureClassTexts[f.Class]; ok {
+		return msg
 	}
+	return "这个源没返回结果"
 }
 
 // searchEmptyText is the whole-search failure line (no config yet,
@@ -624,8 +621,7 @@ func playButtonLabel(episodeName string, episodeIndex int, isResume bool) string
 	return "播放" + label
 }
 
-// detailErrorText is the detail page's load failure line.
-func detailErrorText(err error) string {
+func classifiedErrorText(err error, fallback string) string {
 	if err == nil {
 		return ""
 	}
@@ -633,7 +629,12 @@ func detailErrorText(err error) string {
 	if errors.As(err, &failure) {
 		return failureText(failure)
 	}
-	return "详情没拉到，检查网络后重试"
+	return fallback
+}
+
+// detailErrorText is the detail page's load failure line.
+func detailErrorText(err error) string {
+	return classifiedErrorText(err, "详情没拉到，检查网络后重试")
 }
 
 // --- 播放页 ---
@@ -663,14 +664,7 @@ func rateLabel(rate float64) string {
 // else (proxy, player engine) gets the plain network line — the
 // raw error stays in the log.
 func playerErrorText(err error) string {
-	if err == nil {
-		return ""
-	}
-	var failure *library.Failure
-	if errors.As(err, &failure) {
-		return failureText(failure)
-	}
-	return "播放失败，检查网络后重试"
+	return classifiedErrorText(err, "播放失败，检查网络后重试")
 }
 
 // danmakuPrefs is the player page's display-settings snapshot,

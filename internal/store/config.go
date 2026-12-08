@@ -53,7 +53,7 @@ type Site struct {
 const configCols = `id, name, url, enabled, sort_order, is_current, notice,
 	last_loaded_at, last_error, COALESCE(deleted_at, 0), created_at, updated_at`
 
-func scanConfig(row interface{ Scan(...any) error }) (Config, error) {
+func scanConfig(row sqlScanner) (Config, error) {
 	var c Config
 	var enabled, current int
 	err := row.Scan(&c.ID, &c.Name, &c.URL, &enabled, &c.SortOrder, &current,
@@ -66,7 +66,7 @@ func scanConfig(row interface{ Scan(...any) error }) (Config, error) {
 const siteCols = `id, config_id, site_key, name, type, kind, api, ext, jar,
 	searchable, enabled, missing, sort_order, created_at, updated_at`
 
-func scanSite(row interface{ Scan(...any) error }) (Site, error) {
+func scanSite(row sqlScanner) (Site, error) {
 	var s Site
 	var searchable, enabled, missing int
 	err := row.Scan(&s.ID, &s.ConfigID, &s.SiteKey, &s.Name, &s.Type, &s.Kind,
@@ -168,15 +168,8 @@ func (s *Store) DeleteConfig(id int64) error {
 				return err
 			}
 		}
-		res, err := tx.Exec(`UPDATE configs SET deleted_at = ?, is_current = 0, updated_at = ?
+		return execOne(tx, `UPDATE configs SET deleted_at = ?, is_current = 0, updated_at = ?
 			WHERE id = ? AND deleted_at IS NULL`, now, now, id)
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return ErrNotFound
-		}
-		return nil
 	})
 }
 
@@ -187,14 +180,7 @@ func (s *Store) SetCurrentConfig(id int64) error {
 		if _, err := tx.Exec("UPDATE configs SET is_current = 0 WHERE is_current = 1"); err != nil {
 			return err
 		}
-		res, err := tx.Exec("UPDATE configs SET is_current = 1, updated_at = ? WHERE id = ? AND deleted_at IS NULL", s.nowUnix(), id)
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return ErrNotFound
-		}
-		return nil
+		return execOne(tx, "UPDATE configs SET is_current = 1, updated_at = ? WHERE id = ? AND deleted_at IS NULL", s.nowUnix(), id)
 	})
 }
 
@@ -211,33 +197,13 @@ func (s *Store) CurrentConfig() (Config, error) {
 
 // ListConfigs returns non-deleted configs in display order.
 func (s *Store) ListConfigs() ([]Config, error) {
-	rows, err := s.db.Query("SELECT " + configCols + " FROM configs WHERE deleted_at IS NULL ORDER BY sort_order, id")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Config
-	for rows.Next() {
-		c, err := scanConfig(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, c)
-	}
-	return out, rows.Err()
+	return queryAll(s.db, scanConfig, "SELECT "+configCols+" FROM configs WHERE deleted_at IS NULL ORDER BY sort_order, id")
 }
 
 // SetConfigEnabled toggles whether a config participates in fan-out.
 func (s *Store) SetConfigEnabled(id int64, enabled bool) error {
-	res, err := s.db.Exec("UPDATE configs SET enabled = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
+	return execOne(s.db, "UPDATE configs SET enabled = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
 		boolInt(enabled), s.nowUnix(), id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
 }
 
 // RecordConfigError stores the latest fetch failure reason for display.
@@ -317,31 +283,10 @@ func (s *Store) ListSites(configID int64, includeMissing bool) ([]Site, error) {
 	if !includeMissing {
 		q += " AND missing = 0"
 	}
-	q += " ORDER BY sort_order, id"
-	rows, err := s.db.Query(q, configID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Site
-	for rows.Next() {
-		site, err := scanSite(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, site)
-	}
-	return out, rows.Err()
+	return queryAll(s.db, scanSite, q+" ORDER BY sort_order, id", configID)
 }
 
 // SetSiteEnabled toggles a site's user enabled flag.
 func (s *Store) SetSiteEnabled(id int64, enabled bool) error {
-	res, err := s.db.Exec("UPDATE sites SET enabled = ?, updated_at = ? WHERE id = ?", boolInt(enabled), s.nowUnix(), id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return execOne(s.db, "UPDATE sites SET enabled = ?, updated_at = ? WHERE id = ?", boolInt(enabled), s.nowUnix(), id)
 }
