@@ -40,20 +40,22 @@ const (
 
 type playerState struct {
 	// What is playing (VOD).
-	title      string
-	pic        string
-	detail     catalog.Detail
-	sources    []detailSource
-	srcIdx     int
-	lineIdx    int
-	epIdx      int
-	epsOpen    bool
-	srcOpen    bool
-	lineOpen   bool
-	epRevealed int
-	epScroll   ui.ScrollState
-	fav        bool
-	fromTab    int
+	title              string
+	pic                string
+	detail             catalog.Detail
+	sources            []detailSource
+	srcIdx             int
+	lineIdx            int
+	epIdx              int
+	epsOpen            bool
+	srcOpen            bool
+	lineOpen           bool
+	epRevealed         int
+	epScroll           ui.ScrollState
+	fav                bool
+	fromTab            int
+	resumeLookupCancel context.CancelFunc
+	closing            bool
 
 	// Live playback (no episodes, no history, no danmaku match).
 	live     bool
@@ -323,7 +325,7 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 	player.OnState(func(st videoplayer.State) {
 		// OnState runs on the UI thread. Invalidate coalesces status changes
 		// with the frame already requested by controls or danmaku.
-		if s.player != p || p.player != player {
+		if s.player != p || p.player != player || p.closing {
 			return
 		}
 		// Android can accept Pause only after preparation, which also starts autoplay.
@@ -342,6 +344,9 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 		}
 		now := time.Now()
 		prev := p.vp
+		if st.Ready && !prev.Ready && !p.live {
+			go prepareResumeFrame()
+		}
 		wasBuffering := p.playRequested() && !p.bufferAfter.IsZero() && !now.Before(p.bufferAfter)
 		p.updatePlaybackProgress(st, now)
 		p.updateScreenAwake(p.playRequested() && !s.playbackInactive, mygo.Power.KeepAwake)
@@ -386,7 +391,7 @@ func (s *shell) advanceEpisode(p *playerState) {
 // preserved it in p.startPos.
 func (s *shell) switchPlayerEpisode(idx int) {
 	p := s.player
-	if p == nil || p.live || p.needsSourceDetail {
+	if p == nil || p.closing || p.live || p.needsSourceDetail {
 		return
 	}
 	s.teardownEngine(p)
@@ -400,7 +405,7 @@ func (s *shell) switchPlayerEpisode(idx int) {
 // desktop rule); the detail reloads from the new source.
 func (s *shell) switchPlayerSource(idx int) {
 	p := s.player
-	if p == nil || p.live || idx == p.srcIdx || idx < 0 || idx >= len(p.sources) {
+	if p == nil || p.closing || p.live || idx == p.srcIdx || idx < 0 || idx >= len(p.sources) {
 		return
 	}
 	p.srcIdx = idx
@@ -462,13 +467,17 @@ func (p *playerState) canRecordPosition() bool {
 // teardownEngine stops the engine, flushes history and unmounts
 // the proxy session (player first, per playback.Opened's contract).
 func (s *shell) teardownEngine(p *playerState) {
+	s.teardownEngineWithThumbnail(p, nil)
+}
+
+func (s *shell) teardownEngineWithThumbnail(p *playerState, thumbnail []byte) {
 	p.pictureInput = pictureGesture{}
 	p.bufferAfter = time.Time{}
 	p.bufferSpeed = bufferDownloadSample{}
 	p.updateScreenAwake(false, mygo.Power.KeepAwake)
 	if p.recorder != nil {
 		if p.canRecordPosition() {
-			p.recorder.Finish(p.vp.Position.Seconds(), p.vp.Duration.Seconds(), p.vp.Ended)
+			p.recorder.FinishWithThumbnail(p.vp.Position.Seconds(), p.vp.Duration.Seconds(), p.vp.Ended, thumbnail)
 		}
 		p.recorder = nil
 	}
@@ -495,13 +504,38 @@ func (p *playerState) updateScreenAwake(awake bool, keepAwake func(string, bool)
 
 func (s *shell) closePlayer() {
 	p := s.player
-	if p == nil {
+	if p == nil || p.closing {
 		return
 	}
+	p.closing = true
+	if p.resumeLookupCancel != nil {
+		p.resumeLookupCancel()
+	}
+	if p.player != nil && p.recorder != nil && p.vp.Ready && p.vp.Error == "" && p.canRecordPosition() &&
+		p.vp.Position > 0 && !p.vp.Ended && mygo.Native("playbackcontrols").Available() {
+		recorder := p.recorder
+		width, height := p.vp.Width, p.vp.Height
+		go func() {
+			frame := captureResumeFrame(width, height)
+			s.update(func() {
+				if s.player == p {
+					if p.recorder != recorder {
+						frame = nil
+					}
+					s.finishClosePlayer(p, frame)
+				}
+			})
+		}()
+		return
+	}
+	s.finishClosePlayer(p, nil)
+}
+
+func (s *shell) finishClosePlayer(p *playerState, thumbnail []byte) {
 	if p.cancel != nil {
 		p.cancel()
 	}
-	s.teardownEngine(p)
+	s.teardownEngineWithThumbnail(p, thumbnail)
 	p.restorePlaybackBrightness()
 	if p.fullscreen {
 		s.exitFullscreen(p)
@@ -1325,6 +1359,9 @@ func (s *shell) playerSources(c *ui.Context, p *playerState) {
 }
 
 func (s *shell) selectPlayerLine(p *playerState, idx int) {
+	if p.closing {
+		return
+	}
 	keep := ""
 	if ep, ok := p.currentEpisode(); ok {
 		keep = ep.Name
@@ -1448,13 +1485,16 @@ func (s *shell) panelBody(c *ui.Context, p *playerState) {
 		line, _ := p.currentLine()
 		if len(line.Episodes) == 0 {
 			ui.Text(c, "这个源没有剧集").FontSize(13).TextColor(colMuted)
-			return
+		} else {
+			ui.Grid(c).Columns(5).Gap(6).FillWidth().Children(func() {
+				for i, ep := range line.Episodes {
+					s.playerEpisodeChip(c.Key(i), p, i, ep.Name, true, true, 0)
+				}
+			})
 		}
-		ui.Grid(c).Columns(5).Gap(6).FillWidth().Children(func() {
-			for i, ep := range line.Episodes {
-				s.playerEpisodeChip(c.Key(i), p, i, ep.Name, true, true, 0)
-			}
-		})
+		if len(p.sources) > 1 || len(p.detail.Sources) > 1 {
+			s.playerSources(c, p)
+		}
 	case panelSpeed:
 		for i, rate := range playerRateCycle {
 			rate := rate

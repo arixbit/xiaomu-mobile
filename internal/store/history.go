@@ -27,7 +27,8 @@ type History struct {
 	Kind       string
 	Name       string
 	Pic        string
-	ConfigID   int64 // 0 = none (NULL)
+	Thumbnail  []byte // local JPEG, loaded only for home cards
+	ConfigID   int64  // 0 = none (NULL)
 	SiteKey    string
 	EntryKey   string
 	VideoID    string
@@ -65,6 +66,10 @@ func scanHistory(row sqlScanner) (History, error) {
 func (s *Store) SaveHistory(h History) error {
 	return s.withTx(func(tx *sql.Tx) error {
 		now := s.nowUnix()
+		var visitOrder int64
+		if err := tx.QueryRow("SELECT COALESCE(MAX(visit_order), 0) + 1 FROM history").Scan(&visitOrder); err != nil {
+			return err
+		}
 		configArg := nullableID(h.ConfigID)
 		var where string
 		var args []any
@@ -87,26 +92,27 @@ func (s *Store) SaveHistory(h History) error {
 			return errors.New("store: unknown history kind " + h.Kind)
 		}
 		res, err := tx.Exec(`UPDATE history SET name = ?, pic = ?, config_id = ?, entry_key = ?,
+			thumbnail = CASE WHEN ? IS NOT NULL THEN ? WHEN episode = ? THEN thumbnail ELSE NULL END,
 			line = ?, episode = ?, position = ?, duration = ?, home_hidden = ?, origin = ?,
-			file_ref = ?, updated_at = ? WHERE `+where,
-			append([]any{h.Name, h.Pic, configArg, h.EntryKey, h.Line, h.Episode,
-				h.Position, h.Duration, boolInt(h.HomeHidden), h.Origin, h.FileRef, now}, args...)...)
+			file_ref = ?, updated_at = ?, visit_order = ? WHERE `+where,
+			append([]any{h.Name, h.Pic, configArg, h.EntryKey, h.Thumbnail, h.Thumbnail, h.Episode, h.Line, h.Episode,
+				h.Position, h.Duration, boolInt(h.HomeHidden), h.Origin, h.FileRef, now, visitOrder}, args...)...)
 		if err != nil {
 			return err
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			if _, err := tx.Exec(`INSERT INTO history
 				(kind, name, pic, config_id, site_key, entry_key, video_id, media_user,
-				 line, episode, position, duration, home_hidden, origin, file_ref, created_at, updated_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				 line, episode, position, duration, home_hidden, origin, file_ref, created_at, updated_at, thumbnail, visit_order)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				h.Kind, h.Name, h.Pic, configArg, h.SiteKey, h.EntryKey, h.VideoID,
 				h.MediaUser, h.Line, h.Episode, h.Position, h.Duration,
-				boolInt(h.HomeHidden), h.Origin, h.FileRef, now, now); err != nil {
+				boolInt(h.HomeHidden), h.Origin, h.FileRef, now, now, h.Thumbnail, visitOrder); err != nil {
 				return err
 			}
 		}
 		_, err = tx.Exec(`DELETE FROM history WHERE id NOT IN
-			(SELECT id FROM history ORDER BY updated_at DESC, id DESC LIMIT ?)`, HistoryLimit)
+			(SELECT id FROM history ORDER BY updated_at DESC, visit_order DESC, id DESC LIMIT ?)`, HistoryLimit)
 		return err
 	})
 }
@@ -119,7 +125,7 @@ func (s *Store) ListHistory(kind string, limit int) ([]History, error) {
 		q += " WHERE kind = ?"
 		args = append(args, kind)
 	}
-	q += " ORDER BY updated_at DESC, id DESC"
+	q += " ORDER BY updated_at DESC, visit_order DESC, id DESC"
 	if limit > 0 {
 		q += " LIMIT ?"
 		args = append(args, limit)
@@ -136,18 +142,43 @@ func (s *Store) ContinueWatching(limit int) ([]History, error) {
 // ContinueWatchingHome includes media history for accounts still connected.
 // The Jellyfin prefix is the same one used to record its playback history.
 func (s *Store) ContinueWatchingHome(limit int) ([]History, error) {
-	return s.continueWatching(` AND (kind != 'media' OR (position > 0 AND EXISTS (
+	rows, err := queryAll(s.db, scanHistory, `SELECT `+historyCols+` FROM history
+		WHERE kind != 'media' OR (position > 0 AND EXISTS (
 		SELECT 1 FROM media_servers AS m
 		WHERE m.enabled = 1 AND m.user_id = history.media_user AND
 			((m.product = 'emby' AND m.server_id = history.site_key) OR
 			 (m.product = 'jellyfin' AND 'jellyfin:' || m.server_id = history.site_key))
-	)))`, nil, limit)
+	)) ORDER BY updated_at DESC, visit_order DESC, id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool)
+	result := rows[:0]
+	for _, h := range rows {
+		if key := NameKey(h.Name); h.Kind == HistoryKindSite && key != "" {
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+		}
+		if h.HomeHidden || h.Duration > 0 && h.Position >= h.Duration-HistoryEndSlackSeconds {
+			continue
+		}
+		if err := s.db.QueryRow("SELECT thumbnail FROM history WHERE id = ? AND episode = ? AND position = ?", h.ID, h.Episode, h.Position).Scan(&h.Thumbnail); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		result = append(result, h)
+		if limit > 0 && len(result) == limit {
+			break
+		}
+	}
+	return result, nil
 }
 
 func (s *Store) continueWatching(filter string, args []any, limit int) ([]History, error) {
 	query := `SELECT ` + historyCols + ` FROM history
 		WHERE home_hidden = 0 AND (duration <= 0 OR position < duration - ?)` + filter +
-		` ORDER BY updated_at DESC, id DESC LIMIT ?`
+		` ORDER BY updated_at DESC, visit_order DESC, id DESC LIMIT ?`
 	args = append(append([]any{HistoryEndSlackSeconds}, args...), limit)
 	return queryAll(s.db, scanHistory, query, args...)
 }

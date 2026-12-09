@@ -18,7 +18,7 @@ import (
 )
 
 // SchemaVersion is the current schema version this build migrates to.
-const SchemaVersion = 2
+const SchemaVersion = 3
 
 // Store is a handle to the local database.
 type Store struct {
@@ -59,6 +59,10 @@ var migrations = map[int][]string{
 		SET enabled = CASE WHEN config_id IN (SELECT id FROM configs WHERE is_current = 1 AND deleted_at IS NULL)
 			THEN enabled ELSE 0 END, config_id = NULL
 		WHERE config_id IS NOT NULL`},
+	3: {
+		`ALTER TABLE history ADD COLUMN thumbnail BLOB`,
+		`ALTER TABLE history ADD COLUMN visit_order INTEGER NOT NULL DEFAULT 0`,
+	},
 }
 
 func (s *Store) migrate() error {

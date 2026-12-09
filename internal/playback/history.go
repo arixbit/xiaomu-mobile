@@ -42,10 +42,11 @@ type Recorder struct {
 
 	now func() time.Time
 
-	mu   sync.Mutex
-	last time.Time
-	pos  float64
-	dur  float64
+	mu        sync.Mutex
+	last      time.Time
+	pos       float64
+	dur       float64
+	thumbnail []byte
 }
 
 // RecordStart writes the history row for a playback that just
@@ -79,12 +80,20 @@ func (r *Recorder) Progress(position, duration float64, ended bool) {
 // Finish flushes the final position (leaving the player, switching
 // episode). Safe to call more than once.
 func (r *Recorder) Finish(position, duration float64, ended bool) {
+	r.FinishWithThumbnail(position, duration, ended, nil)
+}
+
+// FinishWithThumbnail stores the frame alongside the final position of this episode.
+func (r *Recorder) FinishWithThumbnail(position, duration float64, ended bool, thumbnail []byte) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.skipEmptyMediaPosition(position, duration, ended) {
 		return
 	}
 	r.note(position, duration, ended)
+	if len(thumbnail) > 0 && len(thumbnail) <= 128<<10 {
+		r.thumbnail = thumbnail
+	}
 	r.saveLocked()
 }
 
@@ -124,18 +133,19 @@ func (r *Recorder) saveLocked() {
 		entryKey = r.ref.Entry.Key()
 	}
 	h := store.History{
-		Kind:     store.HistoryKindSite,
-		Name:     r.ref.Name,
-		Pic:      r.ref.Pic,
-		ConfigID: r.ref.ConfigID,
-		SiteKey:  r.ref.Entry.Site.Key,
-		EntryKey: entryKey,
-		VideoID:  r.ref.VideoID,
-		Line:     r.ref.Line,
-		Episode:  r.ref.Episode,
-		Position: r.pos,
-		Duration: r.dur,
-		Origin:   r.ref.Entry.Label(),
+		Kind:      store.HistoryKindSite,
+		Name:      r.ref.Name,
+		Pic:       r.ref.Pic,
+		Thumbnail: r.thumbnail,
+		ConfigID:  r.ref.ConfigID,
+		SiteKey:   r.ref.Entry.Site.Key,
+		EntryKey:  entryKey,
+		VideoID:   r.ref.VideoID,
+		Line:      r.ref.Line,
+		Episode:   r.ref.Episode,
+		Position:  r.pos,
+		Duration:  r.dur,
+		Origin:    r.ref.Entry.Label(),
 	}
 	if r.ref.ServerID != "" {
 		h.Kind = store.HistoryKindMedia

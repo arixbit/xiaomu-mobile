@@ -8,6 +8,13 @@ final class PlaybackControlsPlugin: NSObject, MyGoPlugin {
         let screen = PluginHost.window?.windowScene?.screen ?? UIScreen.main
         let next = args["revision"] as? Int ?? 0
         switch method {
+        case "prepareResumeFrame":
+            if let player = resumeVideoPlayer(), let item = player.currentItem {
+                _ = resumeVideoOutput(item)
+            }
+        case "resumeFrame":
+            captureResumeVideoFrame(reply)
+            return
         case "levels":
             reply(.success(["brightness": screen.brightness, "deviceVolume": false]))
             return

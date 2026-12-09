@@ -6,10 +6,14 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/url"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/arixbit/xiaomu-mobile/internal/app"
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
 	"github.com/arixbit/xiaomu-mobile/internal/mediaserver"
@@ -48,13 +52,14 @@ func (s *shell) loadContinueWatching() {
 	read := s.home.cwRead
 	go func() {
 		items, err := s.svc.ContinueWatching(0)
+		cards := cwCards(items)
 		s.update(func() {
 			if s.home.cwRead != read {
 				return
 			}
 			s.home.cwLoaded = true
 			if err == nil {
-				s.home.cw = cwCards(items)
+				s.home.cw = cards
 			}
 		})
 	}()
@@ -176,7 +181,7 @@ func (s *shell) cwCardView(c *ui.Context, card cwCard) {
 	}
 	col := ui.Column(c).Width(w).Shrink(0).Gap(4)
 	col.Children(func() {
-		posterImage(c, card.Pic, 450).Width(w).Height(w * 9 / 16).Radius(9)
+		s.resumeArtwork(c, card).Width(w).Height(w * 9 / 16).Radius(9).Background(colPlaceholder)
 		ui.Text(c, card.Title).FontSize(13).TextColor(colText).SingleLine().MaxLines(1)
 		if card.Episode != "" {
 			ui.Text(c, card.Episode).FontSize(11).TextColor(colMuted).SingleLine().MaxLines(1)
@@ -189,6 +194,53 @@ func (s *shell) cwCardView(c *ui.Context, card cwCard) {
 	if col.Clicked() {
 		s.resumeCard(card)
 	}
+}
+
+func (s *shell) resumeArtwork(c *ui.Context, card cwCard) ui.Element {
+	if card.Kind == store.HistoryKindMedia && s.svc != nil {
+		key := fmt.Sprintf("resume:%s:%s:%s:%t", card.SiteKey, card.MediaUser, card.VideoID, card.Frame != nil)
+		return posterImageFit(c, key, key, 450, ui.Contain, card.Frame, func() (ui.ImageSource, error) {
+			if session, err := s.svc.MediaSessionForHistory(card.SiteKey, card.MediaUser); err == nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+				defer cancel()
+				targets := [][2]string{{card.VideoID, "Thumb"}, {card.VideoID, "Backdrop/0"}}
+				if card.EntryKey != "" && card.EntryKey != card.VideoID {
+					targets = append(targets, [2]string{card.EntryKey, "Thumb"}, [2]string{card.EntryKey, "Backdrop/0"})
+				}
+				if card.Frame == nil {
+					targets = append(targets, [2]string{card.VideoID, "Primary"})
+				}
+				for _, target := range targets {
+					rawURL := strings.TrimRight(session.BaseURL, "/") + "/Items/" + url.PathEscape(target[0]) + "/Images/" + target[1] + "?maxWidth=450&quality=80"
+					data, err := mediaserver.Artwork(ctx, session, rawURL, posterBodyLimit)
+					if err == nil {
+						if image, err := decodePoster(data, 450); err == nil && (card.Frame == nil || landscapeArtwork(image)) {
+							return image, nil
+						}
+					}
+				}
+			}
+			return nil, nil
+		})
+	}
+	if card.Frame != nil {
+		return posterImageFit(c, card.Pic, "resume-cover:"+card.Pic, 450, ui.Contain, card.Frame, func() (ui.ImageSource, error) {
+			cover, err := posters.download(card.Pic, 450)
+			if err == nil && landscapeArtwork(cover) {
+				return cover, nil
+			}
+			return nil, err
+		})
+	}
+	return posterImageFit(c, card.Pic, card.Pic, 450, ui.Contain, nil, nil)
+}
+
+func landscapeArtwork(src ui.ImageSource) bool {
+	if bitmap, ok := src.(*ui.Bitmap); ok {
+		width, height := bitmap.Size()
+		return width > height
+	}
+	return false
 }
 
 func (s *shell) resumeMediaSource(card cwCard) string {
@@ -242,11 +294,17 @@ func (s *shell) resumeCard(card cwCard) {
 			}
 			if message != "" {
 				s.home.resumeNotice = message
+				if s.home.resumeTitle != "" {
+					s.openDiscoveryDetail(hotCard{Title: card.Title, Cover: card.Pic})
+				}
 				return
 			}
-			lineIdx, epIdx := resumeSelection(detail, storeHistoryOf(card), true)
+			lineIdx, epIdx, position := resumePlaybackSelection(detail, storeHistoryOf(card))
 			if lineIdx >= len(detail.Sources) || epIdx >= len(detail.Sources[lineIdx].Episodes) {
 				s.home.resumeNotice = "原片源没有可播剧集"
+				if s.home.resumeTitle != "" {
+					s.openDiscoveryDetail(hotCard{Title: card.Title, Cover: card.Pic})
+				}
 				return
 			}
 			p := &playerState{
@@ -254,14 +312,37 @@ func (s *shell) resumeCard(card cwCard) {
 				sources: []detailSource{{
 					configID: card.ConfigID, entry: entry, videoID: card.VideoID, label: entry.Label(),
 				}},
-				lineIdx: lineIdx, epIdx: epIdx, fromTab: tabHome, startPos: card.Position,
+				lineIdx: lineIdx, epIdx: epIdx, fromTab: tabHome, startPos: position,
 			}
 			if p.title == "" {
 				p.title = card.Title
 			}
 			s.launchPlayer(p)
+			s.findResumeSources(p, card.Title)
 		})
 	}()
+}
+
+// Find alternatives in the background while the saved source opens.
+func (s *shell) findResumeSources(p *playerState, title string) {
+	p.resumeLookupCancel = background(func(ctx context.Context) {
+		s.svc.ResumeTitleSources(ctx, title, func(match app.TitleMatch) {
+			s.update(func() {
+				if s.player != p || p.closing || ctx.Err() != nil {
+					return
+				}
+				for _, source := range p.sources {
+					if source.configID == match.ConfigID && source.entry.Key() == match.Entry.Key() {
+						return
+					}
+				}
+				p.sources = append(p.sources, detailSource{
+					configID: match.ConfigID, entry: match.Entry, videoID: string(match.Video.ID),
+					label: match.Entry.Label(), latency: match.Latency,
+				})
+			})
+		})
+	})
 }
 
 func (s *shell) canOpenResume(request uint64, fromSearch bool) bool {

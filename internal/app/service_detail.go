@@ -89,6 +89,27 @@ func (s *Service) EntryByKey(configID int64, entryKey string) (library.Entry, er
 	return library.Entry{}, store.ErrNotFound
 }
 
+// ResumeTitleSources offers previously watched sources, then searches the active config.
+func (s *Service) ResumeTitleSources(ctx context.Context, title string, emit func(TitleMatch)) {
+	key := store.NameKey(title)
+	if s.store == nil || key == "" {
+		return
+	}
+	rows, _ := s.store.ListHistory(store.HistoryKindSite, 0)
+	for _, row := range rows {
+		if ctx.Err() != nil {
+			return
+		}
+		if store.NameKey(row.Name) != key || row.EntryKey == "" || row.VideoID == "" {
+			continue
+		}
+		if entry, err := s.EntryByKey(row.ConfigID, row.EntryKey); err == nil {
+			emit(TitleMatch{ConfigID: row.ConfigID, Entry: entry, Video: catalog.Video{ID: catalog.ID(row.VideoID), Name: row.Name}})
+		}
+	}
+	_ = s.LookupTitleSources(ctx, title, emit)
+}
+
 // HistoryFor returns the newest site-kind history row for one
 // video on one site — the detail page's resume point and the
 // player's continue position. found is false when the title was
