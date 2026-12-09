@@ -1755,9 +1755,8 @@ func (s *shell) pickDanmakuCandidate(p *playerState, cand danmaku.Episode) {
 
 // --- danmaku overlay ---
 
-// danmakuOverlay draws scrolling comments over the stage, mirroring
-// the desktop overlay: Screen.Frame derives every position from
-// media time, so pause/seek/rate need no separate clock.
+// danmakuOverlay draws scrolling comments over the playback area, including
+// letterboxing. Screen.Frame derives every position from media time.
 func (s *shell) danmakuOverlay(c *ui.Context, p *playerState) {
 	ui.Box(c).Absolute().Left(0).Right(0).Top(0).Bottom(0).PassThrough().Label("弹幕画面").
 		Draw(func(paint *ui.Painter, r ui.Rect) {
@@ -1798,11 +1797,10 @@ func fitRect(r ui.Rect, w, h int) ui.Rect {
 	return ui.Rect{X: r.X + (r.W-pw)/2, Y: r.Y + (r.H-ph)/2, W: pw, H: ph}
 }
 
-// danmakuAreaRect mirrors the desktop danmakuArea: top margin,
-// control avoidance, and the subtitle-protection band at the
-// bottom (max(48, 14% of picture height)).
+// danmakuAreaRect lays out comments within the playback bounds and keeps
+// subtitle protection aligned with the bottom of the video picture.
 func danmakuAreaRect(picture, bounds ui.Rect, fraction float32, avoidControls, protectSubtitle bool) ui.Rect {
-	top, limit := picture.Y+12, picture.Y+picture.H-12
+	top, limit := bounds.Y+12, bounds.Y+bounds.H-12
 	if avoidControls {
 		top = max(top, bounds.Y+72)
 		limit = min(limit, bounds.Y+bounds.H-132)
@@ -1812,5 +1810,5 @@ func danmakuAreaRect(picture, bounds ui.Rect, fraction float32, avoidControls, p
 		limit = min(limit, picture.Y+picture.H-band)
 	}
 	usable := max(float32(0), limit-top)
-	return ui.Rect{X: picture.X, Y: top, W: picture.W, H: usable * fraction}
+	return ui.Rect{X: bounds.X, Y: top, W: bounds.W, H: usable * fraction}
 }

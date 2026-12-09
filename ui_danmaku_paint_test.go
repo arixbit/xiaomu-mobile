@@ -11,6 +11,31 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/danmaku"
 )
 
+func TestDanmakuAreaUsesPlaybackBounds(t *testing.T) {
+	bounds := ui.Rect{X: 40, Y: 60, W: 1200, H: 900}
+	picture := fitRect(bounds, 1920, 1080)
+	for _, tc := range []struct {
+		name     string
+		picture  ui.Rect
+		fraction float32
+		controls bool
+		subtitle bool
+		want     ui.Rect
+	}{
+		{"horizontal black bars", picture, 1, false, false, ui.Rect{X: 40, Y: 72, W: 1200, H: 876}},
+		{"vertical black bars", fitRect(bounds, 1080, 1920), 1, false, false, ui.Rect{X: 40, Y: 72, W: 1200, H: 876}},
+		{"half area", picture, 0.5, false, false, ui.Rect{X: 40, Y: 72, W: 1200, H: 438}},
+		{"visible controls", picture, 1, true, false, ui.Rect{X: 40, Y: 132, W: 1200, H: 696}},
+		{"subtitle protection", picture, 1, false, true, ui.Rect{X: 40, Y: 72, W: 1200, H: 681}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := danmakuAreaRect(tc.picture, bounds, tc.fraction, tc.controls, tc.subtitle); got != tc.want {
+				t.Fatalf("danmaku area = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestSyncPlaybackClockSmoothAndMonotonic(t *testing.T) {
 	base := time.Now()
 	p := &playerState{rate: 1}
