@@ -364,6 +364,21 @@ func TestResumeSelection(t *testing.T) {
 	}
 }
 
+func TestResumePlaybackSelectionKeepsPositionOnlyForSameEpisode(t *testing.T) {
+	detail := catalog.Detail{Sources: []catalog.Source{
+		{Name: "原线路", Episodes: []catalog.Episode{{Name: "第1集"}}},
+		{Name: "备用线路", Episodes: []catalog.Episode{{Name: "第1集"}, {Name: "第2集"}}},
+	}}
+	history := store.History{Line: "原线路", Episode: "02", Position: 120}
+	if line, episode, position := resumePlaybackSelection(detail, history); line != 1 || episode != 1 || position != 120 {
+		t.Fatalf("resume = (%d, %d, %v), want the matching episode on the other line", line, episode, position)
+	}
+	history.Episode = "第3集"
+	if line, episode, position := resumePlaybackSelection(detail, history); line != 0 || episode != 0 || position != 0 {
+		t.Fatalf("resume = (%d, %d, %v), want the first episode at the start", line, episode, position)
+	}
+}
+
 func TestPlayButtonLabel(t *testing.T) {
 	if playButtonLabel("第12集", 11, true) != "继续播放 第12集" {
 		t.Error("resume label should name the saved episode")

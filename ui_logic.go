@@ -1,6 +1,5 @@
 // Pure view-model helpers for the home page: card assembly, empty
-// states and human failure wording. No ui imports here so the logic
-// is unit-testable without a window (ui_home.go renders these).
+// states and human failure wording. ui_home.go renders the cards.
 package main
 
 import (
@@ -9,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/app"
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
@@ -39,6 +40,7 @@ type cwCard struct {
 	Title    string
 	Episode  string // "看到第3集" style, "" when unknown
 	Pic      string
+	Frame    ui.ImageSource
 	Progress float64
 
 	Kind        string
@@ -55,10 +57,15 @@ type cwCard struct {
 func cwCards(history []store.History) []cwCard {
 	cards := make([]cwCard, 0, len(history))
 	for _, h := range history {
+		var frame ui.ImageSource
+		if len(h.Thumbnail) > 0 {
+			frame, _ = decodePoster(h.Thumbnail, 450)
+		}
 		cards = append(cards, cwCard{
 			Title:       h.Name,
 			Episode:     episodeLine(h.Episode),
 			Pic:         h.Pic,
+			Frame:       frame,
 			Progress:    progressFraction(h.Position, h.Duration),
 			Kind:        h.Kind,
 			ConfigID:    h.ConfigID,
@@ -599,6 +606,26 @@ func resumeSelection(d catalog.Detail, h store.History, hasHistory bool) (lineId
 		}
 	}
 	return 0, 0
+}
+
+func resumePlaybackSelection(d catalog.Detail, h store.History) (line, episode int, position float64) {
+	line, episode = resumeSelection(d, h, true)
+	if line >= len(d.Sources) {
+		return line, episode, 0
+	}
+	episodes := d.Sources[line].Episodes
+	if h.Episode == "" && len(episodes) == 1 {
+		return line, episode, h.Position
+	}
+	if match := episodeIndexByName(episodes, h.Episode); match >= 0 {
+		return line, match, h.Position
+	}
+	for i, source := range d.Sources {
+		if match := episodeIndexByName(source.Episodes, h.Episode); match >= 0 {
+			return i, match, h.Position
+		}
+	}
+	return line, episode, 0
 }
 
 // playButtonLabel is the detail page's main button. A saved

@@ -3,6 +3,12 @@ package dev.mygo
 import android.content.Context
 import android.media.AudioManager
 import android.provider.Settings
+import android.graphics.Bitmap
+import android.util.Base64
+import android.view.TextureView
+import android.view.View
+import android.view.ViewGroup
+import java.io.ByteArrayOutputStream
 import kotlin.math.roundToInt
 import org.json.JSONObject
 
@@ -21,6 +27,10 @@ class PlaybackControlsPlugin : MyGoPlugin {
         val stream = AudioManager.STREAM_MUSIC
         val revision = args.optLong("revision")
         when (method) {
+            "resumeFrame" -> {
+                captureResumeFrame(window.decorView, args, reply)
+                return
+            }
             "levels" -> {
                 val windowLevel = window.attributes.screenBrightness
                 val brightness = if (windowLevel >= 0f) windowLevel else
@@ -52,5 +62,42 @@ class PlaybackControlsPlugin : MyGoPlugin {
             }
         }
         reply.success(null)
+    }
+
+    private fun captureResumeFrame(root: View, args: JSONObject, reply: PluginReply) {
+        fun textures(view: View): List<TextureView> = when {
+            !view.isShown -> emptyList()
+            view is TextureView && view.isAvailable -> listOf(view)
+            view is ViewGroup -> (0 until view.childCount).flatMap { textures(view.getChildAt(it)) }
+            else -> emptyList()
+        }
+        val width = args.optInt("width")
+        val height = args.optInt("height")
+        if (width <= 0 || height <= 0) {
+            reply.success(null)
+            return
+        }
+        val scale = minOf(1.0, 450.0 / maxOf(width, height))
+        val bitmap = runCatching {
+            textures(root).singleOrNull()?.getBitmap(
+                (width * scale).roundToInt().coerceAtLeast(1),
+                (height * scale).roundToInt().coerceAtLeast(1)
+            )
+        }.getOrNull()
+        if (bitmap == null) {
+            reply.success(null)
+            return
+        }
+        Thread {
+            val jpeg = runCatching {
+                ByteArrayOutputStream().use { bytes ->
+                    if (bitmap.compress(Bitmap.CompressFormat.JPEG, 75, bytes)) {
+                        Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP)
+                    } else null
+                }
+            }.getOrNull()
+            bitmap.recycle()
+            reply.success(jpeg)
+        }.start()
     }
 }

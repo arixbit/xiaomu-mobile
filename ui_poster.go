@@ -84,7 +84,14 @@ func cachedPosterImage(c *ui.Context, rawURL, key string, maxSide int) ui.Elemen
 
 // load, when supplied, keeps authenticated artwork in the memory cache only.
 func posterImageWith(c *ui.Context, rawURL, key string, maxSide int, load func() (ui.ImageSource, error)) ui.Element {
+	return posterImageFit(c, rawURL, key, maxSide, ui.Cover, nil, load)
+}
+
+func posterImageFit(c *ui.Context, rawURL, key string, maxSide int, fit ui.Fit, fallback ui.ImageSource, load func() (ui.ImageSource, error)) ui.Element {
 	if rawURL == "" {
+		if fallback != nil {
+			return ui.Image(c, fallback).Fit(fit).Role(ui.RoleImage)
+		}
 		return ui.Box(c).Background(colPlaceholder).Role(ui.RoleImage)
 	}
 	posters.mu.Lock()
@@ -102,10 +109,13 @@ func posterImageWith(c *ui.Context, rawURL, key string, maxSide int, load func()
 		}
 	}
 	posters.mu.Unlock()
+	if src == nil {
+		src = fallback
+	}
 
 	var picture ui.Element
 	if src != nil {
-		picture = ui.Image(c, src).Fit(ui.Cover)
+		picture = ui.Image(c, src).Fit(fit)
 	} else {
 		picture = ui.Box(c).Background(colPlaceholder)
 	}

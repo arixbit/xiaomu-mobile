@@ -13,6 +13,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/config"
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
+	"github.com/arixbit/xiaomu-mobile/internal/importer"
 	"github.com/arixbit/xiaomu-mobile/internal/library"
 	"github.com/arixbit/xiaomu-mobile/internal/source"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
@@ -537,6 +538,38 @@ func TestLookupTitleSourcesStreamsExactMatchesWithoutHistory(t *testing.T) {
 	}
 	if history, err := svc.SearchHistory(0); err != nil || len(history) != 0 {
 		t.Fatalf("opening a discovery poster should leave search history empty: %v, %v", history, err)
+	}
+}
+
+func TestResumeTitleSourcesKeepsWatchedSourceWhenSearchMisses(t *testing.T) {
+	_, svc := newTestService(t)
+	svc.fetch = configFetcher(twoSiteConfig)
+	configs, err := svc.ImportConfig(context.Background(), "https://example.com/config.json", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configID := configs[0].ConfigID
+	entries, err := importer.Entries(svc.store, configID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.Site.Key == "ok" {
+			if err := svc.store.SaveHistory(store.History{Kind: store.HistoryKindSite, Name: "《示例片》", ConfigID: configID, SiteKey: entry.Site.Key, EntryKey: entry.Key(), VideoID: "watched"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	svc.opener = fakeOpener(map[string]*fakeSession{
+		"ok":   {page: catalog.Page{Videos: []catalog.Video{{ID: "unrelated", Name: "其他影片"}}}},
+		"fail": {page: catalog.Page{Videos: []catalog.Video{{ID: "alternative", Name: "示例片"}}}},
+	})
+	var ids []catalog.ID
+	svc.ResumeTitleSources(context.Background(), "示例片", func(match TitleMatch) {
+		ids = append(ids, match.Video.ID)
+	})
+	if len(ids) != 2 || ids[0] != "watched" || ids[1] != "alternative" {
+		t.Fatalf("resume sources = %v, want watched and alternative", ids)
 	}
 }
 

@@ -422,6 +422,7 @@ func TestFullscreenControlsAndPanelsStayReachable(t *testing.T) {
 	s := fakeShell()
 	s.player = &playerState{
 		title: "一部标题很长的示例影片", fullscreen: true, rate: 1,
+		sources: []detailSource{{label: "原片源"}, {label: "备用片源"}},
 		detail: catalog.Detail{Sources: []catalog.Source{{Episodes: []catalog.Episode{
 			{Name: "第1集"}, {Name: "第2集"}, {Name: "第3集"},
 		}}}},
@@ -455,6 +456,9 @@ func TestFullscreenControlsAndPanelsStayReachable(t *testing.T) {
 			close, closeOK := tt.Find("关闭面板")
 			if !backOK || !closeOK || back.Y != close.Y || back.H != close.H {
 				t.Fatalf("the episode drawer and back button should share the top row: back %+v, close %+v", back, close)
+			}
+			if !tt.HasText("可选源") || !tt.HasText("原片源") || !tt.HasText("备用片源") {
+				t.Fatal("the landscape episode drawer should expose the saved and alternative sources")
 			}
 		}
 	}

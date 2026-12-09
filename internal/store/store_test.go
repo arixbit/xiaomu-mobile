@@ -93,7 +93,7 @@ func TestMigrateLiveSourcesKeepsFavoritesAndPreviouslyActiveSources(t *testing.T
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.db.Exec("PRAGMA user_version = 1"); err != nil {
+	if _, err := s.db.Exec("ALTER TABLE history DROP COLUMN thumbnail; ALTER TABLE history DROP COLUMN visit_order; PRAGMA user_version = 1"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.migrate(); err != nil {
@@ -374,6 +374,53 @@ func TestContinueWatchingFilter(t *testing.T) {
 	}
 	if len(got) != 2 || got[0].Name != "时长未知" || got[1].Name != "未看完" {
 		t.Fatalf("continue watching = %+v", got)
+	}
+}
+
+func TestContinueWatchingUsesLatestSourceAndItsThumbnail(t *testing.T) {
+	s := openTestStore(t)
+	fakeClock(s, 100)
+	save := func(h History) {
+		t.Helper()
+		if err := s.SaveHistory(h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := History{Kind: HistoryKindSite, Name: "《示例剧》", SiteKey: "a", VideoID: "1", Episode: "第1集", Position: 18, Duration: 100, Thumbnail: []byte("A1")}
+	second := History{Kind: HistoryKindSite, Name: "示例剧", SiteKey: "b", VideoID: "2", Episode: "第2集", Position: 36, Duration: 100, Thumbnail: []byte("B2")}
+	save(first)
+	save(second)
+	save(History{Kind: HistoryKindSite, Name: "示例电影", SiteKey: "a", VideoID: "3", Position: 6, Duration: 100})
+	check := func(site, episode, thumbnail string, position float64) {
+		t.Helper()
+		rows, err := s.ContinueWatchingHome(2)
+		if err != nil || len(rows) != 2 {
+			t.Fatalf("home rows = %+v, err = %v", rows, err)
+		}
+		for _, h := range rows {
+			if NameKey(h.Name) == "示例剧" {
+				if h.SiteKey != site || h.Episode != episode || string(h.Thumbnail) != thumbnail || h.Position != position {
+					t.Fatalf("latest episode, source, position and thumbnail must match: %+v", h)
+				}
+				return
+			}
+		}
+		t.Fatal("missing resume card")
+	}
+	check("b", "第2集", "B2", 36)
+
+	// A quick return to an older row still wins inside the same second.
+	first.Position, first.Thumbnail = 52, nil
+	save(first)
+	check("a", "第1集", "A1", 52)
+	first.Episode, first.Position = "第3集", 10
+	save(first)
+	check("a", "第3集", "", 10)
+	first.Position = 100
+	save(first)
+	rows, err := s.ContinueWatchingHome(2)
+	if err != nil || len(rows) != 1 || rows[0].Name != "示例电影" {
+		t.Fatalf("completed latest source must not resurrect an earlier source: %+v, err = %v", rows, err)
 	}
 }
 
