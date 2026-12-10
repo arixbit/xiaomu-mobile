@@ -1059,29 +1059,43 @@ func TestLivePlayerControlsInPortraitAndFullscreen(t *testing.T) {
 }
 
 func TestPosterGridFitsPhoneAndTablet(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		width   int
-		columns int
-	}{
-		{"compact phone", 320, 4},
-		{"phone", 390, 4},
-		{"tablet", 768, 4},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, page := range []struct {
+		name string
+		tab  int
+	}{{"home", tabHome}, {"library", tabLibrary}} {
+		t.Run(page.name, func(t *testing.T) {
 			s := fakeShell()
-			s.home.cw = nil
-			titles := []string{"甲", "乙", "丙", "丁", "戊", "己", "庚"}
-			s.home.hot = nil
-			for _, title := range titles {
-				s.home.hot = append(s.home.hot, hotCard{Title: title, Meta: "8.0"})
+			s.tab = page.tab
+			s.home.cw, s.home.hot = nil, nil
+			s.library.favs, s.library.charts[0] = nil, nil
+			titles := make([]string, 11)
+			for i := range titles {
+				titles[i] = fmt.Sprintf("影片 %d", i+1)
+				card := hotCard{Title: titles[i], Meta: "8.0"}
+				s.home.hot = append(s.home.hot, card)
+				s.library.charts[0] = append(s.library.charts[0], card)
 			}
-			tt := ui.NewTester(s.view, tc.width, 700)
-			first, ok := tt.Find(titles[0])
-			lastInRow, lastOK := tt.Find(titles[tc.columns-1])
-			next, nextOK := tt.Find(titles[tc.columns])
-			if !ok || !lastOK || !nextOK || first.Y != lastInRow.Y || next.Y <= first.Y {
-				t.Fatalf("expected %d posters in the first row: first %+v, last %+v, next %+v", tc.columns, first, lastInRow, next)
+			tt := ui.NewTester(s.view, 320, 700)
+			for _, size := range []struct {
+				width, height, columns int
+				sideInset              float32
+			}{
+				{320, 700, 4, 0},
+				{390, 844, 4, 0},
+				{768, 1024, 6, 0},
+				{1024, 1366, 8, 0},
+				{1366, 1024, 10, 0},
+				{768, 1024, 5, 36},
+				{500, 1024, 4, 0},
+			} {
+				tt.SetSize(size.width, size.height)
+				tt.SetInsets(0, size.sideInset, 0, size.sideInset)
+				first, ok := tt.Find(titles[0])
+				lastInRow, lastOK := tt.Find(titles[size.columns-1])
+				next, nextOK := tt.Find(titles[size.columns])
+				if !ok || !lastOK || !nextOK || first.Y != lastInRow.Y || next.Y <= first.Y {
+					t.Fatalf("width %d, inset %.0f: expected %d posters in the first row: first %+v, last %+v, next %+v", size.width, size.sideInset, size.columns, first, lastInRow, next)
+				}
 			}
 		})
 	}
