@@ -27,6 +27,8 @@ type detailSource struct {
 	fastest  bool
 }
 
+const detailEpisodeDoubleTapDelay = 300 * time.Millisecond
+
 type detailState struct {
 	sources []detailSource
 	srcIdx  int
@@ -48,6 +50,7 @@ type detailState struct {
 	lineOpen   bool
 	synOpen    bool
 	epRevealed int
+	epTappedAt time.Time
 
 	fav       bool
 	favLoaded bool
@@ -132,6 +135,7 @@ func (s *shell) loadDetail(d *detailState, keepEpisode string) {
 	}
 	src := d.sources[d.srcIdx]
 	d.loading = true
+	d.epTappedAt = time.Time{}
 	d.err = ""
 	d.favErr = ""
 	ctx, cancel := context.WithCancel(context.Background())
@@ -221,22 +225,6 @@ func (d *detailState) isResumeEpisode() bool {
 	ep, ok := d.currentEpisode()
 	return ok && episodeIndexByName([]catalog.Episode{ep}, d.resume.Episode) == 0 &&
 		(d.resume.Line == "" || d.lineIdx == lineIndexByName(d.detail, d.resume.Line))
-}
-
-// fiveChipWidth fits exactly five episode squares in the row.
-// The next one starts at the clip, so it does not peek in.
-func fiveChipWidth(c *ui.Context) float32 {
-	width, _ := c.Size()
-	_, right, _, left := c.SafeArea()
-	inner := width - left - right - 32
-	if inner < 160 {
-		inner = 160
-	}
-	return (inner - 4*8) / 5
-}
-
-func scrollEpisodeStrip(scroll *ui.ScrollState, index int, chipW float32) {
-	scroll.X = float32(max(0, index-2)) * (chipW + 8)
 }
 
 func (s *shell) closeDetail() {
@@ -413,6 +401,7 @@ func (s *shell) detailBody(c *ui.Context, d *detailState) {
 				TextAlign(ui.Center).Grow(1).Basis(0).MinWidth(0).SingleLine().MaxLines(1)
 		})
 		if play.Clicked() {
+			d.epTappedAt = time.Time{}
 			s.openPlayerFromDetail(d)
 		}
 	})
@@ -574,63 +563,42 @@ func (s *shell) finishDetailFavorite(key string, write *detailFavoriteWrite, att
 	return false
 }
 
-// episodesSection renders 选集： one horizontal row (auto-scrolled
-// to the current episode) + 全部 expanding to a grid.
+// episodesSection renders 选集. Short labels stay five equal chips.
+// Longer labels widen to their text and scroll sideways; 全部 lays
+// those labels out in as many columns as fit.
 func (s *shell) episodesSection(c *ui.Context, d *detailState) {
 	eps := d.currentEpisodes()
 	detailSectionRow(c, "选集", detailGap, func() {
 		if ui.Text(c, toggleLabel(d.epsOpen)).FontSize(12.5).TextColor(colMuted).Clicked() {
 			d.epsOpen = !d.epsOpen
+			d.epTappedAt = time.Time{}
 		}
 	})
 	if len(eps) == 0 {
 		ui.Text(c, "这个源没有剧集").FontSize(13).TextColor(colMuted).Padding(8, 16)
 		return
 	}
-	if d.epsOpen {
-		chipW := gridEpisodeChipWidth(c, 5, 8, 16)
-		ui.Grid(c).Columns(5).Gap(8).Padding(2, 16).FillWidth().Children(func() {
-			for i, ep := range eps {
-				s.episodeChip(c.Key(i), d, i, ep, chipW)
-			}
-		})
-		return
-	}
-	chipW := fiveChipWidth(c)
-	if d.epRevealed != d.epIdx {
-		d.epRevealed = d.epIdx
-		scrollEpisodeStrip(&d.epScroll, d.epIdx, chipW)
-	}
-	ui.ScrollHorizontal(c).FillWidth().Height(detailChipH).Gap(8).Padding(0, 16).Clip().Scrollbars(false).
-		TrackScroll(&d.epScroll).Children(func() {
-		for i, ep := range eps {
-			s.episodeChip(c.Key(i), d, i, ep, chipW)
+	showEpisodeChoices(c, episodeNames(eps), d.epIdx, d.epsOpen, &d.epScroll, &d.epRevealed, portraitEpisodeRowWidth(c), 16, false, func(i int) {
+		if d.pickEpisode(i, c.Now()) {
+			s.openPlayerFromDetail(d)
 		}
 	})
 }
 
-// episodeChip is the prototype .ep: fixed 52 wide, flat fill,
-// hairline border, radius 14; selected is accent-soft.
-func (s *shell) episodeChip(c *ui.Context, d *detailState, i int, ep catalog.Episode, chipW float32) {
-	bg, fg, brd := ui.RGBA(255, 255, 255, 0.07), colText, ui.RGBA(255, 255, 255, 0.08)
-	if i == d.epIdx {
-		bg, fg, brd = colAccentSft, colAccentLt, colAccentBrd
+// pickEpisode selects immediately and reports a second tap on the same chip.
+func (d *detailState) pickEpisode(index int, now time.Time) bool {
+	double := index == d.epIdx && !d.epTappedAt.IsZero() && now.Sub(d.epTappedAt) <= detailEpisodeDoubleTapDelay
+	d.epIdx = index
+	if !d.epsOpen {
+		// The tapped chip is already visible. Keep it under the finger.
+		d.epRevealed = index
 	}
-	chip := ui.Row(c).AlignItems(ui.Center).Justify(ui.Center).Background(bg).
-		Border(1, brd).Radius(12).Shrink(0)
-	contentWidth := episodeChipTextWidth(chipW, 4)
-	if d.epsOpen {
-		contentWidth = episodeChipTextWidth(chipW, 10)
-		chip.FillWidth().Padding(10, 4)
+	if double {
+		d.epTappedAt = time.Time{}
 	} else {
-		chip.Width(chipW).Height(detailChipH).Padding(0, 4)
+		d.epTappedAt = now
 	}
-	chip.Children(func() {
-		episodeLabel(c, ep.Name, fg, i == d.epIdx, contentWidth, i)
-	})
-	if chip.Clicked() {
-		d.epIdx = i
-	}
+	return double
 }
 
 // sourcesSection renders 可选源: latency on each chip, a horizontal
@@ -703,6 +671,7 @@ func (s *shell) sourcesSection(c *ui.Context, d *detailState) {
 					keep = ep.Name
 				}
 				d.lineIdx = i
+				d.epTappedAt = time.Time{}
 				d.epIdx = 0
 				if ei := episodeIndexByName(d.currentEpisodes(), keep); ei >= 0 {
 					d.epIdx = ei

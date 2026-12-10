@@ -1,87 +1,248 @@
 package main
 
 import (
+	"math"
 	"testing"
 	"time"
 
+	"github.com/arixbit/xiaomu-mobile/internal/app"
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
+	"github.com/arixbit/xiaomu-mobile/internal/playback"
+	"github.com/arixbit/xiaomu-mobile/internal/store"
 	"github.com/egoist/mygo/ui"
 )
 
-func TestEpisodeMarqueeScrollsOverflowBetweenBothEnds(t *testing.T) {
-	overflow := float32(180)
-	start := time.Unix(0, 0)
-	travel := time.Duration(float64(overflow) / episodeMarqueeSpeed * float64(time.Second))
-	for _, tc := range []struct {
-		at   time.Duration
-		want float32
+func TestDetailEpisodeDoubleTapPlaysSelection(t *testing.T) {
+	for _, layout := range []struct {
+		name string
+		open bool
 	}{
-		{0, 0},
-		{episodeMarqueeHold - time.Millisecond, 0},
-		{episodeMarqueeHold + travel/2, overflow / 2},
-		{episodeMarqueeHold + travel, overflow},
-		{2*episodeMarqueeHold + travel - time.Millisecond, overflow},
-		{2*episodeMarqueeHold + travel + travel/4, overflow * 3 / 4},
+		{name: "scrolling row"},
+		{name: "expanded grid", open: true},
 	} {
-		if got := episodeMarqueeOffset(start.Add(tc.at), overflow, 0); got != tc.want {
-			t.Fatalf("offset at %v = %v, want %v", tc.at, got, tc.want)
-		}
-	}
-	if got := episodeMarqueeOffset(start, 0, 3); got != 0 {
-		t.Fatalf("label that fits should not move: %v", got)
+		t.Run(layout.name, func(t *testing.T) {
+			s := fakeShell()
+			s.svc = &app.Service{}
+			s.playback = playback.New(nil, "")
+			d := &detailState{
+				epsOpen: layout.open,
+				detail: catalog.Detail{Sources: []catalog.Source{{Name: "线路一", Episodes: []catalog.Episode{
+					{Name: "第1集"}, {Name: "第2集"}, {Name: "第3集"}, {Name: "第4集"},
+				}}}},
+				resume:    store.History{Episode: "第4集", Line: "线路一", Position: 48},
+				hasResume: true,
+			}
+			tt := ui.NewTester(func(c *ui.Context) { s.episodesSection(c, d) }, 390, 300)
+			tapAt := func(rect ui.Rect) {
+				x, y := rect.X+rect.W/2, rect.Y+rect.H/2
+				tt.FingerDown(x, y)
+				tt.FingerUp(x, y)
+			}
+			find := func(label string) ui.Rect {
+				t.Helper()
+				rect, ok := tt.Find(label)
+				if !ok {
+					t.Fatalf("missing episode %s", label)
+				}
+				return rect
+			}
+
+			tapAt(find("2"))
+			if s.player != nil || d.epIdx != 1 {
+				t.Fatal("one tap should select episode 2")
+			}
+			tt.Advance(100 * time.Millisecond)
+			chip := find("4")
+			tapAt(chip)
+			if s.player != nil || d.epIdx != 3 {
+				t.Fatal("quick taps on different episodes should only change the selection")
+			}
+			tt.Advance(detailEpisodeDoubleTapDelay + time.Millisecond)
+			tapAt(chip)
+			if s.player != nil || d.epIdx != 3 {
+				t.Fatal("two taps outside the double-tap window should only select the episode")
+			}
+			tt.Advance(100 * time.Millisecond)
+			tapAt(chip)
+			if p := s.player; p == nil || p.epIdx != 3 || p.startPos != 48 {
+				t.Fatal("a double tap should open episode 4 at its saved position")
+			}
+		})
 	}
 }
 
-func TestLongDatedEpisodeStaysReadableAndAnimates(t *testing.T) {
+func TestScrollEpisodeStripKeepsTwoEarlierChips(t *testing.T) {
+	const chip, gap, view = 60, episodeGap, 5*60 + 4*episodeGap
+	widths := make([]float32, 24)
+	for i := range widths {
+		widths[i] = chip
+	}
+	var scroll ui.ScrollState
+	scrollEpisodeStripWidths(&scroll, 19, widths, gap, view)
+	want := float32(17) * (chip + gap)
+	if scroll.X != want {
+		t.Fatalf("equal chips should park the selection two places in, got %v want %v", scroll.X, want)
+	}
+}
+
+func TestEpisodeNumbersKeepTheirStandardWidth(t *testing.T) {
+	for _, page := range []struct {
+		name  string
+		width int
+		open  bool
+	}{
+		{name: "phone strip", width: 390},
+		{name: "phone grid", width: 390, open: true},
+		{name: "tablet strip", width: 834},
+		{name: "tablet grid", width: 834, open: true},
+		{name: "landscape panel", width: 240, open: true},
+	} {
+		t.Run(page.name, func(t *testing.T) {
+			render := func(names []string) *ui.Tester {
+				return ui.NewTester(func(c *ui.Context) {
+					showEpisodeChoices(c, names, 0, page.open, nil, nil, float32(page.width), 0, false, func(int) {})
+				}, page.width, 300)
+			}
+			rect := func(tt *ui.Tester, label string) ui.Rect {
+				t.Helper()
+				box, ok := tt.Find(label)
+				if !ok {
+					t.Fatalf("missing episode %q", label)
+				}
+				return box
+			}
+			full := render([]string{"第1集", "第2集", "第3集", "第4集", "第5集", "第6集"})
+			first, fifth := rect(full, "1"), rect(full, "5")
+			if first.Y != fifth.Y || math.Abs(float64(first.W-fifth.W)) > 0.1 || first.W+2*episodeChipPadX+2 > episodeChipMaxWidth+0.1 {
+				t.Fatalf("five numbers should fit on one row in equal compact chips: first %+v fifth %+v", first, fifth)
+			}
+			if page.open && rect(full, "6").Y <= first.Y {
+				t.Fatal("episode 6 should begin the second row of the grid")
+			}
+			few := render([]string{"第1集", "第2集"})
+			if short := rect(few, "1"); short.W != first.W {
+				t.Fatalf("a partial row stretched the first episode: %.1f, want %.1f", short.W, first.W)
+			}
+
+			const special = "2026年12月10日 纯享版"
+			mixed := render([]string{"第1集", "第2集", special})
+			if normal := rect(mixed, "1"); normal.W != first.W {
+				t.Fatalf("a long label changed the width of the first episode: %.1f, want %.1f", normal.W, first.W)
+			}
+			if wide := rect(mixed, special); wide.W <= first.W {
+				t.Fatalf("the special episode should be wider than the standard chip: %+v", wide)
+			}
+		})
+	}
+}
+
+func TestExpandedEpisodeWrapsOnlyOversizedLabel(t *testing.T) {
+	const title = "2026年12月10日 年度特辑 纯享完整版 幕后花絮与嘉宾采访"
+	const width = 240
+	tt := ui.NewTester(func(c *ui.Context) {
+		showEpisodeChoices(c, []string{"第1集", title, "第2集"}, 0, true, nil, nil, width, 0, false, func(int) {})
+	}, width, 300)
+	first, firstOK := tt.Find("1")
+	long, longOK := tt.Find(title)
+	last, lastOK := tt.Find("2")
+	if !firstOK || !longOK || !lastOK || !(first.Y < long.Y && long.Y < last.Y) ||
+		long.W < width-2*episodeWideChipPadX-2 || long.H <= first.H || last.W != first.W {
+		t.Fatalf("only the oversized title should take a full row and wrap: first %+v title %+v last %+v", first, long, last)
+	}
+}
+
+func TestDatedEpisodesStayReadableOnDetailAndPlayer(t *testing.T) {
+	dates := []string{
+		"2026-03-01", "2026-03-08", "2026-03-15", "2026-03-22",
+		"2026-03-29", "2026-04-05", "2026-04-12", "2026-04-19",
+	}
+	eps := make([]catalog.Episode, len(dates))
+	for i, name := range dates {
+		eps[i].Name = name
+	}
+	row := float32(390 - 32)
+	five := equalEpisodeChipWidth(row)
+
 	s := fakeShell()
-	const episode = "2026年12月10日 纯享版"
-	s.detail = &detailState{
-		fromTab: tabHome,
-		epsOpen: true,
-		detail: catalog.Detail{
-			Name: "示例综艺",
-			Sources: []catalog.Source{{
-				Name: "线路一",
-				Episodes: []catalog.Episode{
-					{Name: episode},
-					{Name: "2026年12月11日 加更"},
-				},
-			}},
-		},
+	s.detail = &detailState{detail: catalog.Detail{
+		Name:    "示例综艺",
+		Sources: []catalog.Source{{Name: "线路一", Episodes: eps}},
+	}}
+	detail := ui.NewTester(s.view, 390, 844)
+	assertWideEpisodeRow(t, detail, dates, five, false)
+	if err := detail.Click("全部 ›"); err != nil || !s.detail.epsOpen {
+		t.Fatalf("全部 should expand the detail episodes: %v", err)
 	}
-	tt := ui.NewTester(s.view, 390, 844)
-	if !tt.HasText(episode) {
-		t.Fatal("the full dated episode should stay available to accessibility and the marquee")
+	assertWideEpisodeRow(t, detail, dates, five, true)
+
+	s.detail = nil
+	s.player = &playerState{
+		title:  "示例综艺",
+		detail: catalog.Detail{Sources: []catalog.Source{{Name: "线路一", Episodes: eps}}},
 	}
-	// The marquee offset follows wall-clock phase with a 1.2s hold at each
-	// end, and the visible width only changes once the label has scrolled
-	// past the viewport edge — so starting the tester at the real time
-	// makes a single jump land inside a hold or on the flat part of the
-	// travel and show no movement. Pin the clock mid-travel instead:
-	// measure the label, start halfway through the forward run, and the
-	// label must move after half a second.
-	var textWidth float32
-	ui.NewTester(func(c *ui.Context) {
-		textWidth, _ = c.MeasureText(0, ui.Span{Text: episodeChipLabel(episode), Size: 13})
-	}, 100, 40)
-	overflow := textWidth - 40
-	if overflow <= 0 {
-		t.Fatal("the dated episode label should overflow its chip")
+	player := ui.NewTester(s.view, 390, 844)
+	assertWideEpisodeRow(t, player, dates, five, false)
+	if err := player.Click("全部 ›"); err != nil || !s.player.epsOpen {
+		t.Fatalf("全部 should expand the portrait player episodes: %v", err)
 	}
-	travel := time.Duration(float64(overflow) / episodeMarqueeSpeed * float64(time.Second))
-	marquee := ui.NewTesterWith(func(c *ui.Context) {
-		episodeLabel(c, episode, ui.RGB(255, 255, 255), false, 40, 0)
-	}, 100, 40, ui.TesterOptions{Now: time.Unix(0, 0).Add(episodeMarqueeHold + travel/2)})
-	before, ok := marquee.Find(episode)
-	if !ok {
-		t.Fatal("the marquee should expose its complete label")
+	assertWideEpisodeRow(t, player, dates, five, true)
+}
+
+func TestLandscapeEpisodePanelUsesThePanelWidth(t *testing.T) {
+	dates := []string{"2026-03-01", "2026-03-08", "2026-03-15", "2026-03-22"}
+	eps := make([]catalog.Episode, len(dates))
+	for i, name := range dates {
+		eps[i].Name = name
 	}
-	marquee.Advance(500 * time.Millisecond)
-	after, _ := marquee.Find(episode)
-	if after == before {
-		t.Fatalf("an overflowing episode label should scroll: before %+v, after %+v", before, after)
+	s := fakeShell()
+	s.player = &playerState{
+		title: "示例综艺", fullscreen: true, rate: 1,
+		detail: catalog.Detail{Sources: []catalog.Source{{Episodes: eps}}},
 	}
-	if !tt.HasText(episode) {
-		t.Fatal("the dated episode should remain complete while scrolling")
+	tt := ui.NewTester(s.view, 844, 390)
+	if err := tt.Click("选集"); err != nil {
+		t.Fatal(err)
+	}
+	first, ok := tt.Find(dates[0])
+	second, secondOK := tt.Find(dates[1])
+	picture := landscapePictureWidth(844, 0, 0)
+	panel := float32(844) - picture
+	if !ok || !secondOK || first.X < picture || first.W <= panel/5 {
+		t.Fatalf("dates in the landscape panel should be wider than a five-column cell: first %+v second %+v picture %v", first, second, picture)
+	}
+	if second.Y < first.Y-1 || second.Y > first.Y+1 {
+		t.Fatalf("the panel should put more than one date on the first row: %+v %+v", first, second)
+	}
+}
+
+func assertWideEpisodeRow(t *testing.T, tt *ui.Tester, dates []string, five float32, open bool) {
+	t.Helper()
+	first, ok := tt.Find(dates[0])
+	second, secondOK := tt.Find(dates[1])
+	if !ok || !secondOK || first.W <= 0 || second.W <= 0 {
+		t.Fatalf("dated episodes should stay readable: %+v %+v", first, second)
+	}
+	if open {
+		if first.W <= five {
+			t.Fatalf("opened dates should take more than a five-column cell: %+v five %v", first, five)
+		}
+		columns := 1
+		for _, name := range dates[1:] {
+			label, found := tt.Find(name)
+			if !found || label.Y > first.Y+1 {
+				break
+			}
+			columns++
+		}
+		if columns < 2 || columns >= episodeMaxColumns {
+			t.Fatalf("opened dates should use a few columns, got %d", columns)
+		}
+		return
+	}
+	if second.Y < first.Y-1 || second.Y > first.Y+1 {
+		t.Fatalf("collapsed dates should stay on one scrolling row: %+v %+v", first, second)
+	}
+	if stride := second.X - first.X; stride <= five+episodeGap+1 {
+		t.Fatalf("collapsed dates should be wider than the five-slot stride, stride %v five %v", stride, five)
 	}
 }
