@@ -116,9 +116,6 @@ func TestEpisodeNumbersKeepTheirStandardWidth(t *testing.T) {
 			if first.Y != fifth.Y || math.Abs(float64(first.W-fifth.W)) > 0.1 {
 				t.Fatalf("five numbers should fit on one row in equal chips: first %+v fifth %+v", first, fifth)
 			}
-			if !page.open && first.W+2*episodeChipPadX+2 > episodeChipMaxWidth+0.1 {
-				t.Fatalf("strip chips should stay compact: first %+v", first)
-			}
 			if page.open && rect(full, "6").Y <= first.Y {
 				t.Fatal("episode 6 should begin the second row of the grid")
 			}
@@ -165,8 +162,8 @@ func TestEpisodeGridReclaimsStripPeekWidth(t *testing.T) {
 	}
 }
 
-func TestPortraitEpisodeGridFillsContentWidthAfterTappingAll(t *testing.T) {
-	const width, inset = 430, 16
+func TestPortraitEpisodesFillTabletContentWidth(t *testing.T) {
+	const width, inset = 1024, 16
 	detail := catalog.Detail{Sources: []catalog.Source{{Episodes: []catalog.Episode{
 		{Name: "一"}, {Name: "二"}, {Name: "三"}, {Name: "四"}, {Name: "五"}, {Name: "六"},
 	}}}}
@@ -178,7 +175,13 @@ func TestPortraitEpisodeGridFillsContentWidthAfterTappingAll(t *testing.T) {
 			} else {
 				s.player = &playerState{detail: detail}
 			}
-			tt := ui.NewTester(s.view, width, 932)
+			tt := ui.NewTester(s.view, width, 1366)
+			stripFifth, fifthOK := tt.Find("五")
+			peek, peekOK := tt.Find("六")
+			if !fifthOK || !peekOK || stripFifth.Y != peek.Y || peek.W <= 0 || peek.W >= stripFifth.W ||
+				math.Abs(float64(peek.X+peek.W-(width-inset))) > 0.1 {
+				t.Fatalf("the strip should reach the right page margin with a peek of episode six: fifth %+v sixth %+v", stripFifth, peek)
+			}
 			if err := tt.Click("全部 ›"); err != nil {
 				t.Fatal(err)
 			}

@@ -14,7 +14,6 @@ const (
 	episodeGap          = 8
 	episodeMaxColumns   = 5
 	episodeChipMinWidth = 44
-	episodeChipMaxWidth = 68
 	episodeNextPeek     = 16
 	episodeChipPadX     = 4
 	episodeWideChipPadX = 8
@@ -101,11 +100,7 @@ func scrollEpisodeStripWidths(scroll *ui.ScrollState, index int, widths []float3
 // The strip reveals the next chip. The expanded grid uses that space
 // for the five regular columns, or lists long titles one per row.
 func showEpisodeChoices(c *ui.Context, names []string, selected int, open bool, scroll *ui.ScrollState, revealed *int, rowWidth, inset float32, disabled bool, onPick func(int)) {
-	viewWidth := rowWidth
-	if !open {
-		viewWidth = min(rowWidth, episodeMaxColumns*episodeChipMaxWidth+(episodeMaxColumns-1)*episodeGap)
-	}
-	chipRowWidth := viewWidth
+	chipRowWidth := rowWidth
 	if !open && len(names) > episodeMaxColumns {
 		chipRowWidth -= episodeGap + episodeNextPeek
 	}
@@ -117,14 +112,14 @@ func showEpisodeChoices(c *ui.Context, names []string, selected int, open bool, 
 		}
 	}
 	if open {
-		ui.Grid(c).Columns(episodeMaxColumns).Gap(episodeGap).Padding(2, inset).Width(viewWidth + 2*inset).AlignSelf(ui.Start).Children(func() {
+		ui.Grid(c).Columns(episodeMaxColumns).Gap(episodeGap).Padding(2, inset).Width(rowWidth + 2*inset).AlignSelf(ui.Start).Children(func() {
 			for i, name := range names {
 				span, padX, chipWidth := 1, float32(episodeChipPadX), standardWidth
 				label := episodeChipLabel(name)
 				longDigits := utf8.RuneCountInString(label) > 3 && strings.Trim(label, "0123456789０１２３４５６７８９") == ""
 				wideTitle := widths[i] > standardWidth && !isEpisodeNumberLabel(label)
 				if longDigits || wideTitle {
-					span, padX, chipWidth = episodeMaxColumns, episodeWideChipPadX, viewWidth
+					span, padX, chipWidth = episodeMaxColumns, episodeWideChipPadX, rowWidth
 				}
 				el := episodeChoice(c.Key(i), name, i == selected, true, widths[i] > chipWidth, 0, padX, disabled).ColumnSpan(span)
 				pick(i, el)
@@ -134,9 +129,9 @@ func showEpisodeChoices(c *ui.Context, names []string, selected int, open bool, 
 	}
 	if scroll != nil && revealed != nil && *revealed != selected {
 		*revealed = selected
-		scrollEpisodeStripWidths(scroll, selected, widths, episodeGap, viewWidth)
+		scrollEpisodeStripWidths(scroll, selected, widths, episodeGap, rowWidth)
 	}
-	ui.ScrollHorizontal(c).Width(viewWidth).AlignSelf(ui.Start).Height(detailChipH).Gap(episodeGap).Margin(0, inset).Clip().Scrollbars(false).TrackScroll(scroll).Children(func() {
+	ui.ScrollHorizontal(c).Width(rowWidth).AlignSelf(ui.Start).Height(detailChipH).Gap(episodeGap).Margin(0, inset).Clip().Scrollbars(false).TrackScroll(scroll).Children(func() {
 		for i, name := range names {
 			padX := float32(episodeChipPadX)
 			if widths[i] > standardWidth {
