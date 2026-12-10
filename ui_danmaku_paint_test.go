@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"testing"
 	"time"
@@ -11,6 +12,35 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/danmaku"
 )
 
+func TestDanmakuPositionStaysFixedWhenControlsToggle(t *testing.T) {
+	p := &playerState{
+		vp:      videoplayer.State{Ready: true, Playing: true, Width: 1280, Height: 720},
+		dmPrefs: defaultDanmakuPrefs(),
+	}
+	tt := ui.NewTester(p.danmakuOverlay, 400, 225)
+	tt.Frame()
+	empty := bytes.Clone(tt.Image().Pix)
+
+	p.dmScreen.Reset([]danmaku.Comment{{Mode: 5, Color: 0xffffff, Text: "Danmaku"}})
+	tt.Frame()
+	hidden := bytes.Clone(tt.Image().Pix)
+	if bytes.Equal(hidden, empty) {
+		t.Fatal("expected a visible comment")
+	}
+
+	p.controlsUntil = time.Now().Add(time.Minute)
+	tt.Frame()
+	if !bytes.Equal(tt.Image().Pix, hidden) {
+		t.Fatal("showing playback controls changed the danmaku rendering")
+	}
+
+	p.controlsUntil = time.Time{}
+	tt.Frame()
+	if !bytes.Equal(tt.Image().Pix, hidden) {
+		t.Fatal("hiding playback controls changed the danmaku rendering")
+	}
+}
+
 func TestDanmakuAreaUsesPlaybackBounds(t *testing.T) {
 	bounds := ui.Rect{X: 40, Y: 60, W: 1200, H: 900}
 	picture := fitRect(bounds, 1920, 1080)
@@ -18,18 +48,16 @@ func TestDanmakuAreaUsesPlaybackBounds(t *testing.T) {
 		name     string
 		picture  ui.Rect
 		fraction float32
-		controls bool
 		subtitle bool
 		want     ui.Rect
 	}{
-		{"horizontal black bars", picture, 1, false, false, ui.Rect{X: 40, Y: 72, W: 1200, H: 876}},
-		{"vertical black bars", fitRect(bounds, 1080, 1920), 1, false, false, ui.Rect{X: 40, Y: 72, W: 1200, H: 876}},
-		{"half area", picture, 0.5, false, false, ui.Rect{X: 40, Y: 72, W: 1200, H: 438}},
-		{"visible controls", picture, 1, true, false, ui.Rect{X: 40, Y: 132, W: 1200, H: 696}},
-		{"subtitle protection", picture, 1, false, true, ui.Rect{X: 40, Y: 72, W: 1200, H: 681}},
+		{"horizontal black bars", picture, 1, false, ui.Rect{X: 40, Y: 72, W: 1200, H: 876}},
+		{"vertical black bars", fitRect(bounds, 1080, 1920), 1, false, ui.Rect{X: 40, Y: 72, W: 1200, H: 876}},
+		{"half area", picture, 0.5, false, ui.Rect{X: 40, Y: 72, W: 1200, H: 438}},
+		{"subtitle protection", picture, 1, true, ui.Rect{X: 40, Y: 72, W: 1200, H: 681}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := danmakuAreaRect(tc.picture, bounds, tc.fraction, tc.controls, tc.subtitle); got != tc.want {
+			if got := danmakuAreaRect(tc.picture, bounds, tc.fraction, tc.subtitle); got != tc.want {
 				t.Fatalf("danmaku area = %+v, want %+v", got, tc.want)
 			}
 		})

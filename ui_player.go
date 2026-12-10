@@ -700,7 +700,7 @@ func (s *shell) playerStage(c *ui.Context, p *playerState, fullscreen bool) {
 			} else if p.player != nil {
 				playerVideo(c, p, pictureWidth, max(0, height-frameTop-frameBottom))
 				if p.dmPrefs.Enabled && !p.live {
-					s.danmakuOverlay(c, p)
+					p.danmakuOverlay(c)
 				}
 			}
 			playerScrims(c)
@@ -1803,7 +1803,7 @@ func (s *shell) pickDanmakuCandidate(p *playerState, cand danmaku.Episode) {
 
 // danmakuOverlay draws scrolling comments over the playback area, including
 // letterboxing. Screen.Frame derives every position from media time.
-func (s *shell) danmakuOverlay(c *ui.Context, p *playerState) {
+func (p *playerState) danmakuOverlay(c *ui.Context) {
 	ui.Box(c).Absolute().Left(0).Right(0).Top(0).Bottom(0).PassThrough().Label("弹幕画面").
 		Draw(func(paint *ui.Painter, r ui.Rect) {
 			if !p.vp.Ready || p.vp.Error != "" {
@@ -1811,7 +1811,7 @@ func (s *shell) danmakuOverlay(c *ui.Context, p *playerState) {
 			}
 			picture := fitRect(r, p.vp.Width, p.vp.Height)
 			prefs := p.dmPrefs
-			area := danmakuAreaRect(picture, r, float32(prefs.Area), s.controlsVisible(p), prefs.ProtectSubtitle)
+			area := danmakuAreaRect(picture, r, float32(prefs.Area), prefs.ProtectSubtitle)
 			size := float32(prefs.Size)
 			if area.W <= 0 || area.H < size*1.4 {
 				return
@@ -1845,12 +1845,8 @@ func fitRect(r ui.Rect, w, h int) ui.Rect {
 
 // danmakuAreaRect lays out comments within the playback bounds and keeps
 // subtitle protection aligned with the bottom of the video picture.
-func danmakuAreaRect(picture, bounds ui.Rect, fraction float32, avoidControls, protectSubtitle bool) ui.Rect {
+func danmakuAreaRect(picture, bounds ui.Rect, fraction float32, protectSubtitle bool) ui.Rect {
 	top, limit := bounds.Y+12, bounds.Y+bounds.H-12
-	if avoidControls {
-		top = max(top, bounds.Y+72)
-		limit = min(limit, bounds.Y+bounds.H-132)
-	}
 	if protectSubtitle {
 		band := max(float32(48), picture.H*0.14)
 		limit = min(limit, picture.Y+picture.H-band)
