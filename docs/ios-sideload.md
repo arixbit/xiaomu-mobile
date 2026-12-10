@@ -1,6 +1,6 @@
 # iOS 安装与自签
 
-**v0.1.1 目前只有 Android 安装包。** 打开发布页并展开「Assets（附件）」，可以看到 `.apk` 和校验文件。iPhone 和 iPad 需要专门为真机编译的 `.ipa` 文件；CI 里的 iOS 模拟器 `.app` 只能在 Mac 的模拟器中运行。等发布页提供真机 IPA，再按下面的步骤安装。[小幕发布页](https://github.com/arixbit/xiaomu-mobile/releases)
+**目前 GitHub Releases 只提供 Android 安装包。** 打开发布页并展开「Assets（附件）」，可以看到 `.apk` 和校验文件。iPhone 和 iPad 需要专门为真机编译的 `.ipa` 文件；CI 里的 iOS 模拟器 `.app` 只能在 Mac 的模拟器中运行。等发布页提供真机 IPA，再按下面的步骤安装。[小幕发布页](https://github.com/arixbit/xiaomu-mobile/releases)
 
 ## 第一次安装到 iPhone 或 iPad
 
