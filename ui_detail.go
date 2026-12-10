@@ -588,9 +588,10 @@ func (s *shell) episodesSection(c *ui.Context, d *detailState) {
 		return
 	}
 	if d.epsOpen {
+		chipW := gridEpisodeChipWidth(c, 5, 8, 16)
 		ui.Grid(c).Columns(5).Gap(8).Padding(2, 16).FillWidth().Children(func() {
 			for i, ep := range eps {
-				s.episodeChip(c.Key(i), d, i, ep, 0)
+				s.episodeChip(c.Key(i), d, i, ep, chipW)
 			}
 		})
 		return
@@ -617,15 +618,16 @@ func (s *shell) episodeChip(c *ui.Context, d *detailState, i int, ep catalog.Epi
 	}
 	chip := ui.Row(c).AlignItems(ui.Center).Justify(ui.Center).Background(bg).
 		Border(1, brd).Radius(12).Shrink(0)
-	chip.Children(func() {
-		ui.Text(c, episodeChipLabel(ep.Name)).FontSize(13).TextColor(fg).
-			TextAlign(ui.Center).SingleLine().MaxLines(1)
-	})
+	contentWidth := episodeChipTextWidth(chipW, 4)
 	if d.epsOpen {
+		contentWidth = episodeChipTextWidth(chipW, 10)
 		chip.FillWidth().Padding(10, 4)
 	} else {
 		chip.Width(chipW).Height(detailChipH).Padding(0, 4)
 	}
+	chip.Children(func() {
+		episodeLabel(c, ep.Name, fg, i == d.epIdx, contentWidth, i)
+	})
 	if chip.Clicked() {
 		d.epIdx = i
 	}

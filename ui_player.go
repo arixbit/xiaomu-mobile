@@ -1316,9 +1316,10 @@ func (s *shell) playerEpisodes(c *ui.Context, p *playerState) {
 		return
 	}
 	if p.epsOpen {
+		chipW := gridEpisodeChipWidth(c, 5, 8, 16)
 		ui.Grid(c).Columns(5).Gap(8).Padding(2, 16, 0, 16).FillWidth().Children(func() {
 			for i, ep := range line.Episodes {
-				s.playerEpisodeChip(c.Key(i), p, i, ep.Name, true, false, 0)
+				s.playerEpisodeChip(c.Key(i), p, i, ep.Name, true, false, chipW)
 			}
 		})
 		return
@@ -1343,11 +1344,7 @@ func (s *shell) playerEpisodeChip(c *ui.Context, p *playerState, i int, name str
 	chip := ui.Row(c).AlignItems(ui.Center).Justify(ui.Center).Background(bg).
 		Border(1, border).Radius(12).Padding(10, 4).Shrink(0).Disabled(p.needsSourceDetail)
 	chip.Children(func() {
-		label := ui.Text(c, episodeChipLabel(name)).FontSize(13).TextColor(fg).
-			TextAlign(ui.Center).SingleLine().MaxLines(1)
-		if i == p.epIdx {
-			label.Bold()
-		}
+		episodeLabel(c, name, fg, i == p.epIdx, episodeChipTextWidth(chipW, 4), i)
 	})
 	if fill {
 		chip.FillWidth()
@@ -1531,9 +1528,10 @@ func (s *shell) panelBody(c *ui.Context, p *playerState) {
 		if len(line.Episodes) == 0 {
 			ui.Text(c, "这个源没有剧集").FontSize(13).TextColor(colMuted)
 		} else {
+			chipW := gridEpisodeChipWidth(c, 5, 6, 0)
 			ui.Grid(c).Columns(5).Gap(6).FillWidth().Children(func() {
 				for i, ep := range line.Episodes {
-					s.playerEpisodeChip(c.Key(i), p, i, ep.Name, true, true, 0)
+					s.playerEpisodeChip(c.Key(i), p, i, ep.Name, true, true, chipW)
 				}
 			})
 		}
