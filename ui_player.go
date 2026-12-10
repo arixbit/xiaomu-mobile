@@ -1315,48 +1315,11 @@ func (s *shell) playerEpisodes(c *ui.Context, p *playerState) {
 		ui.Text(c, "这个源没有剧集").FontSize(13).TextColor(colMuted).Padding(4, 16, 0, 16)
 		return
 	}
-	if p.epsOpen {
-		chipW := gridEpisodeChipWidth(c, 5, 8, 16)
-		ui.Grid(c).Columns(5).Gap(8).Padding(2, 16, 0, 16).FillWidth().Children(func() {
-			for i, ep := range line.Episodes {
-				s.playerEpisodeChip(c.Key(i), p, i, ep.Name, true, false, chipW)
-			}
-		})
-		return
-	}
-	chipW := fiveChipWidth(c)
-	if p.epRevealed != p.epIdx {
-		p.epRevealed = p.epIdx
-		scrollEpisodeStrip(&p.epScroll, p.epIdx, chipW)
-	}
-	ui.ScrollHorizontal(c).FillWidth().Gap(8).Padding(2, 16).Clip().Scrollbars(false).TrackScroll(&p.epScroll).Children(func() {
-		for i, ep := range line.Episodes {
-			s.playerEpisodeChip(c.Key(i), p, i, ep.Name, false, false, chipW)
+	showEpisodeChoices(c, episodeNames(line.Episodes), p.epIdx, p.epsOpen, &p.epScroll, &p.epRevealed, portraitEpisodeRowWidth(c), 16, p.needsSourceDetail, func(i int) {
+		if i != p.epIdx {
+			s.switchPlayerEpisode(i)
 		}
 	})
-}
-
-func (s *shell) playerEpisodeChip(c *ui.Context, p *playerState, i int, name string, fill, closePanel bool, chipW float32) {
-	bg, fg, border := ui.RGBA(255, 255, 255, 0.07), colText, ui.RGBA(255, 255, 255, 0.08)
-	if i == p.epIdx {
-		bg, fg, border = colAccentSft, colAccentLt, colAccentBrd
-	}
-	chip := ui.Row(c).AlignItems(ui.Center).Justify(ui.Center).Background(bg).
-		Border(1, border).Radius(12).Padding(10, 4).Shrink(0).Disabled(p.needsSourceDetail)
-	chip.Children(func() {
-		episodeLabel(c, name, fg, i == p.epIdx, episodeChipTextWidth(chipW, 4), i)
-	})
-	if fill {
-		chip.FillWidth()
-	} else {
-		chip.Width(chipW)
-	}
-	if chip.Clicked() && i != p.epIdx {
-		if closePanel {
-			p.panel = panelNone
-		}
-		s.switchPlayerEpisode(i)
-	}
 }
 
 func playerSection(c *ui.Context, title string, open bool, toggle func()) {
@@ -1528,10 +1491,10 @@ func (s *shell) panelBody(c *ui.Context, p *playerState) {
 		if len(line.Episodes) == 0 {
 			ui.Text(c, "这个源没有剧集").FontSize(13).TextColor(colMuted)
 		} else {
-			chipW := gridEpisodeChipWidth(c, 5, 6, 0)
-			ui.Grid(c).Columns(5).Gap(6).FillWidth().Children(func() {
-				for i, ep := range line.Episodes {
-					s.playerEpisodeChip(c.Key(i), p, i, ep.Name, true, true, chipW)
+			showEpisodeChoices(c, episodeNames(line.Episodes), p.epIdx, true, nil, nil, landscapeEpisodeRowWidth(c), 0, p.needsSourceDetail, func(i int) {
+				if i != p.epIdx {
+					p.panel = panelNone
+					s.switchPlayerEpisode(i)
 				}
 			})
 		}

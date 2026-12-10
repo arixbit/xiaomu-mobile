@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"strings"
 	"time"
@@ -158,9 +159,18 @@ func (s *shell) homeSections(c *ui.Context) {
 	}
 }
 
+const posterGridGutter, posterGridGap = 16, 10
+
+func posterGridColumns(c *ui.Context) int {
+	const maxPosterWidth = 125
+	width, _ := c.Size()
+	_, right, _, left := c.SafeArea()
+	available := width - left - right - 2*posterGridGutter
+	return max(4, int(math.Ceil(float64(available+posterGridGap)/(maxPosterWidth+posterGridGap))))
+}
+
 func posterGrid(c *ui.Context) ui.Element {
-	const gutter, gap = 16, 10
-	return ui.Grid(c).Columns(4).Gap(gap).Padding(10, gutter).FillWidth()
+	return ui.Grid(c).Columns(posterGridColumns(c)).Gap(posterGridGap).Padding(10, posterGridGutter).FillWidth()
 }
 
 func sectionTitle(c *ui.Context, title string) {

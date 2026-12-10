@@ -577,12 +577,16 @@ func episodeChipLabel(name string) string {
 	if middle, ok := strings.CutPrefix(label, "第"); ok {
 		if number, ok := strings.CutSuffix(middle, "集"); ok {
 			number = strings.TrimSpace(number)
-			if number != "" && strings.Trim(number, "0123456789０１２３４５６７８９零〇一二两三四五六七八九十百千万") == "" {
+			if isEpisodeNumberLabel(number) {
 				return number
 			}
 		}
 	}
 	return label
+}
+
+func isEpisodeNumberLabel(label string) bool {
+	return label != "" && strings.Trim(label, "0123456789０１２３４５６７８９零〇一二两三四五六七八九十百千万") == ""
 }
 
 // resumeSelection picks the line/episode a detail page opens on:
