@@ -2,6 +2,8 @@ package main
 
 import (
 	"math"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 
@@ -99,7 +101,10 @@ func scrollEpisodeStripWidths(scroll *ui.ScrollState, index int, widths []float3
 // The strip reveals the next chip. The expanded grid uses that space
 // for the five regular columns, or lists long titles one per row.
 func showEpisodeChoices(c *ui.Context, names []string, selected int, open bool, scroll *ui.ScrollState, revealed *int, rowWidth, inset float32, disabled bool, onPick func(int)) {
-	viewWidth := min(rowWidth, episodeMaxColumns*episodeChipMaxWidth+(episodeMaxColumns-1)*episodeGap)
+	viewWidth := rowWidth
+	if !open {
+		viewWidth = min(rowWidth, episodeMaxColumns*episodeChipMaxWidth+(episodeMaxColumns-1)*episodeGap)
+	}
 	chipRowWidth := viewWidth
 	if !open && len(names) > episodeMaxColumns {
 		chipRowWidth -= episodeGap + episodeNextPeek
@@ -112,19 +117,13 @@ func showEpisodeChoices(c *ui.Context, names []string, selected int, open bool, 
 		}
 	}
 	if open {
-		fullRows := make([]bool, len(names))
-		allFullRows := len(names) > 0
-		for i, name := range names {
-			fullRows[i] = widths[i] > standardWidth && !isEpisodeNumberLabel(episodeChipLabel(name))
-			allFullRows = allFullRows && fullRows[i]
-		}
-		if allFullRows {
-			viewWidth = rowWidth
-		}
 		ui.Grid(c).Columns(episodeMaxColumns).Gap(episodeGap).Padding(2, inset).Width(viewWidth + 2*inset).AlignSelf(ui.Start).Children(func() {
 			for i, name := range names {
 				span, padX, chipWidth := 1, float32(episodeChipPadX), standardWidth
-				if fullRows[i] {
+				label := episodeChipLabel(name)
+				longDigits := utf8.RuneCountInString(label) > 3 && strings.Trim(label, "0123456789０１２３４５６７８９") == ""
+				wideTitle := widths[i] > standardWidth && !isEpisodeNumberLabel(label)
+				if longDigits || wideTitle {
 					span, padX, chipWidth = episodeMaxColumns, episodeWideChipPadX, viewWidth
 				}
 				el := episodeChoice(c.Key(i), name, i == selected, true, widths[i] > chipWidth, 0, padX, disabled).ColumnSpan(span)

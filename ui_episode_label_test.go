@@ -113,8 +113,11 @@ func TestEpisodeNumbersKeepTheirStandardWidth(t *testing.T) {
 			}
 			full := render([]string{"第1集", "第2集", "第3集", "第4集", "第5集", "第6集"})
 			first, fifth := rect(full, "1"), rect(full, "5")
-			if first.Y != fifth.Y || math.Abs(float64(first.W-fifth.W)) > 0.1 || first.W+2*episodeChipPadX+2 > episodeChipMaxWidth+0.1 {
-				t.Fatalf("five numbers should fit on one row in equal compact chips: first %+v fifth %+v", first, fifth)
+			if first.Y != fifth.Y || math.Abs(float64(first.W-fifth.W)) > 0.1 {
+				t.Fatalf("five numbers should fit on one row in equal chips: first %+v fifth %+v", first, fifth)
+			}
+			if !page.open && first.W+2*episodeChipPadX+2 > episodeChipMaxWidth+0.1 {
+				t.Fatalf("strip chips should stay compact: first %+v", first)
 			}
 			if page.open && rect(full, "6").Y <= first.Y {
 				t.Fatal("episode 6 should begin the second row of the grid")
@@ -162,6 +165,35 @@ func TestEpisodeGridReclaimsStripPeekWidth(t *testing.T) {
 	}
 }
 
+func TestPortraitEpisodeGridFillsContentWidthAfterTappingAll(t *testing.T) {
+	const width, inset = 430, 16
+	detail := catalog.Detail{Sources: []catalog.Source{{Episodes: []catalog.Episode{
+		{Name: "一"}, {Name: "二"}, {Name: "三"}, {Name: "四"}, {Name: "五"}, {Name: "六"},
+	}}}}
+	for _, page := range []string{"detail", "player"} {
+		t.Run(page, func(t *testing.T) {
+			s := fakeShell()
+			if page == "detail" {
+				s.detail = &detailState{detail: detail}
+			} else {
+				s.player = &playerState{detail: detail}
+			}
+			tt := ui.NewTester(s.view, width, 932)
+			if err := tt.Click("全部 ›"); err != nil {
+				t.Fatal(err)
+			}
+			first, firstOK := tt.Find("一")
+			fifth, fifthOK := tt.Find("五")
+			sixth, sixthOK := tt.Find("六")
+			right := fifth.X + fifth.W + episodeChipPadX + 1
+			if !firstOK || !fifthOK || !sixthOK || first.Y != fifth.Y || sixth.Y <= fifth.Y || sixth.X != first.X ||
+				math.Abs(float64(right-(width-inset))) > 0.1 {
+				t.Fatalf("the expanded grid should fill the content width in five columns: first %+v fifth %+v sixth %+v", first, fifth, sixth)
+			}
+		})
+	}
+}
+
 func TestExpandedLongTitleKeepsNumberedEpisodesInFiveColumns(t *testing.T) {
 	const title = "2026年12月10日 年度特辑 纯享完整版 幕后花絮与嘉宾采访"
 	const width = 240
@@ -196,6 +228,31 @@ func TestExpandedNumberLabelsStayInFiveColumnsOnNarrowPanel(t *testing.T) {
 	if !secondOK || !fifthOK || !sixthOK || second.Y != fifth.Y || sixth.Y <= fifth.Y ||
 		math.Abs(float64(fifth.X+fifth.W+episodeChipPadX+1-width)) > 0.1 {
 		t.Fatalf("numeric labels should keep five columns on a narrow panel: second %+v fifth %+v sixth %+v", second, fifth, sixth)
+	}
+}
+
+func TestExpandedDigitLabelsOverThreeDigitsUseFullRows(t *testing.T) {
+	const width = 390
+	names := []string{"1", "02", "第123集", "１２４", "五", "1000", "20260905", "２０２６０９０６"}
+	tt := ui.NewTester(func(c *ui.Context) {
+		showEpisodeChoices(c, names, 0, true, nil, nil, width, 0, false, func(int) {})
+	}, width, 300)
+	first, found := tt.Find("1")
+	if !found {
+		t.Fatal("missing first episode")
+	}
+	for _, label := range []string{"02", "123", "１２４", "五"} {
+		if box, ok := tt.Find(label); !ok || box.Y != first.Y {
+			t.Fatalf("short episode %q should fit on the first row: %+v", label, box)
+		}
+	}
+	previous := first
+	for _, label := range names[5:] {
+		box, ok := tt.Find(label)
+		if !ok || box.Y <= previous.Y || math.Abs(float64(box.W+2*episodeWideChipPadX+2-width)) > 0.1 || box.H != first.H {
+			t.Fatalf("long episode %q should fit on one full-width row: %+v", label, box)
+		}
+		previous = box
 	}
 }
 
