@@ -2,6 +2,7 @@ package main
 
 import (
 	"math"
+	"slices"
 
 	"github.com/egoist/mygo/ui"
 
@@ -13,6 +14,7 @@ const (
 	episodeMaxColumns   = 5
 	episodeChipMinWidth = 44
 	episodeChipMaxWidth = 68
+	episodeNextPeek     = 16
 	episodeChipPadX     = 4
 	episodeWideChipPadX = 8
 	// Horizontal padding (8+8), the 1px border on each side, and 2px of
@@ -95,29 +97,30 @@ func scrollEpisodeStripWidths(scroll *ui.ScrollState, index int, widths []float3
 	scroll.X = start
 }
 
-// showEpisodeChoices uses five compact slots. Long names widen their
-// own chip in the strip and span extra columns in the expanded grid.
+// The strip reveals the next chip. The expanded grid uses that space
+// for the five regular columns, or lists long titles one per row.
 func showEpisodeChoices(c *ui.Context, names []string, selected int, open bool, scroll *ui.ScrollState, revealed *int, rowWidth, inset float32, disabled bool, onPick func(int)) {
-	rowWidth = min(rowWidth, episodeMaxColumns*episodeChipMaxWidth+(episodeMaxColumns-1)*episodeGap)
-	standardWidth := equalEpisodeChipWidth(rowWidth)
-	widths := measureEpisodeWidths(c, names, standardWidth)
-	outerWidth := rowWidth + 2*inset
-	padX := func(i int) float32 {
-		if widths[i] > standardWidth {
-			return episodeWideChipPadX
-		}
-		return episodeChipPadX
+	viewWidth := min(rowWidth, episodeMaxColumns*episodeChipMaxWidth+(episodeMaxColumns-1)*episodeGap)
+	chipRowWidth := viewWidth
+	if !open && len(names) > episodeMaxColumns {
+		chipRowWidth -= episodeGap + episodeNextPeek
 	}
+	standardWidth := equalEpisodeChipWidth(chipRowWidth)
+	widths := measureEpisodeWidths(c, names, standardWidth)
 	pick := func(i int, el ui.Element) {
 		if el.Clicked() {
 			onPick(i)
 		}
 	}
 	if open {
-		ui.Grid(c).Columns(episodeMaxColumns).Gap(episodeGap).Padding(2, inset).Width(outerWidth).AlignSelf(ui.Start).Children(func() {
+		columns, padX := episodeMaxColumns, float32(episodeChipPadX)
+		if slices.ContainsFunc(widths, func(width float32) bool { return width > standardWidth }) {
+			columns, padX = 1, episodeWideChipPadX
+			viewWidth = rowWidth
+		}
+		ui.Grid(c).Columns(columns).Gap(episodeGap).Padding(2, inset).Width(viewWidth + 2*inset).AlignSelf(ui.Start).Children(func() {
 			for i, name := range names {
-				span := min(episodeMaxColumns, int(math.Ceil(float64((widths[i]+episodeGap)/(standardWidth+episodeGap)))))
-				el := episodeChoice(c.Key(i), name, i == selected, true, widths[i] > rowWidth, 0, padX(i), disabled).ColumnSpan(span)
+				el := episodeChoice(c.Key(i), name, i == selected, true, widths[i] > viewWidth, 0, padX, disabled)
 				pick(i, el)
 			}
 		})
@@ -125,11 +128,15 @@ func showEpisodeChoices(c *ui.Context, names []string, selected int, open bool, 
 	}
 	if scroll != nil && revealed != nil && *revealed != selected {
 		*revealed = selected
-		scrollEpisodeStripWidths(scroll, selected, widths, episodeGap, rowWidth)
+		scrollEpisodeStripWidths(scroll, selected, widths, episodeGap, viewWidth)
 	}
-	ui.ScrollHorizontal(c).Width(outerWidth).AlignSelf(ui.Start).Height(detailChipH).Gap(episodeGap).Padding(0, inset).Clip().Scrollbars(false).TrackScroll(scroll).Children(func() {
+	ui.ScrollHorizontal(c).Width(viewWidth).AlignSelf(ui.Start).Height(detailChipH).Gap(episodeGap).Margin(0, inset).Clip().Scrollbars(false).TrackScroll(scroll).Children(func() {
 		for i, name := range names {
-			el := episodeChoice(c.Key(i), name, i == selected, false, false, widths[i], padX(i), disabled)
+			padX := float32(episodeChipPadX)
+			if widths[i] > standardWidth {
+				padX = episodeWideChipPadX
+			}
+			el := episodeChoice(c.Key(i), name, i == selected, false, false, widths[i], padX, disabled)
 			pick(i, el)
 		}
 	})

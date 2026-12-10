@@ -120,23 +120,49 @@ func TestEpisodeNumbersKeepTheirStandardWidth(t *testing.T) {
 				t.Fatal("episode 6 should begin the second row of the grid")
 			}
 			few := render([]string{"第1集", "第2集"})
-			if short := rect(few, "1"); short.W != first.W {
-				t.Fatalf("a partial row stretched the first episode: %.1f, want %.1f", short.W, first.W)
-			}
-
-			const special = "2026年12月10日 纯享版"
-			mixed := render([]string{"第1集", "第2集", special})
-			if normal := rect(mixed, "1"); normal.W != first.W {
-				t.Fatalf("a long label changed the width of the first episode: %.1f, want %.1f", normal.W, first.W)
-			}
-			if wide := rect(mixed, special); wide.W <= first.W {
-				t.Fatalf("the special episode should be wider than the standard chip: %+v", wide)
+			exact := render([]string{"第1集", "第2集", "第3集", "第4集", "第5集"})
+			if short, standard := rect(few, "1"), rect(exact, "1"); short.W != standard.W {
+				t.Fatalf("a partial row stretched the first episode: %.1f, want %.1f", short.W, standard.W)
 			}
 		})
 	}
 }
 
-func TestExpandedEpisodeWrapsOnlyOversizedLabel(t *testing.T) {
+func TestEpisodeGridReclaimsStripPeekWidth(t *testing.T) {
+	const width, inset = 390, 16
+	const contentEnd = width - inset
+	names := []string{"1", "2", "3", "4", "5", "6", "7"}
+	open := false
+	tt := ui.NewTester(func(c *ui.Context) {
+		showEpisodeChoices(c, names, 0, open, nil, nil, width-2*inset, inset, false, func(int) {})
+	}, width, 180)
+	fifth, fifthOK := tt.Find("5")
+	sixth, sixthOK := tt.Find("6")
+	if !fifthOK || !sixthOK || sixth.Y != fifth.Y || sixth.W <= 0 || sixth.W >= fifth.W ||
+		math.Abs(float64(sixth.X+sixth.W-contentEnd)) > 0.1 {
+		t.Fatalf("the strip should show the first five chips and only a peek of the sixth: fifth %+v sixth %+v", fifth, sixth)
+	}
+	y := fifth.Y + fifth.H/2
+	tt.FingerDown(280, y)
+	tt.FingerMove(260, y)
+	tt.FingerMove(190, y)
+	tt.FingerUp(190, y)
+	if scrolled, ok := tt.Find("6"); !ok || math.Abs(float64(scrolled.W-fifth.W)) > 0.1 {
+		t.Fatalf("swiping should reveal the full sixth episode: %+v", scrolled)
+	}
+
+	open = true
+	tt.Frame()
+	expandedFifth, fifthOK := tt.Find("5")
+	expandedSixth, sixthOK := tt.Find("6")
+	right := expandedFifth.X + expandedFifth.W + episodeChipPadX + 1
+	if !fifthOK || !sixthOK || expandedFifth.W <= fifth.W || math.Abs(float64(right-contentEnd)) > 0.1 ||
+		expandedSixth.Y <= expandedFifth.Y {
+		t.Fatalf("five expanded chips should fill the row, with the sixth on the next row: fifth %+v sixth %+v", expandedFifth, expandedSixth)
+	}
+}
+
+func TestExpandedLongEpisodeListUsesSingleColumnAndWraps(t *testing.T) {
 	const title = "2026年12月10日 年度特辑 纯享完整版 幕后花絮与嘉宾采访"
 	const width = 240
 	tt := ui.NewTester(func(c *ui.Context) {
@@ -146,8 +172,8 @@ func TestExpandedEpisodeWrapsOnlyOversizedLabel(t *testing.T) {
 	long, longOK := tt.Find(title)
 	last, lastOK := tt.Find("2")
 	if !firstOK || !longOK || !lastOK || !(first.Y < long.Y && long.Y < last.Y) ||
-		long.W < width-2*episodeWideChipPadX-2 || long.H <= first.H || last.W != first.W {
-		t.Fatalf("only the oversized title should take a full row and wrap: first %+v title %+v last %+v", first, long, last)
+		long.W < width-2*episodeWideChipPadX-2 || long.H <= first.H || first.W != long.W || last.W != long.W {
+		t.Fatalf("every episode should take a full row, with the oversized title wrapping: first %+v title %+v last %+v", first, long, last)
 	}
 }
 
@@ -210,8 +236,8 @@ func TestLandscapeEpisodePanelUsesThePanelWidth(t *testing.T) {
 	if !ok || !secondOK || first.X < picture || first.W <= panel/5 {
 		t.Fatalf("dates in the landscape panel should be wider than a five-column cell: first %+v second %+v picture %v", first, second, picture)
 	}
-	if second.Y < first.Y-1 || second.Y > first.Y+1 {
-		t.Fatalf("the panel should put more than one date on the first row: %+v %+v", first, second)
+	if second.Y <= first.Y || second.X != first.X || second.W != first.W {
+		t.Fatalf("the panel should show dates one per row: %+v %+v", first, second)
 	}
 }
 
@@ -226,16 +252,8 @@ func assertWideEpisodeRow(t *testing.T, tt *ui.Tester, dates []string, five floa
 		if first.W <= five {
 			t.Fatalf("opened dates should take more than a five-column cell: %+v five %v", first, five)
 		}
-		columns := 1
-		for _, name := range dates[1:] {
-			label, found := tt.Find(name)
-			if !found || label.Y > first.Y+1 {
-				break
-			}
-			columns++
-		}
-		if columns < 2 || columns >= episodeMaxColumns {
-			t.Fatalf("opened dates should use a few columns, got %d", columns)
+		if second.Y <= first.Y || second.X != first.X || second.W != first.W {
+			t.Fatalf("opened dates should use one column: first %+v second %+v", first, second)
 		}
 		return
 	}

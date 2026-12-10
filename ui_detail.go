@@ -564,8 +564,8 @@ func (s *shell) finishDetailFavorite(key string, write *detailFavoriteWrite, att
 }
 
 // episodesSection renders 选集. Short labels stay five equal chips.
-// Longer labels widen to their text and scroll sideways; 全部 lays
-// those labels out in as many columns as fit.
+// Longer labels widen to their text and scroll sideways; 全部 puts
+// those titles on separate rows.
 func (s *shell) episodesSection(c *ui.Context, d *detailState) {
 	eps := d.currentEpisodes()
 	detailSectionRow(c, "选集", detailGap, func() {
