@@ -7,6 +7,11 @@
 # 触发口径：push 到 main 与手动触发才出包；PR 不跑本文件，
 # 继续只跑现有 ci.yml 的 go-check（出包慢，Gradle 首次下载 + 三 ABI 链接）。
 #
+# 出包门禁：本文件自带一个 go-check job（与 ci.yml 同款三步），
+# 三个出包 job 都 needs 它。CI 检查不过，出包直接跳过、不出包。
+# 注意：这是两个 workflow 各跑各的检查，ci.yml 的结果本身不会
+# 拦住本文件，门禁靠的就是下面这个 job。
+#
 # 产物：dist/android/*.apk + *.aab、dist/ios-simulator/*.app，
 # 以及 mygo build 自己写的 dist/SHA256SUMS（cmd/mygo/build.go:189），
 # 全部作为 run artifact 上传，不发 Release。
@@ -30,8 +35,25 @@ env:
   MYGO_VERSION: v0.11.1
 
 jobs:
+  # 与 ci.yml 的 go-check 同款：先过检查，再出包。
+  # 失败时下面的出包 job 全部跳过。
+  go-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Vet
+        run: go vet ./...
+      - name: Build (desktop GOOS compile check)
+        run: go build ./...
+      - name: Test
+        run: go test ./...
+
   android:
     name: Android APK
+    needs: go-check
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -122,6 +144,7 @@ jobs:
 
   ios-simulator:
     name: iOS simulator app
+    needs: go-check
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
@@ -169,6 +192,7 @@ jobs:
   # 且 mygo.json 的 ios.team 要填团队 ID（或 profile 能唯一匹配）。
   ios-device:
     name: iOS device IPA
+    needs: go-check
     if: ${{ vars.MYGO_IOS_DEVICE_BUILD == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 45
