@@ -93,7 +93,7 @@ func TestMigrateLiveSourcesKeepsFavoritesAndPreviouslyActiveSources(t *testing.T
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.db.Exec("ALTER TABLE history DROP COLUMN thumbnail; ALTER TABLE history DROP COLUMN visit_order; PRAGMA user_version = 1"); err != nil {
+	if _, err := s.db.Exec("DROP TABLE site_episode_progress; ALTER TABLE history DROP COLUMN thumbnail; ALTER TABLE history DROP COLUMN visit_order; PRAGMA user_version = 1"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.migrate(); err != nil {
@@ -421,6 +421,51 @@ func TestContinueWatchingUsesLatestSourceAndItsThumbnail(t *testing.T) {
 	rows, err := s.ContinueWatchingHome(2)
 	if err != nil || len(rows) != 1 || rows[0].Name != "示例电影" {
 		t.Fatalf("completed latest source must not resurrect an earlier source: %+v, err = %v", rows, err)
+	}
+}
+
+func TestSiteEpisodeProgressSurvivesSwitchingAndMigration(t *testing.T) {
+	s := openTestStore(t)
+	first := History{Kind: HistoryKindSite, Name: "示例剧", SiteKey: "source", VideoID: "series", Line: "线路一", Episode: "第1集", Position: 16, Duration: 90}
+	save := func(h History) {
+		t.Helper()
+		if err := s.SaveHistory(h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(line, episode string, want float64) {
+		t.Helper()
+		position, err := s.SiteEpisodePosition(0, "source", "series", line, episode)
+		if err != nil || position != want {
+			t.Fatalf("position for %s/%s = %v, %v, want %v", line, episode, position, err, want)
+		}
+	}
+	save(first)
+	if _, err := s.db.Exec("DROP TABLE site_episode_progress; PRAGMA user_version = 3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.migrate(); err != nil {
+		t.Fatal(err)
+	}
+	check(first.Line, first.Episode, 16)
+
+	second := first
+	second.Episode, second.Position = "第2集", 29
+	save(second)
+	check(first.Line, first.Episode, 16)
+	check(second.Line, second.Episode, 29)
+	check("线路二", first.Episode, 0)
+
+	first.Position, first.Duration = 0, 0
+	save(first)
+	check(first.Line, first.Episode, 16)
+	first.Position, first.Duration = 90, 90
+	save(first)
+	check(first.Line, first.Episode, 0)
+	check(second.Line, second.Episode, 29)
+	rows, err := s.ContinueWatchingHome(6)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("per-episode history should not create extra home cards: %+v, %v", rows, err)
 	}
 }
 

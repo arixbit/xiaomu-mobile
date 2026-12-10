@@ -73,6 +73,7 @@ func TestPlaybackStaysPausedWhenAppReturns(t *testing.T) {
 		bufferAfter:  time.Now(),
 		pictureInput: pictureGesture{mode: pictureBrightness},
 		levelsReady:  true,
+		vp:           videoplayer.State{Ready: true, Playing: true, Position: 19 * time.Second, Duration: time.Minute},
 	}
 	released := false
 	p.releaseAwake = func() { released = true }
@@ -81,12 +82,24 @@ func TestPlaybackStaysPausedWhenAppReturns(t *testing.T) {
 	if !s.playbackInactive || !p.backgroundPaused || p.playRequested() || !released || p.levelsReady {
 		t.Fatal("leaving the app should suspend playback and release the display assertion")
 	}
-	if p.pictureInput != (pictureGesture{}) {
-		t.Fatal("leaving the app should cancel an in-flight gesture")
+	if p.pictureInput != (pictureGesture{}) || p.startPos != 19 {
+		t.Fatal("leaving the app should cancel the gesture and preserve the playback position")
 	}
-	s.setPlaybackInactive(false)
+	s.playbackActivated(false)
+	if !s.playbackInactive {
+		t.Fatal("an activation without a visible window should leave playback inactive")
+	}
+	s.playbackActivated(true)
 	if s.playbackInactive || !p.backgroundPaused || p.playRequested() || p.releaseAwake != nil {
 		t.Fatal("returning to the app should leave playback paused")
+	}
+	p.vp.Position = 0 // a late report from the interrupted player
+	if p.canRecordPosition() || p.startPos != 19 || !s.controlsVisible(p) {
+		t.Fatal("returning should expose Play and keep the pre-lock position despite a stale player report")
+	}
+	p.seekPlayback(&picturePlaybackLog{}, 27*time.Second)
+	if p.startPos != 27 {
+		t.Fatal("a new seek after unlocking should replace the pre-lock position")
 	}
 }
 

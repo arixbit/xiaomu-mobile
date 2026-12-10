@@ -81,6 +81,7 @@ func main() {
 	sh := newShell(a.Service, a.Playback)
 	mygo.App.OnDidResignActive(func() { sh.setPlaybackInactive(true) })
 	mygo.App.OnDidBecomeActive(func() { sh.setPlaybackInactive(false) })
+	mygo.App.OnActivate(sh.playbackActivated)
 	mygo.App.WhenReady(func() {
 		if cacheDir, err := mygo.App.Path(mygo.PathCache); err == nil && cacheDir != "" {
 			posters.diskDir = filepath.Join(cacheDir, "posters")

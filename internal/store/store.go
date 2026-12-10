@@ -18,7 +18,7 @@ import (
 )
 
 // SchemaVersion is the current schema version this build migrates to.
-const SchemaVersion = 3
+const SchemaVersion = 4
 
 // Store is a handle to the local database.
 type Store struct {
@@ -62,6 +62,18 @@ var migrations = map[int][]string{
 	3: {
 		`ALTER TABLE history ADD COLUMN thumbnail BLOB`,
 		`ALTER TABLE history ADD COLUMN visit_order INTEGER NOT NULL DEFAULT 0`,
+	},
+	4: {
+		`CREATE TABLE site_episode_progress (
+			history_id INTEGER NOT NULL REFERENCES history(id) ON DELETE CASCADE,
+			line TEXT NOT NULL,
+			episode TEXT NOT NULL,
+			position REAL NOT NULL,
+			duration REAL NOT NULL,
+			PRIMARY KEY (history_id, line, episode)
+		)`,
+		`INSERT INTO site_episode_progress (history_id, line, episode, position, duration)
+			SELECT id, line, episode, position, duration FROM history WHERE kind = 'site' AND (position > 0 OR duration > 0)`,
 	},
 }
 

@@ -64,13 +64,28 @@ func TestEmbyRecordsPositionOnlyAfterResumeSeek(t *testing.T) {
 	if p.canRecordPosition() {
 		t.Fatal("position recorded before requesting the resume seek")
 	}
-	p.seeked, p.mediaResumeTarget = true, 42
+	p.seeked, p.resumeTarget = true, 42
 	if p.canRecordPosition() {
 		t.Fatal("position recorded before the seek landed")
 	}
-	p.vp.Position, p.mediaResumeTarget = 42*time.Second, 0
+	p.vp.Position, p.resumeTarget = 42*time.Second, 0
 	if !p.canRecordPosition() {
 		t.Fatal("position was not recordable after the seek landed")
+	}
+}
+
+func TestSiteResumeDoesNotOverwriteShortProgressBeforeSeek(t *testing.T) {
+	p := &playerState{startPos: 1.5, vp: videoplayer.State{Ready: true, Duration: time.Minute}}
+	if !p.needsResumeSeek() || p.canRecordPosition() {
+		t.Fatal("a short saved position should still seek before recording")
+	}
+	p.seeked, p.resumeTarget = true, p.startPos
+	if p.canRecordPosition() {
+		t.Fatal("an old zero report should not overwrite the saved position")
+	}
+	p.resumeTarget, p.vp.Position = 0, 1500*time.Millisecond
+	if !p.canRecordPosition() {
+		t.Fatal("the landed position should be recordable")
 	}
 }
 

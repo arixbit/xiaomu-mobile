@@ -28,6 +28,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/library"
 	"github.com/arixbit/xiaomu-mobile/internal/mediaserver"
 	"github.com/arixbit/xiaomu-mobile/internal/playback"
+	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
 
 const (
@@ -63,9 +64,9 @@ type playerState struct {
 	liveURL  string
 	liveHdrs map[string]string
 
-	mediaSession      *mediaserver.Session
-	mediaSeriesID     string
-	mediaResumeTarget float64
+	mediaSession  *mediaserver.Session
+	mediaSeriesID string
+	resumeTarget  float64
 
 	needsSourceDetail bool // selected source has no loaded detail yet
 
@@ -91,6 +92,7 @@ type playerState struct {
 	locked             bool
 	panel              int
 	controlsUntil      time.Time
+	pictureTap         pictureTap
 	pictureInput       pictureGesture
 	levels             playbackLevels
 	levelsReady        bool
@@ -211,9 +213,13 @@ func (p *playerState) beginPlayerRequest() context.Context {
 // openCurrentEpisode resolves the current episode (or live stream)
 // to a proxy URL and starts the engine.
 func (s *shell) openCurrentEpisode(p *playerState) {
+	s.openEpisode(p, false)
+}
+
+func (s *shell) openEpisode(p *playerState, keepStartPosition bool) {
 	ctx := p.beginPlayerRequest()
 	p.seeked = false
-	p.mediaResumeTarget = 0
+	p.resumeTarget = 0
 	p.vp = videoplayer.State{}
 	p.dmStatus = danmakuStatusText("", 0, nil)
 	p.dmSource, p.dmSuggested, p.dmCandidates = danmaku.Episode{}, nil, nil
@@ -221,9 +227,11 @@ func (s *shell) openCurrentEpisode(p *playerState) {
 	p.dmCounts, p.dmCounting = nil, 0
 	s.setDanmakuComments(p, nil)
 	var req playback.EpisodeRequest
+	var siteVideoID string
 	ep, _ := p.currentEpisode()
 	if !p.live && p.mediaSession == nil {
 		src, _ := p.currentSource()
+		siteVideoID = src.videoID
 		line, _ := p.currentLine()
 		req = playback.EpisodeRequest{
 			ConfigID: src.configID, Platform: library.CurrentPlatform(),
@@ -233,17 +241,24 @@ func (s *shell) openCurrentEpisode(p *playerState) {
 			req.Parsers = src.entry.Config.Parsers
 		}
 	}
+	startPosition := p.startPos
 	go func() {
 		var opened *playback.Opened
 		var err error
-		var mediaPosition float64
 		switch {
 		case p.live:
 			opened, err = s.playback.Open(ctx, catalog.Playback{URL: p.liveURL, Headers: p.liveHdrs}, nil)
 		case p.mediaSession != nil:
-			opened, mediaPosition, err = s.playback.OpenMedia(ctx, *p.mediaSession, ep.ID)
+			var savedPosition float64
+			opened, savedPosition, err = s.playback.OpenMedia(ctx, *p.mediaSession, ep.ID)
+			if !keepStartPosition {
+				startPosition = savedPosition
+			}
 		default:
 			opened, err = s.playback.OpenEpisode(ctx, req)
+			if err == nil && !keepStartPosition && startPosition <= 0 {
+				startPosition = s.playback.SiteEpisodePosition(req.ConfigID, req.Entry.Site.Key, siteVideoID, req.Line, req.Episode.Name)
+			}
 		}
 		s.update(func() {
 			if s.player != p || p.episodeCtx != ctx {
@@ -264,22 +279,21 @@ func (s *shell) openCurrentEpisode(p *playerState) {
 				return
 			}
 			p.opened = opened
-			if p.mediaSession != nil {
-				p.startPos = mediaPosition
-			}
+			p.startPos = startPosition
 			s.startEngine(p, opened)
+			if p.player == nil {
+				return
+			}
 			if p.mediaSession != nil {
-				if p.player != nil {
-					episode := ep.Name
-					if episode == p.title {
-						episode = ""
-					}
-					p.recorder = s.playback.RecordStart(playback.HistoryRef{
-						ServerID: p.mediaSession.ServerID, UserID: p.mediaSession.UserID, SeriesID: p.mediaSeriesID, MediaProduct: p.mediaSession.Product,
-						VideoID: ep.ID, Name: p.title, Episode: episode,
-					}, p.startPos)
-					s.loadDanmaku(p, opened)
+				episode := ep.Name
+				if episode == p.title {
+					episode = ""
 				}
+				p.recorder = s.playback.RecordStart(playback.HistoryRef{
+					ServerID: p.mediaSession.ServerID, UserID: p.mediaSession.UserID, SeriesID: p.mediaSeriesID, MediaProduct: p.mediaSession.Product,
+					VideoID: ep.ID, Name: p.title, Episode: episode,
+				}, p.startPos)
+				s.loadDanmaku(p, opened)
 			} else if !p.live {
 				src, _ := p.currentSource()
 				line, _ := p.currentLine()
@@ -344,6 +358,9 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 		}
 		now := time.Now()
 		prev := p.vp
+		if st.Playing && !prev.Playing && p.playRequested() && !s.playbackInactive && p.rate > 0 && p.rate != 1 {
+			player.SetRate(p.rate)
+		}
 		if st.Ready && !prev.Ready && !p.live {
 			go prepareResumeFrame()
 		}
@@ -352,16 +369,11 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 		p.updateScreenAwake(p.playRequested() && !s.playbackInactive, mygo.Power.KeepAwake)
 		clockJumped := p.syncPlaybackClock(prev, st, now)
 		p.seekPos = st.Position.Seconds()
-		if !p.seeked && st.Ready && p.startPos > 3 && st.Duration > 0 &&
-			p.startPos < st.Duration.Seconds()-5 {
-			p.seeked = true
+		if st.Ready && !p.backgroundPaused && p.needsResumeSeek() {
 			p.seekPlayback(player, time.Duration(p.startPos*float64(time.Second)))
-			if p.mediaSession != nil {
-				p.mediaResumeTarget = p.startPos
-			}
-		}
-		if p.mediaResumeTarget > 0 && st.Position.Seconds() >= p.mediaResumeTarget-2 {
-			p.mediaResumeTarget = 0
+			p.resumeTarget = p.startPos
+		} else if p.resumeTarget > 0 && st.Position.Seconds() >= p.resumeTarget-min(2, p.resumeTarget/2) {
+			p.resumeTarget = 0
 		}
 		if p.recorder != nil && p.canRecordPosition() {
 			p.recorder.Progress(st.Position.Seconds(), st.Duration.Seconds(), st.Ended)
@@ -386,9 +398,7 @@ func (s *shell) advanceEpisode(p *playerState) {
 	s.switchPlayerEpisode(p.epIdx + 1)
 }
 
-// switchPlayerEpisode switches episode (or reopens the same one
-// after a source switch) keeping the position only when the caller
-// preserved it in p.startPos.
+// switchPlayerEpisode flushes the old episode before looking up the new position.
 func (s *shell) switchPlayerEpisode(idx int) {
 	p := s.player
 	if p == nil || p.closing || p.live || p.needsSourceDetail {
@@ -418,7 +428,7 @@ func (s *shell) loadPlayerSource(p *playerState) {
 		keepEp = ep.Name
 	}
 	keepPos := p.vp.Position.Seconds()
-	if !p.vp.Ready {
+	if !p.canRecordPosition() {
 		keepPos = p.startPos
 	}
 	src := p.sources[p.srcIdx]
@@ -460,8 +470,12 @@ func (s *shell) applyPlayerSource(p *playerState, ctx context.Context, detail ca
 }
 
 func (p *playerState) canRecordPosition() bool {
-	return p.mediaSession == nil || (p.vp.Ready && p.mediaResumeTarget == 0 &&
-		(p.startPos <= 3 || p.seeked || p.vp.Duration.Seconds() > 0 && p.startPos >= p.vp.Duration.Seconds()-5))
+	return !p.backgroundPaused && p.vp.Ready && p.resumeTarget == 0 && !p.needsResumeSeek()
+}
+
+func (p *playerState) needsResumeSeek() bool {
+	return !p.seeked && p.startPos > 0 &&
+		(p.vp.Duration <= 0 || p.startPos < p.vp.Duration.Seconds()-store.HistoryEndSlackSeconds)
 }
 
 // teardownEngine stops the engine, flushes history and unmounts
@@ -471,6 +485,7 @@ func (s *shell) teardownEngine(p *playerState) {
 }
 
 func (s *shell) teardownEngineWithThumbnail(p *playerState, thumbnail []byte) {
+	p.pictureTap = pictureTap{}
 	p.pictureInput = pictureGesture{}
 	p.bufferAfter = time.Time{}
 	p.bufferSpeed = bufferDownloadSample{}
@@ -651,7 +666,12 @@ func (s *shell) playerStage(c *ui.Context, p *playerState, fullscreen bool) {
 	top, right, bottom, left := c.SafeArea()
 	blocked := p.opening || p.openErr != "" || p.vp.Error != ""
 	split := fullscreen && !blocked && p.hasLandscapeDrawer()
-	gestures := !blocked && width > 0 && p.player != nil && p.pictureGesturesAvailable() && !c.WindowHidden()
+	doubleTap := !blocked && !p.closing && !c.WindowHidden() &&
+		p.player != nil && p.pictureGesturesAvailable()
+	if !doubleTap {
+		p.pictureTap = pictureTap{}
+	}
+	gestures := doubleTap && width > 0
 	if !gestures && p.player != nil && !p.pictureInput.started.IsZero() {
 		p.finishPictureGesture(c.Now(), p.player, false)
 	}
@@ -687,7 +707,15 @@ func (s *shell) playerStage(c *ui.Context, p *playerState, fullscreen bool) {
 			if !blocked && !p.locked {
 				tap := ui.Box(c.Key("player-picture-input")).Absolute().Left(0).Right(0).Top(0).Bottom(0)
 				handled := gestures && p.handlePictureGesture(c, tap, pictureWidth, height-frameTop-frameBottom, p.player, p.applyPictureLevel)
-				if tap.Clicked() && !handled {
+				var single, double bool
+				if doubleTap {
+					single, double = p.pictureTap.update(c, tap, handled)
+				} else {
+					single = tap.Clicked() && !handled
+				}
+				if double {
+					s.togglePlay(p)
+				} else if single {
 					if split {
 						p.panel = panelNone
 						p.controlsUntil = time.Now().Add(4 * time.Second)
@@ -775,6 +803,8 @@ func (s *shell) playerStageNotice(c *ui.Context, p *playerState) {
 		if !p.opening && ui.Button(c, "重试").Clicked() {
 			if p.needsSourceDetail {
 				s.loadPlayerSource(p)
+			} else if p.backgroundPaused {
+				s.resumeInterruptedPlayback(p)
 			} else {
 				s.teardownEngine(p)
 				s.openCurrentEpisode(p)
@@ -784,25 +814,38 @@ func (s *shell) playerStageNotice(c *ui.Context, p *playerState) {
 }
 
 func (s *shell) controlsVisible(p *playerState) bool {
-	return p.panel != panelNone || !p.vp.Playing || time.Now().Before(p.controlsUntil)
+	return p.panel != panelNone || p.backgroundPaused || !p.vp.Playing || time.Now().Before(p.controlsUntil)
 }
 
 func (s *shell) togglePlay(p *playerState) {
-	if p.player == nil || s.playbackInactive {
+	if p.player == nil || p.closing {
 		return
 	}
+	// A tap in the foreground is still usable if the active event was missed.
+	s.setPlaybackInactive(false)
 	p.controlsUntil = time.Now().Add(4 * time.Second)
+	if p.backgroundPaused {
+		s.resumeInterruptedPlayback(p)
+		return
+	}
 	if p.playRequested() {
 		p.bufferAfter = time.Time{}
 		p.player.Pause()
 	} else {
-		p.backgroundPaused = false
 		p.bufferAfter = time.Now().Add(playerStartBufferDelay)
 		p.player.SetVolume(p.playerVolume())
 		p.player.Play()
 	}
 	p.updateScreenAwake(p.playRequested(), mygo.Power.KeepAwake)
 	s.win.Invalidate()
+}
+
+func (s *shell) resumeInterruptedPlayback(p *playerState) {
+	s.setPlaybackInactive(false)
+	// Reopen the stream and audio session after an interruption.
+	s.teardownEngine(p)
+	p.backgroundPaused = false
+	s.openEpisode(p, true)
 }
 
 func (p *playerState) displayTitle() string {
@@ -1198,6 +1241,7 @@ func (p *playerState) applyPlaybackRate(rate float64) {
 }
 
 func (s *shell) enterFullscreen(p *playerState) {
+	p.pictureTap = pictureTap{}
 	p.fullscreen = true
 	p.controlsUntil = time.Now().Add(4 * time.Second)
 	mygo.SystemBars.SetHidden(true)
@@ -1209,6 +1253,7 @@ func (s *shell) exitFullscreen(p *playerState) {
 		p.finishPictureGesture(time.Now(), p.player, false)
 	}
 	p.fullscreen = false
+	p.pictureTap = pictureTap{}
 	p.panel = panelNone
 	mygo.SystemBars.SetHidden(false)
 	mygo.SetOrientations(mygo.OrientationAny)
