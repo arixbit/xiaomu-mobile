@@ -162,18 +162,40 @@ func TestEpisodeGridReclaimsStripPeekWidth(t *testing.T) {
 	}
 }
 
-func TestExpandedLongEpisodeListUsesSingleColumnAndWraps(t *testing.T) {
+func TestExpandedLongTitleKeepsNumberedEpisodesInFiveColumns(t *testing.T) {
 	const title = "2026年12月10日 年度特辑 纯享完整版 幕后花絮与嘉宾采访"
 	const width = 240
+	names := []string{"第1集", "第二集", "三", "４", "五", "六", title, "第7集"}
 	tt := ui.NewTester(func(c *ui.Context) {
-		showEpisodeChoices(c, []string{"第1集", title, "第2集"}, 0, true, nil, nil, width, 0, false, func(int) {})
+		showEpisodeChoices(c, names, 0, true, nil, nil, width, 0, false, func(int) {})
 	}, width, 300)
 	first, firstOK := tt.Find("1")
+	fifth, fifthOK := tt.Find("五")
+	sixth, sixthOK := tt.Find("六")
 	long, longOK := tt.Find(title)
-	last, lastOK := tt.Find("2")
-	if !firstOK || !longOK || !lastOK || !(first.Y < long.Y && long.Y < last.Y) ||
-		long.W < width-2*episodeWideChipPadX-2 || long.H <= first.H || first.W != long.W || last.W != long.W {
-		t.Fatalf("every episode should take a full row, with the oversized title wrapping: first %+v title %+v last %+v", first, long, last)
+	last, lastOK := tt.Find("7")
+	if !firstOK || !fifthOK || !sixthOK || first.Y != fifth.Y || sixth.Y <= first.Y ||
+		math.Abs(float64(fifth.X+fifth.W+episodeChipPadX+1-width)) > 0.1 {
+		t.Fatalf("the first five numbers must fill one row, with the sixth on the next row: first %+v fifth %+v sixth %+v", first, fifth, sixth)
+	}
+	if !longOK || !lastOK || !(sixth.Y < long.Y && long.Y < last.Y) ||
+		long.W < width-2*episodeWideChipPadX-2 || long.H <= first.H || last.W != first.W {
+		t.Fatalf("only the long title should fill its own row and wrap: first %+v title %+v last %+v", first, long, last)
+	}
+}
+
+func TestExpandedNumberLabelsStayInFiveColumnsOnNarrowPanel(t *testing.T) {
+	const width = 160
+	names := []string{"第一百二十集", "一", "二", "三", "四", "五"}
+	tt := ui.NewTester(func(c *ui.Context) {
+		showEpisodeChoices(c, names, 0, true, nil, nil, width, 0, false, func(int) {})
+	}, width, 300)
+	second, secondOK := tt.Find("一")
+	fifth, fifthOK := tt.Find("四")
+	sixth, sixthOK := tt.Find("五")
+	if !secondOK || !fifthOK || !sixthOK || second.Y != fifth.Y || sixth.Y <= fifth.Y ||
+		math.Abs(float64(fifth.X+fifth.W+episodeChipPadX+1-width)) > 0.1 {
+		t.Fatalf("numeric labels should keep five columns on a narrow panel: second %+v fifth %+v sixth %+v", second, fifth, sixth)
 	}
 }
 

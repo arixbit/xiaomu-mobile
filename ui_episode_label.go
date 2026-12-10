@@ -2,7 +2,6 @@ package main
 
 import (
 	"math"
-	"slices"
 
 	"github.com/egoist/mygo/ui"
 
@@ -113,14 +112,22 @@ func showEpisodeChoices(c *ui.Context, names []string, selected int, open bool, 
 		}
 	}
 	if open {
-		columns, padX := episodeMaxColumns, float32(episodeChipPadX)
-		if slices.ContainsFunc(widths, func(width float32) bool { return width > standardWidth }) {
-			columns, padX = 1, episodeWideChipPadX
+		fullRows := make([]bool, len(names))
+		allFullRows := len(names) > 0
+		for i, name := range names {
+			fullRows[i] = widths[i] > standardWidth && !isEpisodeNumberLabel(episodeChipLabel(name))
+			allFullRows = allFullRows && fullRows[i]
+		}
+		if allFullRows {
 			viewWidth = rowWidth
 		}
-		ui.Grid(c).Columns(columns).Gap(episodeGap).Padding(2, inset).Width(viewWidth + 2*inset).AlignSelf(ui.Start).Children(func() {
+		ui.Grid(c).Columns(episodeMaxColumns).Gap(episodeGap).Padding(2, inset).Width(viewWidth + 2*inset).AlignSelf(ui.Start).Children(func() {
 			for i, name := range names {
-				el := episodeChoice(c.Key(i), name, i == selected, true, widths[i] > viewWidth, 0, padX, disabled)
+				span, padX, chipWidth := 1, float32(episodeChipPadX), standardWidth
+				if fullRows[i] {
+					span, padX, chipWidth = episodeMaxColumns, episodeWideChipPadX, viewWidth
+				}
+				el := episodeChoice(c.Key(i), name, i == selected, true, widths[i] > chipWidth, 0, padX, disabled).ColumnSpan(span)
 				pick(i, el)
 			}
 		})
