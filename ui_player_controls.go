@@ -75,6 +75,13 @@ func (p *playerState) restorePlaybackBrightness() {
 	}
 }
 
+// Mobile MyGo also reports the foreground transition through OnActivate.
+func (s *shell) playbackActivated(visible bool) {
+	if visible {
+		s.setPlaybackInactive(false)
+	}
+}
+
 func (s *shell) setPlaybackInactive(inactive bool) {
 	if s.playbackInactive == inactive {
 		return
@@ -85,8 +92,18 @@ func (s *shell) setPlaybackInactive(inactive bool) {
 		return
 	}
 	if inactive {
+		if p.canRecordPosition() {
+			p.startPos = p.vp.Position.Seconds()
+			if p.vp.Ended {
+				p.startPos = 0
+			}
+			if p.recorder != nil {
+				p.recorder.Finish(p.vp.Position.Seconds(), p.vp.Duration.Seconds(), p.vp.Ended)
+			}
+		}
 		p.backgroundPaused = true
 		p.levelsReady = false
+		p.pictureTap = pictureTap{}
 		p.pictureInput = pictureGesture{}
 		p.bufferAfter = time.Time{}
 		p.updateScreenAwake(false, mygo.Power.KeepAwake)
@@ -94,11 +111,13 @@ func (s *shell) setPlaybackInactive(inactive bool) {
 			p.player.SetVolume(0)
 			p.player.Pause()
 		}
-		if p.recorder != nil && p.canRecordPosition() {
-			p.recorder.Finish(p.vp.Position.Seconds(), p.vp.Duration.Seconds(), p.vp.Ended)
-		}
 		p.restorePlaybackBrightness()
-	} else if p.player != nil {
-		s.loadPlaybackLevels(p)
+	} else {
+		if p.player != nil {
+			s.loadPlaybackLevels(p)
+		}
+		if s.win != nil {
+			s.win.Invalidate()
+		}
 	}
 }

@@ -21,6 +21,81 @@ func (l *picturePlaybackLog) Seek(pos time.Duration) { l.seeks = append(l.seeks,
 func (l *picturePlaybackLog) SetRate(rate float64)   { l.rates = append(l.rates, rate) }
 func (l *picturePlaybackLog) Pause()                 { l.pauses++ }
 
+func TestPictureDoubleTap(t *testing.T) {
+	p := &playerState{rate: 1, vp: videoplayer.State{
+		Ready: true, Playing: true, Position: time.Minute, Duration: 10 * time.Minute,
+	}}
+	engine := &picturePlaybackLog{}
+	singles, toggles := 0, 0
+	tt := ui.NewTester(func(c *ui.Context) {
+		area := ui.Box(c).Fill()
+		handled := p.handlePictureGesture(c, area, 400, 220, engine, nil)
+		single, double := p.pictureTap.update(c, area, handled)
+		if single {
+			singles++
+		}
+		if double {
+			toggles++
+			p.vp.Playing = !p.vp.Playing
+		}
+	}, 400, 220)
+	tap := func(x float32) {
+		tt.FingerDown(x, 110)
+		tt.FingerUp(x, 110)
+	}
+
+	tap(200)
+	tt.Advance(100 * time.Millisecond)
+	if singles != 0 || toggles != 0 {
+		t.Fatal("first tap should wait for a second tap before showing controls")
+	}
+	tap(208)
+	tt.Advance(pictureTapDelay)
+	if singles != 0 || toggles != 1 || p.vp.Playing {
+		t.Fatalf("double tap should only pause: singles %d, toggles %d", singles, toggles)
+	}
+	tap(200)
+	tt.Advance(100 * time.Millisecond)
+	tap(200)
+	if singles != 0 || toggles != 2 || !p.vp.Playing {
+		t.Fatalf("double tap should also resume: singles %d, toggles %d", singles, toggles)
+	}
+
+	tap(120)
+	tt.Advance(100 * time.Millisecond)
+	tap(260)
+	tt.Advance(pictureTapDelay)
+	if singles != 2 || toggles != 2 {
+		t.Fatalf("distant taps should each toggle controls: singles %d, toggles %d", singles, toggles)
+	}
+
+	tap(120)
+	tt.Advance(100 * time.Millisecond)
+	tt.FingerDown(120, 110)
+	tt.FingerMove(260, 110)
+	tt.FingerUp(260, 110)
+	tt.Advance(pictureTapDelay)
+	if len(engine.seeks) != 1 || singles != 2 || toggles != 2 {
+		t.Fatalf("a drag after a tap should only seek: seeks %v, singles %d, toggles %d", engine.seeks, singles, toggles)
+	}
+
+	tt.FingerDown(280, 110)
+	tt.Advance(pictureHoldDelay)
+	tt.FingerUp(280, 110)
+	tt.Advance(pictureTapDelay)
+	if !slices.Equal(engine.rates, []float64{pictureHoldRate, 1}) || singles != 2 || toggles != 2 {
+		t.Fatalf("a hold should only change the rate: rates %v, singles %d, toggles %d", engine.rates, singles, toggles)
+	}
+
+	tap(200)
+	tt.FingerDown(200, 110)
+	tt.FingerCancel()
+	tt.Advance(pictureTapDelay)
+	if singles != 3 || toggles != 2 {
+		t.Fatalf("a canceled second touch should leave only the first tap: singles %d, toggles %d", singles, toggles)
+	}
+}
+
 func TestPlayerPictureGestures(t *testing.T) {
 	setup := func() (*ui.Tester, *playerState, *picturePlaybackLog, *int) {
 		p := &playerState{rate: 1.25, vp: videoplayer.State{

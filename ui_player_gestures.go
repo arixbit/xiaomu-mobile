@@ -11,11 +11,47 @@ import (
 
 const (
 	pictureDragThreshold = 12 // DIPs
+	pictureTapSpacing    = 24 // DIPs
+	pictureTapDelay      = 300 * time.Millisecond
 	pictureHoldDelay     = 500 * time.Millisecond
 	pictureRewindTick    = 250 * time.Millisecond
 	pictureSeekSpan      = time.Minute // seek for a drag across the picture's whole width
 	pictureHoldRate      = 2
 )
+
+type pictureTap struct {
+	at   time.Time
+	x, y float32
+}
+
+// Wait for the second release before revealing controls that could intercept it.
+func (t *pictureTap) update(c *ui.Context, area ui.Element, handled bool) (single, double bool) {
+	clicked := area.Clicked()
+	if handled {
+		*t = pictureTap{}
+		return false, false
+	}
+	now := c.Now()
+	if clicked {
+		x, y, _ := area.PointerPosition()
+		if !t.at.IsZero() && now.Sub(t.at) <= pictureTapDelay &&
+			math.Hypot(float64(x-t.x), float64(y-t.y)) <= pictureTapSpacing {
+			*t = pictureTap{}
+			return false, true
+		}
+		single = !t.at.IsZero()
+		*t = pictureTap{at: now, x: x, y: y}
+	}
+	if !t.at.IsZero() {
+		if wait := t.at.Add(pictureTapDelay).Sub(now); wait > 0 {
+			c.After(wait)
+		} else {
+			*t = pictureTap{}
+			single = true
+		}
+	}
+	return single, false
+}
 
 type pictureGestureMode uint8
 
@@ -52,7 +88,7 @@ type picturePlayback interface {
 }
 
 func (p *playerState) pictureGesturesAvailable() bool {
-	return p.vp.Ready && (p.levelsReady || p.canSeekPicture()) && !p.locked && p.panel == panelNone
+	return p.vp.Ready && !p.locked && p.panel == panelNone
 }
 
 func (p *playerState) canSeekPicture() bool {
@@ -172,6 +208,9 @@ func (p *playerState) playbackTarget(pos time.Duration) time.Duration {
 
 func (p *playerState) seekPlayback(engine picturePlayback, pos time.Duration) {
 	pos = p.playbackTarget(pos)
+	if p.backgroundPaused {
+		p.startPos = pos.Seconds()
+	}
 	now := time.Now()
 	if p.bufferAfter.After(now) {
 		p.bufferAfter = now.Add(playerStartBufferDelay)
@@ -180,10 +219,8 @@ func (p *playerState) seekPlayback(engine picturePlayback, pos time.Duration) {
 	p.anchorPos = pos
 	p.anchorAt = now
 	p.clockRateAdjust = 1
-	if p.mediaSession != nil {
-		p.seeked = true
-		p.mediaResumeTarget = 0
-	}
+	p.seeked = true
+	p.resumeTarget = 0
 	engine.Seek(pos)
 }
 

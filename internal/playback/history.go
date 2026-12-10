@@ -15,6 +15,17 @@ import (
 // historySaveGap disk-flush cadence.
 const historySaveGap = 15 * time.Second
 
+func (s *Service) SiteEpisodePosition(configID int64, siteKey, videoID, line, episode string) float64 {
+	if s.store == nil {
+		return 0
+	}
+	position, err := s.store.SiteEpisodePosition(configID, siteKey, videoID, line, episode)
+	if err != nil {
+		logging.Warn(context.Background(), "episode progress read failed", logging.Err(err))
+	}
+	return position
+}
+
 // HistoryRef identifies the playing title for history recording
 // (schema-v1 §2.4). It never carries a media URL: resume
 // re-asks the source, exactly like the desktop.

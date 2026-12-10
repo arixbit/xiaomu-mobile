@@ -111,10 +111,34 @@ func (s *Store) SaveHistory(h History) error {
 				return err
 			}
 		}
+		if h.Kind == HistoryKindSite && (h.Position > 0 || h.Duration > 0) {
+			if _, err := tx.Exec(`INSERT INTO site_episode_progress (history_id, line, episode, position, duration)
+				SELECT id, ?, ?, ?, ? FROM history WHERE `+where+`
+				ON CONFLICT(history_id, line, episode) DO UPDATE
+				SET position = excluded.position, duration = excluded.duration`,
+				append([]any{h.Line, h.Episode, h.Position, h.Duration}, args...)...); err != nil {
+				return err
+			}
+		}
 		_, err = tx.Exec(`DELETE FROM history WHERE id NOT IN
 			(SELECT id FROM history ORDER BY updated_at DESC, visit_order DESC, id DESC LIMIT ?)`, HistoryLimit)
 		return err
 	})
+}
+
+// SiteEpisodePosition reads the unfinished progress for an episode on one line.
+func (s *Store) SiteEpisodePosition(configID int64, siteKey, videoID, line, episode string) (float64, error) {
+	var position float64
+	err := s.db.QueryRow(`SELECT ep.position FROM site_episode_progress AS ep
+		JOIN history AS h ON h.id = ep.history_id
+		WHERE h.kind = 'site' AND h.config_id IS ? AND h.site_key = ? AND h.video_id = ?
+			AND ep.line = ? AND ep.episode = ? AND (ep.duration <= 0 OR ep.position < ep.duration - ?)
+		ORDER BY h.updated_at DESC, h.visit_order DESC, h.id DESC LIMIT 1`,
+		nullableID(configID), siteKey, videoID, line, episode, HistoryEndSlackSeconds).Scan(&position)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return position, err
 }
 
 // ListHistory returns history rows newest first. kind "" means all.

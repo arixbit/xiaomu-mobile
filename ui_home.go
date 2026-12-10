@@ -260,6 +260,7 @@ func (s *shell) resumeMediaSource(card cwCard) string {
 // resumes directly). The entry is resolved from the stored key;
 // a gone site/config degrades to a notice.
 func (s *shell) resumeCard(card cwCard) {
+	s.setPlaybackInactive(false)
 	s.home.resumeRequest++
 	request, fromSearch := s.home.resumeRequest, s.search.open
 	s.home.resumeTitle = strings.TrimSpace(card.Title)
