@@ -66,12 +66,6 @@ CI 已能构建 iOS 模拟器版本。真机 IPA 将在免费账号自签、安�
   </tr>
 </table>
 
-### Emby 媒体库
-
-在设置里连接 Emby 或 Jellyfin 后，底栏会出现「媒体库」。点进去就能按服务器原有的电影、剧集和自定义分类浏览。
-
-<a href="docs/screenshots/emby-media-library.webp?raw=true"><img src="docs/screenshots/emby-media-library.webp" width="330" alt="小幕 Android 真机展示 Emby 媒体库的动画电影、华语电影、番剧和剧集分类，底栏高亮媒体库"></a>
-
 ### 横屏播放与选集
 
 ![播放画面里一列火车驶过山湖，弹幕叠在画面上，右侧选集面板高亮第 3 集](docs/screenshots/episodes-landscape.webp)
@@ -85,6 +79,12 @@ CI 已能构建 iOS 模拟器版本。真机 IPA 将在免费账号自签、安�
     <td width="50%"><a href="docs/screenshots/danmaku-portrait.webp?raw=true"><img src="docs/screenshots/danmaku-portrait.webp" alt="竖屏上方是山湖列车的播放画面，下方展示当前弹幕来源、总数和其他匹配结果"></a></td>
   </tr>
 </table>
+
+### Emby 媒体库
+
+在设置里连接 Emby 或 Jellyfin 后，底栏会出现「媒体库」。点进去就能按服务器原有的电影、剧集和自定义分类浏览。
+
+<a href="docs/screenshots/emby-media-library.webp?raw=true"><img src="docs/screenshots/emby-media-library.webp" width="330" alt="小幕 Android 真机展示 Emby 媒体库的动画电影、华语电影、番剧和剧集分类，底栏高亮媒体库"></a>
 
 首页和片库预览使用豆瓣电影 Top 250 的片名与封面，「继续观看」使用横版剧照。榜单顺序和观看进度为示例。媒体库为 Android 真机连接 Emby 后的截图。播放页使用生成的演示画面和示例弹幕。见[封面与剧照来源](docs/screenshots/credits.md)。
 
