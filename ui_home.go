@@ -17,6 +17,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/app"
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
+	"github.com/arixbit/xiaomu-mobile/internal/logging"
 	"github.com/arixbit/xiaomu-mobile/internal/mediaserver"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
@@ -51,7 +52,7 @@ func (s *shell) loadHome() {
 func (s *shell) loadContinueWatching() {
 	s.home.cwRead++
 	read := s.home.cwRead
-	go func() {
+	go logging.Guard("loadContinueWatching", func() {
 		items, err := s.svc.ContinueWatching(0)
 		cards := cwCards(items)
 		s.update(func() {
@@ -63,7 +64,7 @@ func (s *shell) loadContinueWatching() {
 				s.home.cw = cards
 			}
 		})
-	}()
+	})
 }
 
 func (s *shell) loadHot() {
@@ -71,7 +72,7 @@ func (s *shell) loadHot() {
 		s.home.hotLoading = true
 		s.home.hotErr = ""
 	})
-	go func() {
+	go logging.Guard("loadHot", func() {
 		feed, err := s.svc.DoubanFeed(context.Background(), douban.Hot, false)
 		s.update(func() {
 			s.home.hotLoading = false
@@ -80,7 +81,7 @@ func (s *shell) loadHot() {
 				s.home.hotErr = hotErrorText(err)
 			}
 		})
-	}()
+	})
 }
 
 func (s *shell) homeView(c *ui.Context) {
@@ -284,7 +285,7 @@ func (s *shell) resumeCard(card cwCard) {
 		s.home.resumeNotice = "这条记录缺少原片源信息"
 		return
 	}
-	go func() {
+	go logging.Guard("resumeCard", func() {
 		entry, err := s.svc.EntryByKey(card.ConfigID, card.EntryKey)
 		var detail catalog.Detail
 		message := ""
@@ -331,7 +332,7 @@ func (s *shell) resumeCard(card cwCard) {
 			s.launchPlayer(p)
 			s.findResumeSources(p, card.Title)
 		})
-	}()
+	})
 }
 
 // Find alternatives in the background while the saved source opens.
@@ -366,7 +367,7 @@ func (s *shell) resumeMediaCard(card cwCard, request uint64, fromSearch bool) {
 		s.home.resumeNotice = "这条记录缺少原服务器或剧集信息"
 		return
 	}
-	go func() {
+	go logging.Guard("resumeMediaCard", func() {
 		session, err := s.svc.MediaSessionForHistory(card.SiteKey, card.MediaUser)
 		index := 0
 		episodeName := card.EpisodeName
@@ -396,7 +397,7 @@ func (s *shell) resumeMediaCard(card cwCard, request uint64, fromSearch bool) {
 			}
 			s.openMediaPlayer(session, card.EntryKey, card.Title, episodes, index)
 		})
-	}()
+	})
 }
 
 func storeHistoryOf(card cwCard) store.History {

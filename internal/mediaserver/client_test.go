@@ -61,8 +61,9 @@ func TestConnectJellyfinCamelCaseAndStaticPlay(t *testing.T) {
 		case r.URL.Path == "/System/Info/Public":
 			io.WriteString(w, `{"serverName":"示例库","version":"10.10.0","productName":"Jellyfin Server","id":"server-1"}`)
 		case r.URL.Path == "/Users/AuthenticateByName" && r.Method == http.MethodPost:
-			if !strings.HasPrefix(r.Header.Get("Authorization"), "MediaBrowser ") {
-				t.Errorf("jellyfin auth = %q", r.Header.Get("Authorization"))
+			auth := r.Header.Get("Authorization")
+			if !strings.HasPrefix(auth, "MediaBrowser ") || !strings.Contains(auth, `Device="Xiaomu%20Mobile"`) {
+				t.Errorf("jellyfin auth = %q", auth)
 			}
 			if r.Header.Get("X-Emby-Token") != "" {
 				t.Errorf("jellyfin login should not depend on X-Emby-Token: %q", r.Header.Get("X-Emby-Token"))
@@ -168,7 +169,7 @@ func TestConnectEmbyPascalCase(t *testing.T) {
 			io.WriteString(w, `{"ServerName":"Emby 示例","Version":"4.8.8.0","ProductName":"Emby Server","Id":"emb-1"}`)
 		case "/Users/AuthenticateByName":
 			auth := r.Header.Get("X-Emby-Authorization")
-			if !strings.HasPrefix(auth, "Emby ") || !strings.Contains(auth, `Client="Xiaomu"`) {
+			if !strings.HasPrefix(auth, "Emby ") || !strings.Contains(auth, `Client="Xiaomu"`) || !strings.Contains(auth, `Device="Xiaomu Mobile"`) {
 				t.Errorf("emby auth = %q", auth)
 			}
 			if r.Header.Get("X-Emby-Token") != "" {

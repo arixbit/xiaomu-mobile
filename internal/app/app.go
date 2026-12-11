@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/arixbit/xiaomu-mobile/internal/httpx"
@@ -140,6 +141,8 @@ func openStore(path string, a *App) (*store.Store, string) {
 	return nil, "none"
 }
 
+const degradedSecrets = "secrets"
+
 // openSecrets returns the platform credential store, probing it
 // once: an unreachable store (no registration, or a platform
 // without one) degrades to an in-memory store so logins still work
@@ -147,10 +150,15 @@ func openStore(path string, a *App) (*store.Store, string) {
 func openSecrets(a *App) secrets.Store {
 	platform := secrets.Platform()
 	if _, _, err := platform.Get("xiaomu.probe"); err != nil {
-		a.degraded("secrets")
+		a.degraded(degradedSecrets)
 		return secrets.NewMemory()
 	}
 	return platform
+}
+
+// TemporaryCredentials reports whether logins are kept only for this run.
+func (a *App) TemporaryCredentials() bool {
+	return slices.Contains(a.Degraded, degradedSecrets)
 }
 
 // degraded records a startup fallback and, once logging is up, logs

@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
+	"github.com/arixbit/xiaomu-mobile/internal/logging"
 )
 
 type libraryState struct {
@@ -53,7 +54,7 @@ func (s *shell) loadFavorites() {
 	read := s.library.favsRead
 	s.library.favsLoading = true
 	s.library.favsErr = ""
-	go func() {
+	go logging.Guard("loadFavorites", func() {
 		favorites, err := s.svc.Favorites()
 		s.update(func() {
 			if s.library.favsRead != read {
@@ -67,7 +68,7 @@ func (s *shell) loadFavorites() {
 			}
 			s.library.favs = favCards(favorites)
 		})
-	}()
+	})
 }
 
 func (s *shell) loadChart(tab int, next bool) {
@@ -81,7 +82,7 @@ func (s *shell) loadChart(tab int, next bool) {
 	s.library.chartLoading[tab] = true
 	s.library.chartErr[tab] = ""
 	kind := chartTabs[tab].kind
-	go func() {
+	go logging.Guard("loadChart", func() {
 		ctx := context.Background()
 		var feed douban.Feed
 		var err error
@@ -103,7 +104,7 @@ func (s *shell) loadChart(tab int, next bool) {
 				s.library.chartErr[tab] = chartErrorText(err)
 			}
 		})
-	}()
+	})
 }
 
 func (s *shell) libraryView(c *ui.Context) {
@@ -178,7 +179,7 @@ func (s *shell) openFavorite(card favCard) {
 		s.searchTitle(card.Title)
 		return
 	}
-	go func() {
+	go logging.Guard("openFavorite", func() {
 		entry, err := s.svc.EntryByKey(card.ConfigID, card.EntryKey)
 		s.update(func() {
 			if err != nil {
@@ -190,7 +191,7 @@ func (s *shell) openFavorite(card favCard) {
 				label: entry.Label(),
 			}}, 0, card.Title)
 		})
-	}()
+	})
 }
 
 func (s *shell) chartSection(c *ui.Context) {

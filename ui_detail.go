@@ -14,6 +14,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/app"
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/library"
+	"github.com/arixbit/xiaomu-mobile/internal/logging"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
 
@@ -140,7 +141,7 @@ func (s *shell) loadDetail(d *detailState, keepEpisode string) {
 	d.favErr = ""
 	ctx, cancel := context.WithCancel(context.Background())
 	d.cancel = cancel
-	go func() {
+	go logging.Guard("loadDetail", func() {
 		detail, err := s.svc.Detail(ctx, src.configID, src.entry, src.videoID)
 		var resume store.History
 		var hasResume bool
@@ -173,7 +174,7 @@ func (s *shell) loadDetail(d *detailState, keepEpisode string) {
 			d.epRevealed = -1
 			s.loadDetailFavorite(d)
 		})
-	}()
+	})
 }
 
 func (s *shell) loadDetailFavorite(d *detailState) {
@@ -188,7 +189,7 @@ func (s *shell) loadDetailFavorite(d *detailState) {
 		return
 	}
 	d.favLoaded = false
-	go func() {
+	go logging.Guard("loadDetailFavorite", func() {
 		fav, err := s.svc.IsFavorite(name)
 		s.update(func() {
 			if s.detail == d && d.favRead == read {
@@ -198,7 +199,7 @@ func (s *shell) loadDetailFavorite(d *detailState) {
 				}
 			}
 		})
-	}()
+	})
 }
 
 func (d *detailState) currentEpisodes() []catalog.Episode {
@@ -522,7 +523,7 @@ type detailFavoriteWrite struct {
 
 func (s *shell) saveDetailFavorite(key string, write *detailFavoriteWrite) {
 	favorite, desired, revision := write.favorite, write.desired, write.revision
-	go func() {
+	go logging.Guard("saveDetailFavorite", func() {
 		var err error
 		if desired {
 			err = s.svc.AddFavorite(favorite)
@@ -539,7 +540,7 @@ func (s *shell) saveDetailFavorite(key string, write *detailFavoriteWrite) {
 				s.loadFavorites()
 			}
 		})
-	}()
+	})
 }
 
 // finishDetailFavorite serializes writes per title. A tap that arrived

@@ -8,9 +8,59 @@ import (
 	"github.com/egoist/mygo/plugins/videoplayer"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/arixbit/xiaomu-mobile/internal/app"
 	"github.com/arixbit/xiaomu-mobile/internal/mediaserver"
+	"github.com/arixbit/xiaomu-mobile/internal/secrets"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
+
+func TestLoginNoticeWhenPlatformSecretsUnavailable(t *testing.T) {
+	t.Cleanup(func() { secrets.RegisterPlatform(nil) })
+	for _, tc := range []struct {
+		name      string
+		platform  secrets.Store
+		temporary bool
+	}{
+		{"unavailable", secrets.Unavailable{}, true},
+		{"available", secrets.NewMemory(), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			secrets.RegisterPlatform(func() secrets.Store { return tc.platform })
+			dir := t.TempDir()
+			a, err := app.Bootstrap(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { a.Close() })
+			s := newShell(a)
+			s.media = &mediaState{form: &store.MediaServer{}}
+			s.settings.pan = a.Service.PanProviders()
+			for name, view := range map[string]func(*ui.Context){
+				"media login": func(c *ui.Context) { s.mediaLoginSheet(c, s.media) },
+				"drive login": s.panLoginSheet,
+			} {
+				tt := ui.NewTester(view, 390, 844)
+				if got := tt.HasText("系统安全存储暂时不可用。本次登录仅在应用运行期间有效，重启后需重新登录。"); got != tc.temporary {
+					t.Errorf("%s notice visible = %t, want %t", name, got, tc.temporary)
+				}
+			}
+			if err := a.Secrets.Set("test.login", "test-value"); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.Close(); err != nil {
+				t.Fatal(err)
+			}
+			b, err := app.Bootstrap(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { b.Close() })
+			if _, found, err := b.Secrets.Get("test.login"); err != nil || found == tc.temporary {
+				t.Errorf("credential after restart: found = %t, error = %v", found, err)
+			}
+		})
+	}
+}
 
 func TestEmbyNavigationBackAndPasswordForm(t *testing.T) {
 	s := fakeShell()
