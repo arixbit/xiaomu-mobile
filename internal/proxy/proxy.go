@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/arixbit/xiaomu-mobile/internal/httpx"
+	"github.com/arixbit/xiaomu-mobile/internal/logging"
 	"github.com/arixbit/xiaomu-mobile/internal/urljoin"
 )
 
@@ -114,7 +115,7 @@ func Start(headers map[string]string) (*Proxy, error) {
 		return nil
 	}
 	p.srv = &http.Server{Handler: p}
-	go func() { _ = p.srv.Serve(ln) }()
+	go logging.Guard("serveProxy", func() { _ = p.srv.Serve(ln) })
 	return p, nil
 }
 

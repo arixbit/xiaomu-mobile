@@ -513,8 +513,8 @@ func DrainAndClose(body io.ReadCloser) {
 	if body == nil {
 		return
 	}
+	defer body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(body, DefaultMaxDrainBytes))
-	_ = body.Close()
 }
 
 // ReadLimit reads up to limit bytes from r without the repeated slice

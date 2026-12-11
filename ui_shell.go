@@ -247,6 +247,10 @@ func (s *shell) goBack() {
 		s.closeDetail()
 	case s.search.open:
 		s.closeSearch()
+	case s.settings.sheet == setSheetPanLogin:
+		s.closePanLogin()
+	case s.settings.sheet == setSheetUpdate:
+		s.dismissUpdateSheet()
 	case s.settings.panOpen:
 		s.settings.panOpen = false
 	case s.live.importOpen:

@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/arixbit/xiaomu-mobile/internal/httpx"
+	"github.com/arixbit/xiaomu-mobile/internal/logging"
 )
 
 const (
@@ -127,11 +128,13 @@ func (p *Proxy) servePrefetch(w http.ResponseWriter, r *http.Request, sess *prox
 		go func() {
 			defer wg.Done()
 			for job := range jobs {
-				curTarget, curHeaders := sess.snapshot()
-				data, fetchErr := p.fetchChunk(streamCtx, sess, curTarget, curHeaders, job.r.start, job.r.end)
-				job.slot.data, job.slot.err = data, fetchErr
+				func() {
+					defer logging.Recover("prefetchChunk", &job.slot.err)
+					curTarget, curHeaders := sess.snapshot()
+					job.slot.data, job.slot.err = p.fetchChunk(streamCtx, sess, curTarget, curHeaders, job.r.start, job.r.end)
+				}()
 				close(job.slot.done)
-				if fetchErr != nil {
+				if job.slot.err != nil {
 					cancel()
 				}
 			}
@@ -142,6 +145,13 @@ func (p *Proxy) servePrefetch(w http.ResponseWriter, r *http.Request, sess *prox
 	go func() {
 		defer close(jobs)
 		defer close(ordered)
+		var err error
+		defer func() {
+			if err != nil {
+				cancel()
+			}
+		}()
+		defer logging.Recover("schedulePrefetch", &err)
 		for off := nextOffset; off <= finalEnd; off += prefetchChunkSize {
 			end := min(off+prefetchChunkSize-1, finalEnd)
 			slot := &chunkSlot{done: make(chan struct{})}
@@ -198,12 +208,14 @@ func (p *Proxy) fetchChunk(ctx context.Context, sess *proxySession, target strin
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		if newURL, newHdr, refreshed := sess.tryRefresh(ctx); refreshed {
-			httpx.DrainAndClose(resp.Body)
-			resp, err = p.doSessionRequest(ctx, http.MethodGet, newURL, newHdr, rng, false)
-			if err != nil {
-				return nil, err
-			}
+		httpx.DrainAndClose(resp.Body)
+		newURL, newHdr, refreshed := sess.tryRefresh(ctx)
+		if !refreshed {
+			return nil, fmt.Errorf("upstream chunk HTTP %d", resp.StatusCode)
+		}
+		resp, err = p.doSessionRequest(ctx, http.MethodGet, newURL, newHdr, rng, false)
+		if err != nil {
+			return nil, err
 		}
 	}
 	defer httpx.DrainAndClose(resp.Body)

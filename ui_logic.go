@@ -438,9 +438,9 @@ type panRow struct {
 func panRowsOf(states []app.PanProviderState) []panRow {
 	rows := make([]panRow, 0, len(states))
 	for _, st := range states {
-		status, action := "未登录", "登录"
+		status, action := "未添加授权", "添加授权"
 		if st.LoggedIn {
-			status, action = "已登录", "退出"
+			status, action = "已添加授权", "移除授权"
 		}
 		rows = append(rows, panRow{Label: st.Label, StatusText: status, ActionText: action, LoggedIn: st.LoggedIn})
 	}

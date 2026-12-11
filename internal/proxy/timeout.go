@@ -10,7 +10,7 @@ import (
 
 // Bound each upstream wait, not the length of a movie or a live stream. The
 // timer stops while writing to AVPlayer, which may deliberately pause reads.
-func (p *Proxy) doWithTimeout(req *http.Request, limit time.Duration) (*http.Response, error) {
+func (p *Proxy) doWithTimeout(req *http.Request, limit time.Duration) (resp *http.Response, err error) {
 	timeout := p.readTimeout
 	if timeout <= 0 {
 		timeout = upstreamIdleTimeout
@@ -20,13 +20,17 @@ func (p *Proxy) doWithTimeout(req *http.Request, limit time.Duration) (*http.Res
 	}
 	ctx, cancel := context.WithCancelCause(req.Context())
 	timer := time.AfterFunc(timeout, func() { cancel(errUpstreamTimeout) })
-	resp, err := p.client.Do(req.WithContext(ctx))
-	timer.Stop()
+	defer func() {
+		timer.Stop()
+		if resp == nil {
+			cancel(nil)
+		}
+	}()
+	resp, err = p.client.Do(req.WithContext(ctx))
 	if err != nil {
 		if cause := context.Cause(ctx); cause != nil {
 			err = cause
 		}
-		cancel(nil)
 		return nil, err
 	}
 	body := &idleBody{ReadCloser: resp.Body, ctx: ctx, cancel: cancel, timer: timer, timeout: timeout}

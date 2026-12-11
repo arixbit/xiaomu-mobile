@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -40,7 +42,14 @@ func TestDownloadUpdateFollowsGitHubRedirect(t *testing.T) {
 		if !strings.Contains(r.Header.Get("User-Agent"), Version) {
 			t.Errorf("User-Agent = %q", r.Header.Get("User-Agent"))
 		}
-		if r.URL.Path == "/xiaomu.apk" {
+		switch r.URL.Path {
+		case "/release/SHA256SUMS":
+			if r.URL.RawQuery != "" {
+				t.Error("APK query copied to checksum request")
+			}
+			_, _ = fmt.Fprintf(w, "%x  xiaomu.apk\n", sha256.Sum256([]byte(body)))
+			return
+		case "/release/xiaomu.apk":
 			http.Redirect(w, r, "/blob/object", http.StatusFound)
 			return
 		}
@@ -51,7 +60,7 @@ func TestDownloadUpdateFollowsGitHubRedirect(t *testing.T) {
 
 	dest := filepath.Join(t.TempDir(), "updates", "xiaomu.apk")
 	var last, total int64
-	err := downloadUpdate(context.Background(), srv.URL+"/xiaomu.apk?token=secret-token", dest, func(written, size int64) {
+	err := downloadUpdate(context.Background(), srv.URL+"/release/xiaomu.apk?token=secret-token", dest, func(written, size int64) {
 		last, total = written, size
 	}, srv.Client(), allowLocal, int64(len(body)))
 	if err != nil {
@@ -74,6 +83,10 @@ func TestDownloadUpdateRejectsBadPayloads(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits++
 		switch r.URL.Path {
+		case "/SHA256SUMS":
+			for _, name := range []string{"evil-redirect.apk", "page.apk", "big.apk", "missing.apk"} {
+				_, _ = fmt.Fprintf(w, "%064x  %s\n", 0, name)
+			}
 		case "/evil-redirect.apk":
 			http.Redirect(w, r, "https://example.com/xiaomu.apk", http.StatusFound)
 		case "/page.apk":
@@ -128,6 +141,55 @@ func TestDownloadUpdateRejectsBadPayloads(t *testing.T) {
 	}
 	if hits != before {
 		t.Fatal("refused urls still hit the server")
+	}
+}
+
+func TestDownloadUpdateRequiresMatchingChecksum(t *testing.T) {
+	const apk = "PK\x03\x04demo"
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(apk)))
+	entry := hash + "  xiaomu.apk\n"
+	cases := []struct {
+		name, sums string
+		status     int
+	}{
+		{"manifest unavailable", "", http.StatusNotFound},
+		{"manifest redirect to another host", "", http.StatusFound},
+		{"different APK bytes", fmt.Sprintf("%064x  xiaomu.apk\n", 0), http.StatusOK},
+		{"substring filename", hash + "  other-xiaomu.apk\n", http.StatusOK},
+		{"unrelated directory", hash + "  old/xiaomu.apk\n", http.StatusOK},
+		{"duplicate filename", entry + entry, http.StatusOK},
+		{"invalid hex digest", strings.Repeat("g", 64) + "  xiaomu.apk\n", http.StatusOK},
+		{"oversized manifest", entry + strings.Repeat("\n", 64<<10), http.StatusOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/SHA256SUMS":
+					if tc.status == http.StatusFound {
+						http.Redirect(w, r, "https://example.com/SHA256SUMS", tc.status)
+						return
+					}
+					w.WriteHeader(tc.status)
+					_, _ = fmt.Fprint(w, tc.sums)
+				case "/xiaomu.apk":
+					_, _ = fmt.Fprint(w, apk)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			dir := t.TempDir()
+			dest := filepath.Join(dir, "update.apk")
+			err := downloadUpdate(context.Background(), srv.URL+"/xiaomu.apk", dest, nil, srv.Client(), allowLocal, maxUpdateBytes)
+			if !errors.Is(err, ErrUpdateChecksum) {
+				t.Fatalf("got %v, want checksum error", err)
+			}
+			files, err := os.ReadDir(dir)
+			if err != nil || len(files) != 0 {
+				t.Fatalf("rejected download left %v, err %v", files, err)
+			}
+		})
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/config"
+	"github.com/arixbit/xiaomu-mobile/internal/logging"
 	"github.com/arixbit/xiaomu-mobile/internal/source"
 )
 
@@ -339,9 +340,18 @@ func acquireScanSlot(ctx context.Context, interactive bool) (func(), error) {
 }
 
 func execute(parent context.Context, work task, options Options) (out completion) {
+	out.task = work
+	var cache *SearchCache
+	var key searchKey
+	defer func() {
+		if cache != nil && parent.Err() == nil {
+			defer logging.Recover("cacheLibraryResult", &out.err)
+			cache.put(key, out.page, out.err)
+		}
+	}()
+	defer logging.Recover("scanLibrarySource", &out.err)
 	ctx, cancel := context.WithTimeout(parent, options.Timeout)
 	defer cancel()
-	out = completion{task: work}
 	start := time.Now()
 	// Windows' clock can read zero for a quick local reply; a request
 	// that ran still took time, and zero means "nothing measured".
@@ -376,17 +386,12 @@ func execute(parent context.Context, work task, options Options) (out completion
 		return out
 	}
 	if options.Query != "" && options.SearchCache != nil {
-		key := searchKey{origin: target.Entry.Key(), assets: options.Assets, kind: target.Entry.Site.Kind, query: options.Query, page: max(target.Page, 1)}
+		key = searchKey{origin: target.Entry.Key(), assets: options.Assets, kind: target.Entry.Site.Kind, query: options.Query, page: max(target.Page, 1)}
 		if page, err, ok := options.SearchCache.get(key); ok {
 			out.page, out.err, out.cooling, out.cached = page, err, err != nil, true
 			return out
 		}
-		defer func() {
-			// Stopping or replacing a search must not mark its sources as failed.
-			if parent.Err() == nil {
-				options.SearchCache.put(key, out.page, out.err)
-			}
-		}()
+		cache = options.SearchCache
 	}
 	var session source.Session
 	release, acquireErr := acquireScanSlot(ctx, options.Interactive)

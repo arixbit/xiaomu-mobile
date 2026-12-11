@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
+	"github.com/arixbit/xiaomu-mobile/internal/logging"
 )
 
 // CheckAuth verifies the configured credentials for provider.
@@ -64,6 +65,7 @@ func ExpandShares(ctx context.Context, refs []ShareRef) ([]catalog.Source, error
 		wg.Add(1)
 		go func(idx int, r ShareRef) {
 			defer wg.Done()
+			defer logging.Recover("expandPanShare", &results[idx].err)
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():

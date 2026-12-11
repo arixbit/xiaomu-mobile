@@ -26,6 +26,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/fileurl"
 	"github.com/arixbit/xiaomu-mobile/internal/httpx"
 	"github.com/arixbit/xiaomu-mobile/internal/iptv"
+	"github.com/arixbit/xiaomu-mobile/internal/logging"
 	"github.com/arixbit/xiaomu-mobile/internal/urljoin"
 )
 
@@ -290,15 +291,17 @@ func (g *readFlightGroup) do(ctx context.Context, key string, fn func(context.Co
 		g.inFlight[key] = flight
 		g.mu.Unlock()
 		go func() {
-			cfg, err := fn(fctx)
-			fcancel()
-			g.mu.Lock()
-			if g.inFlight[key] == flight {
-				delete(g.inFlight, key)
-			}
-			flight.cfg, flight.err = cfg, err
-			close(flight.done)
-			g.mu.Unlock()
+			defer func() {
+				fcancel()
+				g.mu.Lock()
+				if g.inFlight[key] == flight {
+					delete(g.inFlight, key)
+				}
+				close(flight.done)
+				g.mu.Unlock()
+			}()
+			defer logging.Recover("readConfig", &flight.err)
+			flight.cfg, flight.err = fn(fctx)
 		}()
 	}
 

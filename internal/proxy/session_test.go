@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -271,5 +273,39 @@ func TestPreviewBypassesPrefetchAndCachesVODPlaylist(t *testing.T) {
 	}
 	if got := liveM3U8Reqs.Load(); got != 2 {
 		t.Fatalf("live playlist was wrongly cached: upstream hits=%d, want 2", got)
+	}
+}
+
+func TestPrefetchWorkerPanicEndsStream(t *testing.T) {
+	payload := make([]byte, 2*prefetchChunkSize)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") != fmt.Sprintf("bytes=0-%d", prefetchChunkSize-1) {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		http.ServeContent(w, r, "movie.mp4", time.Time{}, bytes.NewReader(payload))
+	}))
+	defer upstream.Close()
+
+	p, err := Start(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	_, local := p.RegisterSession(SessionConfig{
+		URL: upstream.URL + "/movie.mp4", Prefetch: true,
+		Refresh: func(context.Context) (string, map[string]string, error) {
+			panic("refresh failed")
+		},
+	})
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	n, err := io.Copy(io.Discard, resp.Body)
+	if n != prefetchChunkSize || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("interrupted stream returned %d bytes, %v", n, err)
 	}
 }

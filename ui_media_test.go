@@ -37,7 +37,7 @@ func TestLoginNoticeWhenPlatformSecretsUnavailable(t *testing.T) {
 			s.settings.pan = a.Service.PanProviders()
 			for name, view := range map[string]func(*ui.Context){
 				"media login": func(c *ui.Context) { s.mediaLoginSheet(c, s.media) },
-				"drive login": s.panLoginSheet,
+				"drive login": func(c *ui.Context) { s.panLoginSheet(c, func(string) error { return nil }) },
 			} {
 				tt := ui.NewTester(view, 390, 844)
 				if got := tt.HasText("系统安全存储暂时不可用。本次登录仅在应用运行期间有效，重启后需重新登录。"); got != tc.temporary {

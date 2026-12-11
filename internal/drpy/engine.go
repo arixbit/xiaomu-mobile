@@ -33,6 +33,7 @@ import (
 
 	"github.com/arixbit/xiaomu-mobile/internal/fileurl"
 	"github.com/arixbit/xiaomu-mobile/internal/httpx"
+	"github.com/arixbit/xiaomu-mobile/internal/logging"
 	"github.com/arixbit/xiaomu-mobile/internal/pdfh"
 	"github.com/arixbit/xiaomu-mobile/internal/urljoin"
 	"github.com/dop251/goja"
@@ -172,8 +173,15 @@ func (e *Engine) begin(ctx context.Context) (func(*error), error) {
 	baseline := heapAlloc()
 	var memExceeded atomic.Bool
 	stop, joined := make(chan struct{}), make(chan struct{})
+	var observerErr error
 	go func() {
 		defer close(joined)
+		defer func() {
+			if observerErr != nil {
+				vm.Interrupt(observerErr)
+			}
+		}()
+		defer logging.Recover("observeScript", &observerErr)
 		tick := time.NewTicker(time.Millisecond)
 		defer tick.Stop()
 		done := ctx.Done()
@@ -202,6 +210,8 @@ func (e *Engine) begin(ctx context.Context) (func(*error), error) {
 			cancel()
 		}
 		switch {
+		case observerErr != nil:
+			*err = observerErr
 		case memExceeded.Load():
 			*err = errScriptMemory
 		case *err == nil && int64(heapAlloc())-int64(baseline) > scriptMemoryLimit:

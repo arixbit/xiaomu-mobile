@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -16,6 +17,25 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/playback"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
+
+func TestCancelledDownloadCannotFinishItsRetry(t *testing.T) {
+	s := &shell{}
+	old, cancel := context.WithCancel(t.Context())
+	s.settings.updateCtx, s.settings.updateCancel = old, cancel
+	s.settings.sheet = setSheetUpdate
+	s.goBack()
+	if old.Err() != context.Canceled || s.settings.sheet != setSheetNone {
+		t.Fatal("back did not cancel the download and dismiss its sheet")
+	}
+	retry := t.Context()
+	s.settings.updateCtx = retry
+	s.settings.sheet = setSheetUpdate
+	s.settings.updateProgress = 42
+	s.finishUpdate(old, nil, "旧下载完成")
+	if s.settings.updateCtx != retry || s.settings.sheet != setSheetUpdate || s.settings.updateProgress != 42 || s.settings.notice != "" {
+		t.Fatal("stale download changed the active update")
+	}
+}
 
 func TestProgressFraction(t *testing.T) {
 	cases := []struct {
@@ -268,10 +288,10 @@ func TestPanRowsOf(t *testing.T) {
 		{Label: "夸克网盘", LoggedIn: true},
 		{Label: "百度网盘", LoggedIn: false},
 	})
-	if rows[0].StatusText != "已登录" || rows[0].ActionText != "退出" || !rows[0].LoggedIn {
+	if rows[0].StatusText != "已添加授权" || rows[0].ActionText != "移除授权" || !rows[0].LoggedIn {
 		t.Errorf("row0 = %+v", rows[0])
 	}
-	if rows[1].StatusText != "未登录" || rows[1].ActionText != "登录" || rows[1].LoggedIn {
+	if rows[1].StatusText != "未添加授权" || rows[1].ActionText != "添加授权" || rows[1].LoggedIn {
 		t.Errorf("row1 = %+v", rows[1])
 	}
 }
