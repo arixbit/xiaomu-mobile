@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -23,6 +24,8 @@ const maxUpdateBytes int64 = 256 << 20
 // ErrUpdateChecksum means the release checksum is unavailable, ambiguous,
 // or does not match the downloaded APK.
 var ErrUpdateChecksum = errors.New("update download: cannot verify APK checksum")
+
+var errNotAPK = errors.New("update download: not an apk")
 
 // DirectAPK reports whether rawURL is an https APK on a GitHub release
 // host. Other links stay in the browser.
@@ -43,10 +46,14 @@ func allowedUpdateHost(host string) bool {
 }
 
 // DownloadUpdate verifies a release APK against its SHA256SUMS before
-// saving it to dest. progress may be nil;
-// total is 0 when the server does not say how big the file is.
-// Redirects may only stay on GitHub release hosts. Errors never
-// include the request URL, which can carry a short-lived token.
+// saving it to dest. Bytes already stored for the same release URL are
+// kept when the transfer fails or is cancelled, and the next call
+// continues from that offset. The request always starts at rawURL;
+// redirect targets are not stored. A response that ignores Range and
+// returns 200 replaces the partial file. progress may be nil; total is
+// 0 when the server does not say how big the file is. Redirects may
+// only stay on GitHub release hosts. Errors never include the request
+// URL, which can carry a short-lived token.
 func DownloadUpdate(ctx context.Context, rawURL, dest string, progress func(written, total int64)) error {
 	return downloadUpdate(ctx, rawURL, dest, progress, nil, allowedUpdateHost, maxUpdateBytes)
 }
@@ -74,56 +81,258 @@ func downloadUpdate(ctx context.Context, rawURL, dest string, progress func(writ
 	if err != nil {
 		return err
 	}
-	resp, err := updateAsset(ctx, client, rawURL, "application/vnd.android.package-archive, application/octet-stream")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return err
 	}
 	part := dest + ".part"
-	f, err := os.OpenFile(part, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-	if err != nil {
+	idPath := part + ".id"
+	id := canonicalUpdateURL(u)
+	offset := partialOffset(part, idPath, id, maxBytes)
+	if err := os.WriteFile(idPath, []byte(id), 0o600); err != nil {
 		return err
 	}
-	ok := false
+	for attempt := 0; attempt < 2; attempt++ {
+		retry, err := transferUpdate(ctx, client, rawURL, dest, part, idPath, offset, want, progress, maxBytes)
+		if !retry {
+			return err
+		}
+		offset = 0
+	}
+	os.Remove(part)
+	os.Remove(idPath)
+	return errors.New("update download: cannot resume")
+}
+
+// canonicalUpdateURL is the stable release URL. The query and fragment
+// are dropped so a short-lived token is neither stored nor treated as
+// a different file. Redirect locations are never used here.
+func canonicalUpdateURL(u *url.URL) string {
+	clone := *u
+	clone.User = nil
+	clone.RawQuery = ""
+	clone.Fragment = ""
+	clone.ForceQuery = false
+	return clone.String()
+}
+
+// partialOffset is how much of part already belongs to id. Anything
+// else is removed so a new release is not appended to an older partial.
+func partialOffset(part, idPath, id string, maxBytes int64) int64 {
+	body, err := os.ReadFile(idPath)
+	info, stErr := os.Stat(part)
+	if err != nil || stErr != nil || strings.TrimSpace(string(body)) != id || info.Size() <= 0 || info.Size() > maxBytes {
+		os.Remove(part)
+		os.Remove(idPath)
+		return 0
+	}
+	return info.Size()
+}
+
+// transferUpdate writes one attempt to part. retry means the partial
+// could not be continued safely and the caller should fetch the whole
+// file once more. A failed or cancelled transfer keeps a non-empty
+// partial; a checksum or APK-header failure removes it.
+func transferUpdate(ctx context.Context, client *http.Client, rawURL, dest, part, idPath string, offset int64, want []byte, progress func(written, total int64), maxBytes int64) (retry bool, err error) {
+	discardPart, discardID := true, true
+	var f *os.File
 	defer func() {
-		f.Close()
-		if !ok {
+		if f != nil {
+			f.Close()
+		}
+		if discardPart {
 			os.Remove(part)
 		}
+		if discardID {
+			os.Remove(idPath)
+		}
 	}()
-	total := resp.ContentLength
-	if total < 0 {
-		total = 0
-	}
-	src := &progressReader{r: io.LimitReader(resp.Body, maxBytes+1), total: total, fn: progress}
-	hash := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, hash), src)
+	keep := func() { discardPart, discardID = false, false }
+
+	f, err = os.OpenFile(part, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return downloadError(err)
+		if offset > 0 {
+			keep()
+		}
+		return false, err
 	}
-	if n > maxBytes {
-		return errors.New("update download: file is too large")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		if offset > 0 {
+			keep()
+		}
+		return false, errors.New("update download: refused url")
+	}
+	req.Header.Set("User-Agent", "xiaomu-mobile/"+Version)
+	req.Header.Set("Accept", "application/vnd.android.package-archive, application/octet-stream")
+	if offset > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		if offset > 0 {
+			keep()
+		}
+		return false, downloadError(err)
+	}
+	defer resp.Body.Close()
+
+	var total int64
+	switch resp.StatusCode {
+	case http.StatusRequestedRangeNotSatisfiable:
+		if offset == 0 {
+			return false, fmt.Errorf("update download: HTTP %d", resp.StatusCode)
+		}
+		if err := f.Close(); err != nil {
+			keep()
+			return false, err
+		}
+		f = nil
+		if err := commitDownloadedAPK(part, dest, want, progress, offset, offset); err == nil {
+			return false, nil
+		} else if errors.Is(err, ErrUpdateChecksum) || errors.Is(err, errNotAPK) {
+			discardID = false
+			return true, nil
+		} else {
+			keep()
+			return false, err
+		}
+	case http.StatusOK:
+		if resp.ContentLength > maxBytes {
+			return false, errors.New("update download: file is too large")
+		}
+		// 200 means the body is the whole file, even if Range was sent.
+		if err := f.Truncate(0); err != nil {
+			keep()
+			return false, err
+		}
+		offset = 0
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			keep()
+			return false, err
+		}
+		if resp.ContentLength > 0 {
+			total = resp.ContentLength
+		}
+	case http.StatusPartialContent:
+		start, _, gotTotal, ok := parseByteContentRange(resp.Header.Get("Content-Range"))
+		if !ok || start != offset {
+			if offset > 0 {
+				discardID = false
+				return true, nil
+			}
+			return false, errors.New("update download: bad range")
+		}
+		if gotTotal > maxBytes {
+			return false, errors.New("update download: file is too large")
+		}
+		total = gotTotal
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			keep()
+			return false, err
+		}
+	default:
+		if offset > 0 {
+			keep()
+		}
+		return false, fmt.Errorf("update download: HTTP %d", resp.StatusCode)
+	}
+
+	if offset > maxBytes {
+		return false, errors.New("update download: file is too large")
+	}
+	if progress != nil && offset > 0 {
+		progress(offset, total)
+	}
+	src := &progressReader{
+		r:     io.LimitReader(resp.Body, maxBytes+1-offset),
+		n:     offset,
+		total: total,
+		last:  offset,
+		fn:    progress,
+	}
+	n, copyErr := io.Copy(f, src)
+	if copyErr != nil {
+		if st, stErr := f.Stat(); stErr == nil && st.Size() > 0 {
+			_ = f.Sync()
+			keep()
+		}
+		return false, downloadError(copyErr)
+	}
+	written := offset + n
+	if written > maxBytes {
+		return false, errors.New("update download: file is too large")
 	}
 	if err := f.Close(); err != nil {
-		return err
+		if written > 0 {
+			keep()
+		}
+		return false, err
 	}
+	f = nil
+	if err := commitDownloadedAPK(part, dest, want, progress, written, total); err != nil {
+		if !errors.Is(err, ErrUpdateChecksum) && !errors.Is(err, errNotAPK) {
+			keep()
+		}
+		return false, err
+	}
+	return false, nil
+}
+
+func commitDownloadedAPK(part, dest string, want []byte, progress func(written, total int64), written, total int64) error {
 	if err := apkMagic(part); err != nil {
 		return err
 	}
-	if !bytes.Equal(hash.Sum(nil), want) {
+	sum, err := hashFile(part)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(sum, want) {
 		return ErrUpdateChecksum
 	}
 	if err := os.Rename(part, dest); err != nil {
 		return err
 	}
-	ok = true
 	if progress != nil {
-		progress(n, total)
+		progress(written, total)
 	}
 	return nil
+}
+
+func hashFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return nil, err
+	}
+	return h.Sum(nil), nil
+}
+
+func parseByteContentRange(h string) (start, end, total int64, ok bool) {
+	h = strings.TrimSpace(h)
+	const prefix = "bytes "
+	if len(h) < len(prefix) || !strings.EqualFold(h[:len(prefix)], prefix) {
+		return 0, 0, 0, false
+	}
+	rest := strings.TrimSpace(h[len(prefix):])
+	span, totalStr, found := strings.Cut(rest, "/")
+	if !found || strings.TrimSpace(totalStr) == "*" {
+		return 0, 0, 0, false
+	}
+	sStr, eStr, found := strings.Cut(span, "-")
+	if !found {
+		return 0, 0, 0, false
+	}
+	s, err1 := strconv.ParseInt(strings.TrimSpace(sStr), 10, 64)
+	e, err2 := strconv.ParseInt(strings.TrimSpace(eStr), 10, 64)
+	t, err3 := strconv.ParseInt(strings.TrimSpace(totalStr), 10, 64)
+	if err1 != nil || err2 != nil || err3 != nil || s < 0 || e < s || t <= e {
+		return 0, 0, 0, false
+	}
+	return s, e, t, true
 }
 
 func updateAsset(ctx context.Context, client *http.Client, rawURL, accept string) (*http.Response, error) {
@@ -212,10 +421,10 @@ func apkMagic(path string) error {
 	defer f.Close()
 	var magic [4]byte
 	if _, err := io.ReadFull(f, magic[:]); err != nil {
-		return errors.New("update download: not an apk")
+		return errNotAPK
 	}
 	if magic != [4]byte{'P', 'K', 0x03, 0x04} {
-		return errors.New("update download: not an apk")
+		return errNotAPK
 	}
 	return nil
 }
