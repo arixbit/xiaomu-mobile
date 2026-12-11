@@ -64,6 +64,7 @@ type settingsState struct {
 	panCredential string
 	panError      string
 	panWrite      <-chan func()
+	panCancel     context.CancelFunc
 
 	configs           []configRow
 	siteCounts        map[int64]int
@@ -785,30 +786,69 @@ func (s *shell) panLoginSheet(c *ui.Context, openWebsite func(string) error) {
 }
 
 func (s *shell) closePanLogin() {
+	if s.settings.panCancel != nil {
+		s.settings.panCancel()
+		s.settings.panCancel = nil
+	}
 	s.settings.sheet = setSheetNone
 	s.settings.panCredential, s.settings.panError = "", ""
 }
 
 func (s *shell) savePanCredential(c *ui.Context, state app.PanProviderState) {
-	value := strings.TrimSpace(s.settings.panCredential)
-	if value == "" {
-		s.settings.panError = "请先填写授权凭证"
-		return
-	}
-	if state.Provider == pan.ProviderAli {
-		if strings.ContainsAny(value, " \t\r\n") || strings.Contains(value, "://") {
-			s.settings.panError = "请只填写 refresh_token 的值"
-			return
-		}
-	} else if _, err := http.ParseCookie(value); err != nil {
-		s.settings.panError = "请填写 Cookie 的名称和值，多个 Cookie 用分号隔开"
+	value, msg := normalizeDriveCredential(state.Provider, s.settings.panCredential)
+	if msg != "" {
+		s.settings.panError = msg
 		return
 	}
 	s.writePanAuthorization(c, state, value)
 }
 
-// Only one platform write may be in flight. The next settings frame
-// applies its result even if the user left the login sheet meanwhile.
+// normalizeDriveCredential trims a pasted credential. Cookie rows accept
+// a leading "Cookie:" header and a trailing semicolon; Ali stays a single
+// refresh token. The returned message is empty when value can be stored.
+func normalizeDriveCredential(provider pan.Provider, raw string) (string, string) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return "", "请先填写授权凭证"
+	}
+	if provider == pan.ProviderAli {
+		if strings.ContainsAny(value, " \t\r\n") || strings.Contains(value, "://") {
+			return "", "请只填写 refresh_token 的值"
+		}
+		return value, ""
+	}
+	const prefix = "cookie:"
+	if len(value) >= len(prefix) && strings.EqualFold(value[:len(prefix)], prefix) {
+		value = strings.TrimSpace(value[len(prefix):])
+	}
+	value = strings.TrimSpace(strings.TrimRight(value, ";"))
+	if value == "" {
+		return "", "请填写 Cookie 的名称和值，多个 Cookie 用分号隔开"
+	}
+	if _, err := http.ParseCookie(value); err != nil {
+		return "", "请填写 Cookie 的名称和值，多个 Cookie 用分号隔开"
+	}
+	return value, ""
+}
+
+// confirmStoredPanAuth checks the credential PanSaveCredential just
+// stored. confirmPanAuth is this function; tests replace the variable.
+func confirmStoredPanAuth(ctx context.Context, svc *app.Service, p pan.Provider) error {
+	status, err := svc.PanCheckAuth(ctx, p)
+	if err != nil {
+		return err
+	}
+	if !status.Valid {
+		return errors.New("pan auth not valid")
+	}
+	return nil
+}
+
+var confirmPanAuth = confirmStoredPanAuth
+
+// Only one platform write may be in flight. Leaving the login sheet
+// cancels it: a credential written before the cancel is removed, and
+// the result is not announced after the form is gone.
 func (s *shell) writePanAuthorization(c *ui.Context, state app.PanProviderState, value string) {
 	if s.settings.panWrite != nil {
 		return
@@ -816,18 +856,47 @@ func (s *shell) writePanAuthorization(c *ui.Context, state app.PanProviderState,
 	done := make(chan func(), 1)
 	s.settings.panWrite = done
 	s.settings.panError, s.settings.notice = "", ""
+	ctx, cancel := context.WithCancel(context.Background())
+	s.settings.panCancel = cancel
 	window := c.Services()
 	go logging.Guard("writePanAuthorization", func() {
 		ok := false
+		rejected := false
+		// cancel runs after the result is queued, so a finished save
+		// is not treated as cancelled.
+		defer cancel()
 		defer func() {
-			done <- func() { s.panAuthorizationResult(state, ok) }
+			cancelled := ctx.Err() != nil
+			if !state.LoggedIn && (cancelled || !ok) {
+				_ = s.svc.PanLogout(context.Background(), state.Provider)
+				ok = false
+			}
+			done <- func() { s.panAuthorizationResult(state, ok, rejected && !cancelled) }
 			window.Invalidate()
 		}()
-		if state.LoggedIn {
-			ok = s.svc.PanLogout(context.Background(), state.Provider) == nil
-		} else {
-			ok = s.svc.PanSaveCredential(context.Background(), state.Provider, value) == nil
+		if ctx.Err() != nil {
+			return
 		}
+		if state.LoggedIn {
+			ok = s.svc.PanLogout(ctx, state.Provider) == nil
+			return
+		}
+		if s.svc.PanSaveCredential(ctx, state.Provider, value) != nil {
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if confirmPanAuth(ctx, s.svc, state.Provider) != nil {
+			if ctx.Err() == nil {
+				rejected = true
+			}
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		ok = true
 	})
 }
 
@@ -840,7 +909,15 @@ func (s *shell) finishPanWrite() {
 	}
 }
 
-func (s *shell) panAuthorizationResult(state app.PanProviderState, ok bool) {
+func (s *shell) panAuthorizationResult(state app.PanProviderState, ok, rejected bool) {
+	defer func() { s.settings.panCancel = nil }()
+	// The sheet is already gone: drop anything this write stored and
+	// stay quiet. The list still means "a credential is stored".
+	if !state.LoggedIn && s.settings.sheet != setSheetPanLogin {
+		_ = s.svc.PanLogout(context.Background(), state.Provider)
+		s.settings.pan = s.svc.PanProviders()
+		return
+	}
 	s.settings.pan = s.svc.PanProviders()
 	if !s.settings.panOpen {
 		return
@@ -853,18 +930,16 @@ func (s *shell) panAuthorizationResult(state app.PanProviderState, ok bool) {
 		}
 		return
 	}
-	if s.settings.sheet == setSheetPanLogin {
-		if !ok {
+	if !ok {
+		if rejected {
+			s.settings.panError = "这个授权无法使用，请检查后再试"
+		} else {
 			s.settings.panError = "无法保存授权，请稍后重试"
-			return
 		}
-		s.closePanLogin()
+		return
 	}
-	if ok {
-		s.settings.notice = "已添加" + state.Label + "授权"
-	} else {
-		s.settings.notice = "无法保存授权，请稍后重试"
-	}
+	s.closePanLogin()
+	s.settings.notice = "已添加" + state.Label + "授权"
 }
 
 // --- 检查更新 ---

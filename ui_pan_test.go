@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"testing"
@@ -12,6 +13,16 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/pan"
 	"github.com/arixbit/xiaomu-mobile/internal/secrets"
 )
+
+func stubPanAuth(t *testing.T, fn func(context.Context, *app.Service, pan.Provider) error) {
+	t.Helper()
+	prev := confirmPanAuth
+	if fn == nil {
+		fn = func(context.Context, *app.Service, pan.Provider) error { return nil }
+	}
+	confirmPanAuth = fn
+	t.Cleanup(func() { confirmPanAuth = prev })
+}
 
 func waitForDriveWrite(t *testing.T, s *shell, tt *ui.Tester) {
 	t.Helper()
@@ -27,6 +38,7 @@ func waitForDriveWrite(t *testing.T, s *shell, tt *ui.Tester) {
 
 func TestManualDriveAuthorization(t *testing.T) {
 	t.Cleanup(func() { pan.SetDefaultCredentials(pan.Credentials{}) })
+	stubPanAuth(t, nil)
 	for _, tc := range []struct {
 		provider   pan.Provider
 		key, value string
@@ -72,6 +84,11 @@ func TestManualDriveAuthorization(t *testing.T) {
 }
 
 func TestDriveAuthorizationReturnCancelAndFailure(t *testing.T) {
+	var checks int
+	stubPanAuth(t, func(context.Context, *app.Service, pan.Provider) error {
+		checks++
+		return nil
+	})
 	s := fakeShell()
 	s.svc = app.NewService(&app.App{Secrets: secrets.Unavailable{}})
 	s.settings.pan = s.svc.PanProviders()
@@ -106,7 +123,7 @@ func TestDriveAuthorizationReturnCancelAndFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForDriveWrite(t, s, tt)
-	if !tt.HasText("无法保存授权，请稍后重试") || s.settings.pan[0].LoggedIn {
+	if checks != 0 || !tt.HasText("无法保存授权，请稍后重试") || s.settings.pan[0].LoggedIn {
 		t.Fatal("failed save appeared successful")
 	}
 	s.goBack()
@@ -129,6 +146,7 @@ func (st *waitingPanStore) Set(key, value string) error {
 
 func TestDriveWriteWhileLeavingLoginSheet(t *testing.T) {
 	t.Cleanup(func() { pan.SetDefaultCredentials(pan.Credentials{}) })
+	stubPanAuth(t, nil)
 	st := &waitingPanStore{Memory: secrets.NewMemory(), release: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(st.release) })
 	t.Cleanup(release)
@@ -144,7 +162,7 @@ func TestDriveWriteWhileLeavingLoginSheet(t *testing.T) {
 	tt.Click("正在保存…")
 	tt.Key(0, ui.KeyBack)
 	if s.settings.panCredential != "" || s.settings.sheet != setSheetNone {
-		t.Fatal("back retained a pending form")
+		t.Fatal("back did not leave the form")
 	}
 	tt.Click("添加授权")
 	if s.settings.sheet != setSheetNone {
@@ -152,7 +170,123 @@ func TestDriveWriteWhileLeavingLoginSheet(t *testing.T) {
 	}
 	release()
 	waitForDriveWrite(t, s, tt)
-	if st.calls != 1 || !tt.HasText("已添加授权") || s.settings.sheet != setSheetNone {
-		t.Fatal("late result duplicated a write, reopened a sheet, or lost the authorization")
+	if st.calls > 1 || s.settings.sheet != setSheetNone {
+		t.Fatal("leaving reopened the form or wrote more than once")
+	}
+	if _, found, err := st.Get("pan.quark.cookie"); err != nil || found || s.settings.pan[0].LoggedIn {
+		t.Fatal("leaving during save kept the credential")
+	}
+	if s.settings.notice != "" || tt.HasText("已添加授权") {
+		t.Fatalf("left form still announced success: %q", s.settings.notice)
+	}
+}
+
+func TestNormalizeDriveCredential(t *testing.T) {
+	for _, tc := range []struct {
+		provider       pan.Provider
+		raw, want, msg string
+	}{
+		{pan.ProviderQuark, "Cookie: a=b", "a=b", ""},
+		{pan.ProviderQuark, "Cookie: a=b;", "a=b", ""},
+		{pan.ProviderQuark, "cookie:a=b;", "a=b", ""},
+		{pan.ProviderQuark, "a=b;", "a=b", ""},
+		{pan.ProviderQuark, "  Cookie: a=b; c=d;  ", "a=b; c=d", ""},
+		{pan.ProviderBaidu, "BDUSS=example; STOKEN=example;", "BDUSS=example; STOKEN=example", ""},
+		{pan.ProviderQuark, "a=b", "a=b", ""},
+		{pan.ProviderQuark, "not-a-cookie", "", "请填写 Cookie 的名称和值，多个 Cookie 用分号隔开"},
+		{pan.ProviderQuark, "Cookie:", "", "请填写 Cookie 的名称和值，多个 Cookie 用分号隔开"},
+		{pan.ProviderQuark, "", "", "请先填写授权凭证"},
+		{pan.ProviderAli, "example-token", "example-token", ""},
+		{pan.ProviderAli, "Cookie: example-token", "", "请只填写 refresh_token 的值"},
+	} {
+		got, msg := normalizeDriveCredential(tc.provider, tc.raw)
+		if got != tc.want || msg != tc.msg {
+			t.Errorf("%s %q -> %q %q, want %q %q", tc.provider, tc.raw, got, msg, tc.want, tc.msg)
+		}
+	}
+}
+
+func TestDriveAuthorizationRejectsUnusableCredential(t *testing.T) {
+	t.Cleanup(func() { pan.SetDefaultCredentials(pan.Credentials{}) })
+	var checks int
+	stubPanAuth(t, func(context.Context, *app.Service, pan.Provider) error {
+		checks++
+		return errors.New("rejected")
+	})
+	st := secrets.NewMemory()
+	s := fakeShell()
+	s.svc = app.NewService(&app.App{Secrets: st})
+	s.serversRead, s.settings.panOpen, s.tab = true, true, tabSettings
+	s.settings.pan = s.svc.PanProviders()
+	tt := ui.NewTester(s.view, 390, 844)
+	if err := tt.Click("添加授权"); err != nil {
+		t.Fatal(err)
+	}
+	tt.SetClipboard("a=b")
+	if err := tt.Click("从剪贴板粘贴"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("保存授权"); err != nil {
+		t.Fatal(err)
+	}
+	waitForDriveWrite(t, s, tt)
+	if checks != 1 || tt.HasText("已添加授权") || !tt.HasText("这个授权无法使用，请检查后再试") || s.settings.sheet != setSheetPanLogin {
+		t.Fatal("unusable credential was presented as added")
+	}
+	if _, found, err := st.Get("pan.quark.cookie"); err != nil || found || s.settings.pan[0].LoggedIn {
+		t.Fatal("rejected credential stayed stored")
+	}
+}
+
+func TestDriveAuthorizationAcceptsCommonCookiePaste(t *testing.T) {
+	t.Cleanup(func() { pan.SetDefaultCredentials(pan.Credentials{}) })
+	for _, raw := range []string{
+		"Cookie: session=example",
+		"Cookie: session=example;",
+		"cookie:session=example;",
+		"session=example;",
+	} {
+		t.Run(raw, func(t *testing.T) {
+			stubPanAuth(t, nil)
+			st := secrets.NewMemory()
+			s := fakeShell()
+			s.svc = app.NewService(&app.App{Secrets: st})
+			s.serversRead, s.settings.panOpen, s.tab = true, true, tabSettings
+			s.settings.pan = s.svc.PanProviders()
+			tt := ui.NewTester(s.view, 390, 844)
+			if err := tt.Click("添加授权"); err != nil {
+				t.Fatal(err)
+			}
+			tt.SetClipboard(raw)
+			if err := tt.Click("从剪贴板粘贴"); err != nil {
+				t.Fatal(err)
+			}
+			if err := tt.Click("保存授权"); err != nil {
+				t.Fatal(err)
+			}
+			waitForDriveWrite(t, s, tt)
+			if got, ok, err := st.Get("pan.quark.cookie"); err != nil || !ok || got != "session=example" {
+				t.Fatalf("stored %q ok=%v err=%v", got, ok, err)
+			}
+			if !tt.HasText("已添加授权") || s.settings.sheet != setSheetNone {
+				t.Fatal("usable pasted cookie was not added")
+			}
+		})
+	}
+}
+
+func TestStoredDriveCredentialMustCheckOut(t *testing.T) {
+	t.Cleanup(func() { pan.SetDefaultCredentials(pan.Credentials{}) })
+	svc := app.NewService(&app.App{Secrets: secrets.NewMemory()})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := confirmStoredPanAuth(ctx, svc, pan.ProviderQuark); err == nil {
+		t.Fatal("missing credential accepted")
+	}
+	if err := svc.PanSaveCredential(context.Background(), pan.ProviderQuark, "a=b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := confirmStoredPanAuth(ctx, svc, pan.ProviderQuark); err == nil {
+		t.Fatal("credential accepted without a completed check")
 	}
 }

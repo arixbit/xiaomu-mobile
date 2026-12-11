@@ -14,7 +14,6 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 // maxUpdateBytes is a ceiling for one release APK, so a bad response
@@ -63,7 +62,10 @@ func downloadUpdate(ctx context.Context, rawURL, dest string, progress func(writ
 	if client == nil {
 		client = &http.Client{}
 	}
-	client = &http.Client{Transport: client.Transport, Jar: client.Jar, CheckRedirect: redirectPolicy(allow), Timeout: 10 * time.Minute}
+	// No Client.Timeout. A total cap would cut off a large APK that is
+	// still transferring. ctx cancels the download; the size cap and
+	// the host check stay in place.
+	client = &http.Client{Transport: client.Transport, Jar: client.Jar, CheckRedirect: redirectPolicy(allow)}
 	// GitHub browser_download_url points to releases/download/<tag>/<asset>.
 	// Resolve the checksum alongside that asset before following any redirects.
 	sums := u.JoinPath("..", "SHA256SUMS")
@@ -160,20 +162,18 @@ func releaseChecksum(ctx context.Context, client *http.Client, rawURL, name stri
 			continue
 		}
 		// sha256sum uses two spaces (text) or space and '*' (binary).
+		// Lines that are not records for this APK (comments, other
+		// files, broken rows) are ignored. A record for this APK with
+		// a bad or repeated digest still fails the whole check.
 		const width = sha256.Size * 2
-		if len(line) <= width+2 || line[width] != ' ' || (line[width+1] != ' ' && line[width+1] != '*') {
-			return nil, ErrUpdateChecksum
-		}
-		if line[width+2:] != name {
+		if len(line) <= width+2 || line[width] != ' ' || (line[width+1] != ' ' && line[width+1] != '*') || line[width+2:] != name {
 			continue
 		}
-		if sum != nil {
+		decoded, decErr := hex.DecodeString(line[:width])
+		if decErr != nil || sum != nil {
 			return nil, ErrUpdateChecksum
 		}
-		sum, err = hex.DecodeString(line[:width])
-		if err != nil {
-			return nil, ErrUpdateChecksum
-		}
+		sum = decoded
 	}
 	if sum == nil {
 		return nil, ErrUpdateChecksum

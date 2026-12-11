@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDirectAPK(t *testing.T) {
@@ -159,6 +160,9 @@ func TestDownloadUpdateRequiresMatchingChecksum(t *testing.T) {
 		{"unrelated directory", hash + "  old/xiaomu.apk\n", http.StatusOK},
 		{"duplicate filename", entry + entry, http.StatusOK},
 		{"invalid hex digest", strings.Repeat("g", 64) + "  xiaomu.apk\n", http.StatusOK},
+		{"illegal digest is not skipped", strings.Repeat("g", 64) + "  xiaomu.apk\n" + entry, http.StatusOK},
+		{"comments only", "# note\r\n\nnot a sum\n", http.StatusOK},
+		{"comment then duplicate", "# note\n" + entry + entry, http.StatusOK},
 		{"oversized manifest", entry + strings.Repeat("\n", 64<<10), http.StatusOK},
 	}
 	for _, tc := range cases {
@@ -192,6 +196,117 @@ func TestDownloadUpdateRequiresMatchingChecksum(t *testing.T) {
 		})
 	}
 }
+
+func TestDownloadUpdateIgnoresUnrelatedChecksumLines(t *testing.T) {
+	const apk = "PK\x03\x04demo"
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(apk)))
+	sums := strings.Join([]string{
+		"# release checksums",
+		"this line is not a checksum",
+		strings.Repeat("z", 40) + "  other.apk",
+		hash + "  unrelated.apk",
+		hash + " *xiaomu.apk",
+		"",
+	}, "\n")
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/SHA256SUMS":
+			_, _ = fmt.Fprint(w, sums)
+		case "/xiaomu.apk":
+			_, _ = fmt.Fprint(w, apk)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	dest := filepath.Join(t.TempDir(), "update.apk")
+	if err := downloadUpdate(context.Background(), srv.URL+"/xiaomu.apk", dest, nil, srv.Client(), allowLocal, maxUpdateBytes); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || string(got) != apk {
+		t.Fatalf("file = %q, err %v", got, err)
+	}
+}
+
+func TestDownloadUpdateDoesNotCapTransfer(t *testing.T) {
+	const apk = "PK\x03\x04demo"
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(apk)))
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/SHA256SUMS" {
+			_, _ = fmt.Fprintf(w, "%s  xiaomu.apk\n", hash)
+			return
+		}
+		if _, err := w.Write([]byte(apk[:4])); err != nil {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+		_, _ = w.Write([]byte(apk[4:]))
+	}))
+	defer srv.Close()
+	base := srv.Client()
+	inner := base.Transport
+	base.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if _, ok := req.Context().Deadline(); ok {
+			t.Errorf("transfer request has a deadline: %s", req.URL.EscapedPath())
+		}
+		return inner.RoundTrip(req)
+	})
+	dest := filepath.Join(t.TempDir(), "update.apk")
+	if err := downloadUpdate(context.Background(), srv.URL+"/xiaomu.apk", dest, nil, base, allowLocal, maxUpdateBytes); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || string(got) != apk {
+		t.Fatalf("file = %q, err %v", got, err)
+	}
+}
+
+func TestDownloadUpdateCancelStopsTransfer(t *testing.T) {
+	const apk = "PK\x03\x04demo"
+	started := make(chan struct{})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/SHA256SUMS":
+			_, _ = fmt.Fprintf(w, "%x  xiaomu.apk\n", sha256.Sum256([]byte(apk)))
+		case "/xiaomu.apk":
+			close(started)
+			<-r.Context().Done()
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dir := t.TempDir()
+	errc := make(chan error, 1)
+	go func() {
+		errc <- downloadUpdate(ctx, srv.URL+"/xiaomu.apk", filepath.Join(dir, "update.apk"), nil, srv.Client(), allowLocal, maxUpdateBytes)
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("download did not start")
+	}
+	cancel()
+	select {
+	case err := <-errc:
+		if err == nil {
+			t.Fatal("cancelled download succeeded")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancel did not stop the download")
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 0 {
+		t.Fatalf("cancelled download left %v, err %v", files, err)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 func TestDownloadErrorHidesURL(t *testing.T) {
 	err := downloadError(&url.Error{Op: "Get", URL: "https://github.com/a.apk?token=secret-token", Err: errors.New("connection refused")})
