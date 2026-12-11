@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -557,4 +558,40 @@ func TestReadCoalescesConcurrentRequestsAndPreservesSurvivorOnCancel(t *testing.
 	case <-time.After(2 * time.Second):
 		t.Fatal("canceling sole waiter did not abort the underlying HTTP request")
 	}
+}
+
+func TestReadFlightPanicReleasesWaiters(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := &readFlightGroup{}
+		release := make(chan struct{})
+		var calls atomic.Int32
+		fetch := func(context.Context) (*Config, error) {
+			calls.Add(1)
+			<-release
+			panic("test failure")
+		}
+		errs := make(chan error, 2)
+		for range 2 {
+			go func() {
+				_, err := g.do(context.Background(), "fixture", fetch)
+				errs <- err
+			}()
+		}
+		synctest.Wait()
+		close(release)
+		for range 2 {
+			if err := <-errs; err == nil {
+				t.Fatal("panicking fetch returned success")
+			}
+		}
+		if calls.Load() != 1 {
+			t.Fatalf("got %d fetches, want one shared fetch", calls.Load())
+		}
+		cfg, err := g.do(context.Background(), "fixture", func(context.Context) (*Config, error) {
+			return &Config{Line: "fixture"}, nil
+		})
+		if err != nil || cfg == nil || cfg.Line != "fixture" {
+			t.Fatalf("retry returned %+v, %v", cfg, err)
+		}
+	})
 }

@@ -17,6 +17,7 @@ import (
 
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/httpx"
+	"github.com/arixbit/xiaomu-mobile/internal/logging"
 )
 
 const (
@@ -637,11 +638,11 @@ func (c *baiduClient) rememberSaved(filePath, bdstoken string) {
 	}
 	c.mu.Unlock()
 	if len(evict) > 0 {
-		go func() {
+		go logging.Guard("removeBaiduTempFiles", func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			defer cancel()
 			_ = c.deletePaths(ctx, evict, bdstoken)
-		}()
+		})
 	}
 }
 

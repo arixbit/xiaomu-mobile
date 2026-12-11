@@ -2,10 +2,8 @@
 // （影视源、直播源、网盘账号、播放与弹幕设置、检查更新、关于小幕）
 // drilling into sheets and the pan subpage (prototype s-settings,
 // sh-sources, sh-import, sh-import-live, sh-pan, sh-settings) —
-// wired to app.Service with async loads. Pan login opens the
-// provider's official page in the system browser for now;
-// capturing the credential in an in-app WebView is a later task
-// (the row states and logout are live). v1 cuts stay out: no
+// wired to app.Service with async loads. Drive authorizations are
+// entered by the user and kept in the app's credential store. No
 // backup/restore, no playback history page, no
 // log export.
 package main
@@ -14,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -26,6 +25,7 @@ import (
 
 	"github.com/arixbit/xiaomu-mobile/internal/app"
 	"github.com/arixbit/xiaomu-mobile/internal/logging"
+	"github.com/arixbit/xiaomu-mobile/internal/pan"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
 
@@ -58,9 +58,13 @@ type settingsState struct {
 	loading bool
 	err     string
 
-	sheet      int
-	panOpen    bool
-	panSheetAt int // provider index for the login sheet
+	sheet         int
+	panOpen       bool
+	panSheetAt    int // provider index for the login sheet
+	panCredential string
+	panError      string
+	panWrite      <-chan func()
+	panCancel     context.CancelFunc
 
 	configs           []configRow
 	siteCounts        map[int64]int
@@ -91,8 +95,8 @@ type settingsState struct {
 
 	checkingUpdate bool
 	update         *app.UpdateInfo // latest check result with an update; nil = none
-	updating       bool
-	updateProgress int // 0–100 while downloading; negative when the size is unknown
+	updateCtx      context.Context // identifies the active download, including queued UI callbacks
+	updateProgress int             // 0–100 while downloading; negative when the size is unknown
 	updateCancel   func()
 }
 
@@ -113,7 +117,6 @@ func (s *shell) loadSettings() {
 	go logging.Guard("loadSettings", func() {
 		configs, counts, err := s.fetchConfigsWithCounts()
 		liveSources, _ := s.svc.LiveSources()
-		panStates := s.svc.PanProviders()
 		protect, autoNext := false, true
 		size := danmakuDefaultSize
 		density, quality := "", ""
@@ -133,7 +136,7 @@ func (s *shell) loadSettings() {
 			}
 			s.settings.siteCounts = counts
 			s.settings.liveSources = liveSources
-			s.settings.pan = panStates
+			s.settings.pan = s.svc.PanProviders()
 			s.settings.danmakuProtect = protect
 			s.settings.danmakuSize = size
 			s.settings.danmakuDensity = densityPctFromValue(density)
@@ -166,13 +169,6 @@ func (s *shell) reloadLiveSources() {
 	})
 }
 
-func (s *shell) reloadPan() {
-	go logging.Guard("reloadPan", func() {
-		states := s.svc.PanProviders()
-		s.update(func() { s.settings.pan = states })
-	})
-}
-
 func (s *shell) saveSetting(key string, value any) {
 	go logging.Guard("saveSetting", func() { _ = s.svc.SetSetting(key, value) })
 }
@@ -191,6 +187,7 @@ func (s *shell) pasteInto(dst *string) {
 // --- view ---
 
 func (s *shell) settingsView(c *ui.Context) {
+	s.finishPanWrite()
 	if !s.settings.started {
 		s.settings.started = true
 		s.loadSettings()
@@ -211,7 +208,7 @@ func (s *shell) settingsView(c *ui.Context) {
 		case setSheetImportLive:
 			s.importLiveSheetSettings(c)
 		case setSheetPanLogin:
-			s.panLoginSheet(c)
+			s.panLoginSheet(c, mygo.Shell.OpenExternal)
 		case setSheetPlayback:
 			s.playbackSheet(c)
 		case setSheetUpdate:
@@ -350,8 +347,7 @@ func (s *shell) settingsMenus(c *ui.Context) {
 	})
 }
 
-// panSummaryText is the menu row's right status: the first
-// logged-in provider, a count, or 未登录 (prototype panSummary).
+// panSummaryText summarizes locally configured authorizations.
 func panSummaryText(states []app.PanProviderState) string {
 	logged := []string{}
 	for _, st := range states {
@@ -361,11 +357,11 @@ func panSummaryText(states []app.PanProviderState) string {
 	}
 	switch len(logged) {
 	case 0:
-		return "未登录"
+		return "未添加授权"
 	case 1:
-		return logged[0] + "已登录"
+		return logged[0] + "已添加授权"
 	default:
-		return fmt.Sprintf("已登录 %d 个", len(logged))
+		return fmt.Sprintf("已添加 %d 个授权", len(logged))
 	}
 }
 
@@ -713,7 +709,7 @@ func (s *shell) panPage(c *ui.Context) {
 			}
 			ui.Text(c, "网盘账号").FontSize(17).Bold().TextColor(colText)
 		})
-		ui.Text(c, "登录后可播放对应网盘里的视频。").FontSize(12).TextColor(colMuted).Padding(2, 16, 8, 16)
+		ui.Text(c, "添加自己的网盘授权后，即可用于播放。").FontSize(12).TextColor(colMuted).Padding(2, 16, 8, 16)
 		noticeBanner(c, s.credentialNotice, 0, 8)
 		noticeBanner(c, s.settings.notice, 0, 8)
 		pageScroll(c).Children(func() {
@@ -731,10 +727,11 @@ func (s *shell) panPage(c *ui.Context) {
 								ui.Text(c, row.Label).FontSize(15).TextColor(colText)
 								ui.Text(c, row.StatusText).FontSize(12).TextColor(colMuted)
 							})
-							if chip(c, row.ActionText, false).Clicked() {
+							if chip(c, row.ActionText, false).Disabled(s.settings.panWrite != nil).Clicked() {
 								if row.LoggedIn {
-									s.panLogout(state)
+									s.writePanAuthorization(c, state, "")
 								} else {
+									s.settings.notice = ""
 									s.settings.panSheetAt = i
 									s.settings.sheet = setSheetPanLogin
 								}
@@ -747,45 +744,202 @@ func (s *shell) panPage(c *ui.Context) {
 	})
 }
 
-func (s *shell) panLoginSheet(c *ui.Context) {
+func (s *shell) panLoginSheet(c *ui.Context, openWebsite func(string) error) {
 	if s.settings.panSheetAt < 0 || s.settings.panSheetAt >= len(s.settings.pan) {
 		return
 	}
 	state := s.settings.pan[s.settings.panSheetAt]
-	sheetShell(c, "登录"+state.Label, func() { s.settings.sheet = setSheetNone }, func() {
-		ui.Text(c, "将打开"+state.Label+"官方登录页面。当前版本暂不支持从浏览器接收授权。").
-			FontSize(13).TextColor(colMuted).LineHeight(1.6)
-		if accentButton(c, "打开官方登录页").Clicked() {
-			s.settings.sheet = setSheetNone
-			s.panLogin(state)
+	busy := s.settings.panWrite != nil
+	label := "Cookie"
+	if state.Provider == pan.ProviderAli {
+		label = "刷新令牌（refresh_token）"
+	}
+	sheetShell(c, "添加"+state.Label+"授权", s.closePanLogin, func() {
+		ui.Text(c, "请粘贴你已有的"+state.Label+label+"。在浏览器登录后，仍需返回小幕手动填写。").
+			FontSize(13).TextColor(colMuted)
+		if ghostButton(c, "打开官方登录页").Disabled(busy).Clicked() {
+			s.settings.panError = ""
+			if err := openWebsite(state.LoginURL); err != nil {
+				s.settings.panError = "无法打开登录页，请稍后重试"
+			}
+		}
+		fieldLabel(c, label)
+		fieldInput(c, &s.settings.panCredential, label).Password().Label("授权凭证").Disabled(busy)
+		if ghostButton(c, "从剪贴板粘贴").Disabled(busy).Clicked() {
+			value := strings.TrimSpace(c.ReadClipboard())
+			if value == "" {
+				s.settings.panError = "剪贴板中没有可粘贴的文字"
+			} else {
+				s.settings.panCredential, s.settings.panError = value, ""
+			}
 		}
 		noticeBanner(c, s.credentialNotice, 0, 0)
+		save := "保存授权"
+		if busy {
+			save = "正在保存…"
+		}
+		if accentButton(c, save).Disabled(busy).Clicked() {
+			s.savePanCredential(c, state)
+		}
+		noticeBanner(c, s.settings.panError, 0, 0)
 	})
 }
 
-// panLogin opens the provider's official login page in the system
-// browser. Capturing the credential back into Secrets needs the
-// in-app WebView login flow (later task); the notice says so.
-func (s *shell) panLogin(state app.PanProviderState) {
-	if err := mygo.Shell.OpenExternal(state.LoginURL); err != nil {
-		s.settings.notice = "没打开登录页，稍后再试"
+func (s *shell) closePanLogin() {
+	if s.settings.panCancel != nil {
+		s.settings.panCancel()
+		s.settings.panCancel = nil
+	}
+	s.settings.sheet = setSheetNone
+	s.settings.panCredential, s.settings.panError = "", ""
+}
+
+func (s *shell) savePanCredential(c *ui.Context, state app.PanProviderState) {
+	value, msg := normalizeDriveCredential(state.Provider, s.settings.panCredential)
+	if msg != "" {
+		s.settings.panError = msg
 		return
 	}
-	s.settings.notice = "已打开官方登录页；在 App 内登录并保存授权下一步接"
+	s.writePanAuthorization(c, state, value)
 }
 
-func (s *shell) panLogout(state app.PanProviderState) {
-	go logging.Guard("panLogout", func() {
-		err := s.svc.PanLogout(context.Background(), state.Provider)
-		s.update(func() {
-			if err != nil {
-				s.settings.notice = "退出没成功，稍后再试"
-				return
+// normalizeDriveCredential trims a pasted credential. Cookie rows accept
+// a leading "Cookie:" header and a trailing semicolon; Ali stays a single
+// refresh token. The returned message is empty when value can be stored.
+func normalizeDriveCredential(provider pan.Provider, raw string) (string, string) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return "", "请先填写授权凭证"
+	}
+	if provider == pan.ProviderAli {
+		if strings.ContainsAny(value, " \t\r\n") || strings.Contains(value, "://") {
+			return "", "请只填写 refresh_token 的值"
+		}
+		return value, ""
+	}
+	const prefix = "cookie:"
+	if len(value) >= len(prefix) && strings.EqualFold(value[:len(prefix)], prefix) {
+		value = strings.TrimSpace(value[len(prefix):])
+	}
+	value = strings.TrimSpace(strings.TrimRight(value, ";"))
+	if value == "" {
+		return "", "请填写 Cookie 的名称和值，多个 Cookie 用分号隔开"
+	}
+	if _, err := http.ParseCookie(value); err != nil {
+		return "", "请填写 Cookie 的名称和值，多个 Cookie 用分号隔开"
+	}
+	return value, ""
+}
+
+// confirmStoredPanAuth checks the credential PanSaveCredential just
+// stored. confirmPanAuth is this function; tests replace the variable.
+func confirmStoredPanAuth(ctx context.Context, svc *app.Service, p pan.Provider) error {
+	status, err := svc.PanCheckAuth(ctx, p)
+	if err != nil {
+		return err
+	}
+	if !status.Valid {
+		return errors.New("pan auth not valid")
+	}
+	return nil
+}
+
+var confirmPanAuth = confirmStoredPanAuth
+
+// Only one platform write may be in flight. Leaving the login sheet
+// cancels it: a credential written before the cancel is removed, and
+// the result is not announced after the form is gone.
+func (s *shell) writePanAuthorization(c *ui.Context, state app.PanProviderState, value string) {
+	if s.settings.panWrite != nil {
+		return
+	}
+	done := make(chan func(), 1)
+	s.settings.panWrite = done
+	s.settings.panError, s.settings.notice = "", ""
+	ctx, cancel := context.WithCancel(context.Background())
+	s.settings.panCancel = cancel
+	window := c.Services()
+	go logging.Guard("writePanAuthorization", func() {
+		ok := false
+		rejected := false
+		// cancel runs after the result is queued, so a finished save
+		// is not treated as cancelled.
+		defer cancel()
+		defer func() {
+			cancelled := ctx.Err() != nil
+			if !state.LoggedIn && (cancelled || !ok) {
+				_ = s.svc.PanLogout(context.Background(), state.Provider)
+				ok = false
 			}
-			s.settings.notice = "已退出" + state.Label
-			s.reloadPan()
-		})
+			done <- func() { s.panAuthorizationResult(state, ok, rejected && !cancelled) }
+			window.Invalidate()
+		}()
+		if ctx.Err() != nil {
+			return
+		}
+		if state.LoggedIn {
+			ok = s.svc.PanLogout(ctx, state.Provider) == nil
+			return
+		}
+		if s.svc.PanSaveCredential(ctx, state.Provider, value) != nil {
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if confirmPanAuth(ctx, s.svc, state.Provider) != nil {
+			if ctx.Err() == nil {
+				rejected = true
+			}
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		ok = true
 	})
+}
+
+func (s *shell) finishPanWrite() {
+	select {
+	case apply := <-s.settings.panWrite:
+		s.settings.panWrite = nil
+		apply()
+	default:
+	}
+}
+
+func (s *shell) panAuthorizationResult(state app.PanProviderState, ok, rejected bool) {
+	defer func() { s.settings.panCancel = nil }()
+	// The sheet is already gone: drop anything this write stored and
+	// stay quiet. The list still means "a credential is stored".
+	if !state.LoggedIn && s.settings.sheet != setSheetPanLogin {
+		_ = s.svc.PanLogout(context.Background(), state.Provider)
+		s.settings.pan = s.svc.PanProviders()
+		return
+	}
+	s.settings.pan = s.svc.PanProviders()
+	if !s.settings.panOpen {
+		return
+	}
+	if state.LoggedIn {
+		if ok {
+			s.settings.notice = "已移除" + state.Label + "授权"
+		} else {
+			s.settings.notice = "无法移除授权，请稍后重试"
+		}
+		return
+	}
+	if !ok {
+		if rejected {
+			s.settings.panError = "这个授权无法使用，请检查后再试"
+		} else {
+			s.settings.panError = "无法保存授权，请稍后重试"
+		}
+		return
+	}
+	s.closePanLogin()
+	s.settings.notice = "已添加" + state.Label + "授权"
 }
 
 // --- 检查更新 ---
@@ -829,7 +983,7 @@ func (s *shell) updateSheet(c *ui.Context) {
 		if notes := strings.TrimSpace(info.Notes); notes != "" {
 			ui.Text(c, truncateRunes(notes, 600)).FontSize(13).TextColor(colMuted).LineHeight(1.6)
 		}
-		if accentButton(c, s.updateActionLabel(info)).Clicked() && !s.settings.updating {
+		if accentButton(c, s.updateActionLabel(info)).Clicked() && s.settings.updateCtx == nil {
 			s.startUpdateDownload(info, inApp)
 		}
 		if s.settings.notice != "" {
@@ -844,7 +998,7 @@ func (s *shell) updateSheet(c *ui.Context) {
 }
 
 func (s *shell) updateActionLabel(info *app.UpdateInfo) string {
-	if s.settings.updating {
+	if s.settings.updateCtx != nil {
 		switch {
 		case s.settings.updateProgress < 0:
 			return "正在下载…"
@@ -865,7 +1019,7 @@ func (s *shell) dismissUpdateSheet() {
 		s.settings.updateCancel()
 		s.settings.updateCancel = nil
 	}
-	s.settings.updating = false
+	s.settings.updateCtx = nil
 	s.settings.updateProgress = 0
 	s.settings.sheet = setSheetNone
 }
@@ -874,7 +1028,7 @@ func (s *shell) dismissUpdateSheet() {
 // app. Anywhere else, and for a link that is not the APK itself, it
 // opens the release in the browser as before.
 func (s *shell) startUpdateDownload(info *app.UpdateInfo, inApp bool) {
-	if info == nil || s.settings.updating {
+	if info == nil || s.settings.updateCtx != nil {
 		return
 	}
 	if !inApp {
@@ -890,14 +1044,20 @@ func (s *shell) startUpdateDownload(info *app.UpdateInfo, inApp bool) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s.settings.updating = true
+	s.settings.updateCtx = ctx
 	s.settings.updateProgress = 0
 	s.settings.updateCancel = cancel
 	s.settings.notice = ""
-	dest := filepath.Join(cache, "updates", "xiaomu-update.apk")
 	go logging.Guard("startUpdateDownload", func() {
 		defer cancel()
-		err := app.DownloadUpdate(ctx, info.DownloadURL, dest, func(written, total int64) {
+		dir, err := os.MkdirTemp(cache, "xiaomu-update-")
+		if err != nil {
+			s.finishUpdate(ctx, err, "下载失败，稍后再试")
+			return
+		}
+		defer os.RemoveAll(dir)
+		dest := filepath.Join(dir, "update.apk")
+		err = app.DownloadUpdate(ctx, info.DownloadURL, dest, func(written, total int64) {
 			if ctx.Err() != nil {
 				return
 			}
@@ -909,29 +1069,38 @@ func (s *shell) startUpdateDownload(info *app.UpdateInfo, inApp bool) {
 				}
 			}
 			s.update(func() {
-				if s.settings.updating {
+				if s.settings.updateCtx == ctx {
 					s.settings.updateProgress = pct
 				}
 			})
 		})
 		if err != nil {
-			s.finishUpdate(err, "下载失败，稍后再试")
+			notice := "下载失败，稍后再试"
+			if errors.Is(err, app.ErrUpdateChecksum) {
+				notice = "无法验证安装包的 SHA-256 校验值，已停止安装"
+			}
+			s.finishUpdate(ctx, err, notice)
+			return
+		}
+		if ctx.Err() != nil {
 			return
 		}
 		s.update(func() {
-			if s.settings.updating {
+			if s.settings.updateCtx == ctx {
 				s.settings.updateProgress = 100
 			}
 		})
 		err = installAPK(ctx, dest)
-		_ = os.Remove(dest)
-		s.finishUpdate(err, updateInstallNotice(err))
+		s.finishUpdate(ctx, err, updateInstallNotice(err))
 	})
 }
 
-func (s *shell) finishUpdate(err error, notice string) {
+func (s *shell) finishUpdate(ctx context.Context, err error, notice string) {
 	s.update(func() {
-		s.settings.updating = false
+		if s.settings.updateCtx != ctx {
+			return
+		}
+		s.settings.updateCtx = nil
 		s.settings.updateProgress = 0
 		s.settings.updateCancel = nil
 		if errors.Is(err, context.Canceled) {

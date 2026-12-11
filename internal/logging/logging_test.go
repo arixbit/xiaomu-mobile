@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -247,5 +248,25 @@ func TestParseLevel(t *testing.T) {
 		if got := ParseLevel(in); got != want {
 			t.Errorf("ParseLevel(%q) = %v, want %v", in, got, want)
 		}
+	}
+}
+
+func TestWriterPanicLogsDirectlyAndCloses(t *testing.T) {
+	var fail atomic.Bool
+	dir := initForTest(t, Options{now: func() time.Time {
+		if fail.Load() {
+			panic("clock failed token=sample-secret")
+		}
+		return time.Now()
+	}})
+	fail.Store(true)
+	Info(context.Background(), "trigger writer")
+	<-global.done
+	out := readAll(t, dir)
+	if !strings.Contains(out, `"goroutine":"logWriter"`) || strings.Contains(out, "sample-secret") {
+		t.Fatalf("writer panic record missing or not redacted: %s", out)
+	}
+	if global.file != nil || !global.closed {
+		t.Fatal("failed writer still has an open file or queue")
 	}
 }

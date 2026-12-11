@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"time"
 )
 
 // Guard runs fn and, on panic, writes one Error record (with stack)
@@ -13,16 +14,27 @@ import (
 //
 //	go logging.Guard("proxy", func() { ... })
 func Guard(name string, fn func()) {
-	defer func() {
-		if r := recover(); r != nil {
-			Error(context.Background(), "panic",
-				slog.String("goroutine", name),
-				slog.String("panic", SanitizeText(fmt.Sprint(r))),
-				slog.String("stack", SanitizeText(string(debug.Stack()))),
-			)
-		}
-	}()
+	defer Recover(name, nil)
 	fn()
+}
+
+// Recover is deferred by tasks that must report failure to a waiting caller.
+// It keeps the panic details in the local log and returns only the task name.
+func Recover(name string, err *error) {
+	if r := recover(); r != nil {
+		if err != nil {
+			*err = fmt.Errorf("%s: background task interrupted", name)
+		}
+		Error(context.Background(), "panic", panicAttrs(name, r)...)
+	}
+}
+
+func panicAttrs(name string, r any) []slog.Attr {
+	return []slog.Attr{
+		slog.String("goroutine", name),
+		slog.String("panic", SanitizeText(fmt.Sprint(r))),
+		slog.String("stack", SanitizeText(string(debug.Stack()))),
+	}
 }
 
 // Crash is deferred at the top of main: on panic it writes one Error
@@ -57,7 +69,7 @@ func (f *facade) writeSync(level slog.Level, msg string, attrs ...slog.Attr) {
 	for i, a := range attrs {
 		sanitized[i] = sanitizeAttr(a)
 	}
-	rec := slog.NewRecord(f.opts.now(), level, SanitizeText(msg), 0)
+	rec := slog.NewRecord(time.Now(), level, SanitizeText(msg), 0)
 	rec.AddAttrs(sanitized...)
 	if err := jh.Handle(context.Background(), rec); err != nil {
 		return

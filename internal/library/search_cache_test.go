@@ -12,6 +12,7 @@ import (
 
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/config"
+	"github.com/arixbit/xiaomu-mobile/internal/source"
 )
 
 func scanSearch(t *testing.T, root *config.Config, options Options) ([]Result, Event) {
@@ -201,5 +202,28 @@ func TestSearchCacheRetainsGoodPagesAndBoundsMemory(t *testing.T) {
 	cache.put(key, page, nil)
 	if _, _, ok := cache.get(key); ok {
 		t.Fatal("oversized page was cached")
+	}
+}
+
+func TestSearchWorkerPanicKeepsOtherSourcesAndCachesFailure(t *testing.T) {
+	root := &config.Config{URL: "https://example.com", Sites: []config.Site{
+		{Key: "failing", Kind: config.KindJSON}, {Key: "healthy", Kind: config.KindJSON},
+	}}
+	var calls atomic.Int32
+	options := Options{Query: "fixture", SearchCache: &SearchCache{}, Opener: func(_ context.Context, site config.Site, _ string, _ bool) (source.Session, []catalog.Category, error) {
+		calls.Add(1)
+		if site.Key == "failing" {
+			panic("broken source")
+		}
+		return &fakeSession{}, nil, nil
+	}}
+	for i := range 2 {
+		results, event := scanSearch(t, root, options)
+		if event.Completed != 2 || len(results) != 1 || results[0].Target.Entry.Site.Key != "healthy" || event.Cooling != i || event.Failed != 1-i {
+			t.Fatalf("scan %d returned results=%+v progress=%+v", i, results, event)
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("got %d opener calls, want 2", calls.Load())
 	}
 }

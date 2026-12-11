@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/arixbit/xiaomu-mobile/internal/httpx"
+	"github.com/arixbit/xiaomu-mobile/internal/logging"
 )
 
 const (
@@ -274,6 +275,7 @@ func (p *directProvider) search(ctx context.Context, title string, targetEp int)
 		}
 	}
 
+	var lookupErr error
 	fetchedEpisodes := map[v2Key][]string{}
 	if len(batch) > 0 {
 		rawBatch, _ := json.Marshal(batch)
@@ -306,10 +308,13 @@ func (p *directProvider) search(ctx context.Context, title string, targetEp int)
 				missing = append(missing, item)
 			}
 		}
-		for i, urls := range parallelMap(ctx, missing, 4, func(req v2ReqItem) []string {
-			return p.fetchDetailEpisodes(ctx, req.CatID, req.EntID, req.Site, targetEp)
+		for i, result := range parallelMap(ctx, missing, 4, func(req v2ReqItem) ([]string, error) {
+			return p.fetchDetailEpisodes(ctx, req.CatID, req.EntID, req.Site, targetEp), nil
 		}) {
-			if len(urls) > 0 {
+			if result.err != nil {
+				lookupErr = result.err
+			}
+			if urls := result.value; len(urls) > 0 {
 				item := missing[i]
 				fetchedEpisodes[v2Key{cat: item.CatID, entID: item.EntID, site: item.Site}] = urls
 			}
@@ -346,10 +351,13 @@ func (p *directProvider) search(ctx context.Context, title string, targetEp int)
 		}
 	}
 	fetchedVariety := map[varietyKey][]varietyEpisode{}
-	for i, res := range parallelMap(ctx, varietyReqs, 4, func(r varietyReq) []varietyEpisode {
-		return p.fetchVarietyEpisodes(ctx, r.key.entID, r.key.site, r.years, r.year, r.inline)
+	for i, result := range parallelMap(ctx, varietyReqs, 4, func(r varietyReq) ([]varietyEpisode, error) {
+		return p.fetchVarietyEpisodes(ctx, r.key.entID, r.key.site, r.years, r.year, r.inline), nil
 	}) {
-		fetchedVariety[varietyReqs[i].key] = res
+		if result.err != nil {
+			lookupErr = result.err
+		}
+		fetchedVariety[varietyReqs[i].key] = result.value
 	}
 
 	var episodes []Episode
@@ -427,6 +435,9 @@ func (p *directProvider) search(ctx context.Context, title string, targetEp int)
 				}
 			}
 		}
+	}
+	if len(episodes) == 0 && lookupErr != nil {
+		return nil, lookupErr
 	}
 	return episodes, nil
 }
@@ -1045,18 +1056,20 @@ type youkuDanmuMsg struct {
 
 func (p *directProvider) youkuComments(ctx context.Context, vid string) ([]Comment, error) {
 	var (
-		tk, tkEnc string
-		tokenErr  error
-		duration  int
+		tk, tkEnc             string
+		tokenErr, durationErr error
+		duration              int
 	)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
+		defer logging.Recover("acquireDanmakuToken", &tokenErr)
 		tk, tkEnc, tokenErr = p.youkuAcquireToken(ctx)
 	}()
 	go func() {
 		defer wg.Done()
+		defer logging.Recover("fetchDanmakuDuration", &durationErr)
 		duration = p.youkuDuration(ctx, vid)
 	}()
 	wg.Wait()
@@ -1065,6 +1078,9 @@ func (p *directProvider) youkuComments(ctx context.Context, vid string) ([]Comme
 	}
 	if tokenErr != nil {
 		return nil, tokenErr
+	}
+	if durationErr != nil {
+		return nil, durationErr
 	}
 	if duration > 0 {
 		windows := min((duration+youkuWindowSeconds-1)/youkuWindowSeconds, youkuMaxWindows)
@@ -1411,17 +1427,26 @@ func decompressMaybeDeflate(raw []byte) ([]byte, error) {
 	return raw, nil
 }
 
-func parallelMap[T, R any](ctx context.Context, items []T, maxWorkers int, fn func(T) R) []R {
+type mapResult[R any] struct {
+	value R
+	err   error
+}
+
+func parallelMap[T, R any](ctx context.Context, items []T, maxWorkers int, fn func(T) (R, error)) []mapResult[R] {
 	if len(items) == 0 {
 		return nil
 	}
-	out := make([]R, len(items))
+	out := make([]mapResult[R], len(items))
+	run := func(i int, item T) {
+		defer logging.Recover("fetchDanmakuItem", &out[i].err)
+		out[i].value, out[i].err = fn(item)
+	}
 	if len(items) == 1 || maxWorkers <= 1 {
 		for i, item := range items {
 			if ctx.Err() != nil {
 				break
 			}
-			out[i] = fn(item)
+			run(i, item)
 		}
 		return out
 	}
@@ -1436,7 +1461,7 @@ func parallelMap[T, R any](ctx context.Context, items []T, maxWorkers int, fn fu
 		go func(idx int, v T) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			out[idx] = fn(v)
+			run(idx, v)
 		}(i, item)
 	}
 	wg.Wait()
@@ -1451,15 +1476,10 @@ func (p *directProvider) fetchSegmentsWithWorkers(ctx context.Context, urls []st
 	if len(urls) == 0 {
 		return nil, nil
 	}
-	type segResult struct {
-		items []Comment
-		err   error
-	}
-	res := parallelMap(ctx, urls, maxWorkers, func(target string) segResult {
+	res := parallelMap(ctx, urls, maxWorkers, func(target string) ([]Comment, error) {
 		segCtx, cancel := context.WithTimeout(ctx, directSegmentTimeout)
 		defer cancel()
-		items, err := fetch(segCtx, target)
-		return segResult{items: items, err: err}
+		return fetch(segCtx, target)
 	})
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -1469,7 +1489,7 @@ func (p *directProvider) fetchSegmentsWithWorkers(ctx context.Context, urls []st
 	for _, r := range res {
 		if r.err == nil {
 			succeeded++
-			total += len(r.items)
+			total += len(r.value)
 		} else if firstErr == nil {
 			firstErr = r.err
 		}
@@ -1479,9 +1499,9 @@ func (p *directProvider) fetchSegmentsWithWorkers(ctx context.Context, urls []st
 	}
 	all := make([]Comment, 0, total)
 	for i := range res {
-		if res[i].err == nil && len(res[i].items) > 0 {
-			all = append(all, res[i].items...)
-			res[i].items = nil
+		if res[i].err == nil && len(res[i].value) > 0 {
+			all = append(all, res[i].value...)
+			res[i].value = nil
 		}
 	}
 	return finalizeComments(all), nil

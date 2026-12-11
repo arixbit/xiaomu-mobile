@@ -15,6 +15,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/config"
 	"github.com/arixbit/xiaomu-mobile/internal/httpx"
+	"github.com/arixbit/xiaomu-mobile/internal/logging"
 	"github.com/arixbit/xiaomu-mobile/internal/resolve"
 	"github.com/arixbit/xiaomu-mobile/internal/urljoin"
 	"golang.org/x/net/html/charset"
@@ -277,12 +278,15 @@ func (s *WebSiteSession) Search(ctx context.Context, query string, page int) (ca
 	ch := make(chan searchRes, len(primary))
 	for _, target := range primary {
 		go func(u string) {
+			var result searchRes
+			defer func() { ch <- result }()
+			defer logging.Recover("searchPanSite", &result.err)
 			doc, finalURL, err := s.fetchDoc(searchCtx, u)
 			if err != nil {
-				ch <- searchRes{err: err}
+				result.err = err
 				return
 			}
-			ch <- searchRes{page: parseWebCards(doc, finalURL)}
+			result.page = parseWebCards(doc, finalURL)
 		}(target)
 	}
 	var lastErr error

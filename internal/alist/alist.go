@@ -19,6 +19,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/config"
 	"github.com/arixbit/xiaomu-mobile/internal/httpx"
+	"github.com/arixbit/xiaomu-mobile/internal/logging"
 	"github.com/arixbit/xiaomu-mobile/internal/pan"
 )
 
@@ -355,6 +356,7 @@ func (s *Session) Search(ctx context.Context, query string, page int) (catalog.P
 		searchable = searchable[:maxSearchDrives]
 	}
 	type hit struct {
+		err    error
 		videos []catalog.Video
 		more   bool
 	}
@@ -365,6 +367,7 @@ func (s *Session) Search(ctx context.Context, query string, page int) (catalog.P
 		wg.Add(1)
 		go func(slot, idx int) {
 			defer wg.Done()
+			defer logging.Recover("searchAListDrive", &results[slot].err)
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():
@@ -406,9 +409,16 @@ func (s *Session) Search(ctx context.Context, query string, page int) (catalog.P
 
 	var all []catalog.Video
 	hasNext := false
+	var workerErr error
 	for _, r := range results {
+		if r.err != nil {
+			workerErr = r.err
+		}
 		all = append(all, r.videos...)
 		hasNext = hasNext || r.more
+	}
+	if len(all) == 0 && workerErr != nil {
+		return catalog.Page{}, workerErr
 	}
 	return catalog.Page{Videos: all, HasNext: hasNext}, nil
 }

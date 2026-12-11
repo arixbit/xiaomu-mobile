@@ -261,6 +261,21 @@ func (f *facade) enqueue(e entry) {
 
 func (f *facade) writeLoop() {
 	defer close(f.done)
+	defer func() {
+		if r := recover(); r != nil {
+			// The writer cannot enqueue its own failure. Use the open file
+			// directly before marking the queue closed.
+			f.writeSync(slog.LevelError, "panic", panicAttrs("logWriter", r)...)
+			f.mu.Lock()
+			f.closed = true
+			f.queue = nil
+			if f.file != nil {
+				f.file.Close()
+				f.file = nil
+			}
+			f.mu.Unlock()
+		}
+	}()
 	for {
 		f.mu.Lock()
 		for len(f.queue) == 0 && !f.closed {

@@ -1,13 +1,17 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -15,6 +19,10 @@ import (
 // maxUpdateBytes is a ceiling for one release APK, so a bad response
 // cannot fill the phone.
 const maxUpdateBytes int64 = 256 << 20
+
+// ErrUpdateChecksum means the release checksum is unavailable, ambiguous,
+// or does not match the downloaded APK.
+var ErrUpdateChecksum = errors.New("update download: cannot verify APK checksum")
 
 // DirectAPK reports whether rawURL is an https APK on a GitHub release
 // host. Other links stay in the browser.
@@ -34,7 +42,8 @@ func allowedUpdateHost(host string) bool {
 	return host == "github.com" || host == "githubusercontent.com" || strings.HasSuffix(host, ".githubusercontent.com")
 }
 
-// DownloadUpdate saves a release APK to dest. progress may be nil;
+// DownloadUpdate verifies a release APK against its SHA256SUMS before
+// saving it to dest. progress may be nil;
 // total is 0 when the server does not say how big the file is.
 // Redirects may only stay on GitHub release hosts. Errors never
 // include the request URL, which can carry a short-lived token.
@@ -53,21 +62,23 @@ func downloadUpdate(ctx context.Context, rawURL, dest string, progress func(writ
 	if client == nil {
 		client = &http.Client{}
 	}
+	// No Client.Timeout. A total cap would cut off a large APK that is
+	// still transferring. ctx cancels the download; the size cap and
+	// the host check stay in place.
 	client = &http.Client{Transport: client.Transport, Jar: client.Jar, CheckRedirect: redirectPolicy(allow)}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	// GitHub browser_download_url points to releases/download/<tag>/<asset>.
+	// Resolve the checksum alongside that asset before following any redirects.
+	sums := u.JoinPath("..", "SHA256SUMS")
+	sums.RawQuery, sums.Fragment = "", ""
+	want, err := releaseChecksum(ctx, client, sums.String(), path.Base(u.Path))
 	if err != nil {
-		return errors.New("update download: refused url")
+		return err
 	}
-	req.Header.Set("User-Agent", "xiaomu-mobile/"+Version)
-	req.Header.Set("Accept", "application/vnd.android.package-archive, application/octet-stream")
-	resp, err := client.Do(req)
+	resp, err := updateAsset(ctx, client, rawURL, "application/vnd.android.package-archive, application/octet-stream")
 	if err != nil {
-		return downloadError(err)
+		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("update download: HTTP %d", resp.StatusCode)
-	}
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return err
 	}
@@ -88,7 +99,8 @@ func downloadUpdate(ctx context.Context, rawURL, dest string, progress func(writ
 		total = 0
 	}
 	src := &progressReader{r: io.LimitReader(resp.Body, maxBytes+1), total: total, fn: progress}
-	n, err := io.Copy(f, src)
+	hash := sha256.New()
+	n, err := io.Copy(io.MultiWriter(f, hash), src)
 	if err != nil {
 		return downloadError(err)
 	}
@@ -101,6 +113,9 @@ func downloadUpdate(ctx context.Context, rawURL, dest string, progress func(writ
 	if err := apkMagic(part); err != nil {
 		return err
 	}
+	if !bytes.Equal(hash.Sum(nil), want) {
+		return ErrUpdateChecksum
+	}
 	if err := os.Rename(part, dest); err != nil {
 		return err
 	}
@@ -109,6 +124,61 @@ func downloadUpdate(ctx context.Context, rawURL, dest string, progress func(writ
 		progress(n, total)
 	}
 	return nil
+}
+
+func updateAsset(ctx context.Context, client *http.Client, rawURL, accept string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, errors.New("update download: refused url")
+	}
+	req.Header.Set("User-Agent", "xiaomu-mobile/"+Version)
+	req.Header.Set("Accept", accept)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, downloadError(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, fmt.Errorf("update download: HTTP %d", resp.StatusCode)
+	}
+	return resp, nil
+}
+
+func releaseChecksum(ctx context.Context, client *http.Client, rawURL, name string) ([]byte, error) {
+	resp, err := updateAsset(ctx, client, rawURL, "text/plain, application/octet-stream")
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrUpdateChecksum, err)
+	}
+	defer resp.Body.Close()
+	const limit = 64 << 10
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil || len(data) > limit {
+		return nil, ErrUpdateChecksum
+	}
+	var sum []byte
+	for line := range strings.SplitSeq(string(data), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if line == "" {
+			continue
+		}
+		// sha256sum uses two spaces (text) or space and '*' (binary).
+		// Lines that are not records for this APK (comments, other
+		// files, broken rows) are ignored. A record for this APK with
+		// a bad or repeated digest still fails the whole check.
+		const width = sha256.Size * 2
+		if len(line) <= width+2 || line[width] != ' ' || (line[width+1] != ' ' && line[width+1] != '*') || line[width+2:] != name {
+			continue
+		}
+		decoded, decErr := hex.DecodeString(line[:width])
+		if decErr != nil || sum != nil {
+			return nil, ErrUpdateChecksum
+		}
+		sum = decoded
+	}
+	if sum == nil {
+		return nil, ErrUpdateChecksum
+	}
+	return sum, nil
 }
 
 func redirectPolicy(allow func(string) bool) func(*http.Request, []*http.Request) error {

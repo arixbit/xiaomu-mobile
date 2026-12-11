@@ -395,3 +395,23 @@ func TestSampleCommentsCoversFullTimeline(t *testing.T) {
 		t.Fatalf("sampling truncated ending: first=%s last=%s", got[0].Time, got[9].Time)
 	}
 }
+
+func TestSegmentWorkerPanicPreservesPartialSuccess(t *testing.T) {
+	p := &directProvider{}
+	fetch := func(_ context.Context, key string) ([]Comment, error) {
+		if key == "failure" {
+			panic("segment failed")
+		}
+		return []Comment{{Text: key}}, nil
+	}
+	for _, keys := range [][]string{{"failure"}, {"failure", "failure"}, {"failure", "ok"}} {
+		items, err := p.fetchSegments(context.Background(), keys, fetch)
+		if keys[len(keys)-1] == "ok" {
+			if err != nil || len(items) != 1 || items[0].Text != "ok" {
+				t.Fatalf("partial success: %+v, %v", items, err)
+			}
+		} else if err == nil {
+			t.Fatalf("all segments failed but got %+v, nil", items)
+		}
+	}
+}
