@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/app"
+	"github.com/arixbit/xiaomu-mobile/internal/logging"
 	"github.com/arixbit/xiaomu-mobile/internal/playback"
 )
 
@@ -41,6 +42,8 @@ type shell struct {
 	private     mediaState
 	serversRead bool
 
+	credentialNotice string
+
 	// Overlay pages over the tabs: detail (back returns to the
 	// origin tab, whose state is untouched) and the player.
 	detail *detailState
@@ -52,9 +55,12 @@ type shell struct {
 	favoriteWrites   map[string]*detailFavoriteWrite
 }
 
-func newShell(svc *app.Service, pb *playback.Service) *shell {
-	sh := &shell{svc: svc, playback: pb}
-	pb.SetSniffer(sh.sniffPage)
+func newShell(a *app.App) *shell {
+	sh := &shell{svc: a.Service, playback: a.Playback}
+	if a.TemporaryCredentials() {
+		sh.credentialNotice = "系统安全存储暂时不可用。本次登录仅在应用运行期间有效，重启后需重新登录。"
+	}
+	a.Playback.SetSniffer(sh.sniffPage)
 	return sh
 }
 
@@ -204,7 +210,7 @@ var shellTabs = []shellTab{
 // derived from context.Background (page loads/searches).
 func background(fn func(ctx context.Context)) context.CancelFunc {
 	ctx, cancel := context.WithCancel(context.Background())
-	go fn(ctx)
+	go logging.Guard("background", func() { fn(ctx) })
 	return cancel
 }
 

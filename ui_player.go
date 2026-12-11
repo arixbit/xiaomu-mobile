@@ -26,6 +26,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/danmaku"
 	"github.com/arixbit/xiaomu-mobile/internal/library"
+	"github.com/arixbit/xiaomu-mobile/internal/logging"
 	"github.com/arixbit/xiaomu-mobile/internal/mediaserver"
 	"github.com/arixbit/xiaomu-mobile/internal/playback"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
@@ -242,7 +243,7 @@ func (s *shell) openEpisode(p *playerState, keepStartPosition bool) {
 		}
 	}
 	startPosition := p.startPos
-	go func() {
+	go logging.Guard("openEpisode", func() {
 		var opened *playback.Opened
 		var err error
 		switch {
@@ -305,7 +306,7 @@ func (s *shell) openEpisode(p *playerState, keepStartPosition bool) {
 				s.loadDanmaku(p, opened)
 			}
 		})
-	}()
+	})
 }
 
 // startEngine creates the videoplayer for one opened stream. On
@@ -362,7 +363,7 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 			player.SetRate(p.rate)
 		}
 		if st.Ready && !prev.Ready && !p.live {
-			go prepareResumeFrame()
+			go logging.Guard("prepareResumeFrame", prepareResumeFrame)
 		}
 		wasBuffering := p.playRequested() && !p.bufferAfter.IsZero() && !now.Before(p.bufferAfter)
 		p.updatePlaybackProgress(st, now)
@@ -435,14 +436,14 @@ func (s *shell) loadPlayerSource(p *playerState) {
 	ctx := p.beginPlayerRequest()
 	p.needsSourceDetail = true
 	s.teardownEngine(p)
-	go func() {
+	go logging.Guard("loadPlayerSource", func() {
 		detail, err := s.svc.Detail(ctx, src.configID, src.entry, src.videoID)
 		s.update(func() {
 			if s.applyPlayerSource(p, ctx, detail, err, keepEp, keepPos) {
 				s.openCurrentEpisode(p)
 			}
 		})
-	}()
+	})
 }
 
 func (s *shell) applyPlayerSource(p *playerState, ctx context.Context, detail catalog.Detail, err error, keepEp string, keepPos float64) bool {
@@ -530,9 +531,9 @@ func (s *shell) closePlayer() {
 		p.vp.Position > 0 && !p.vp.Ended && mygo.Native("playbackcontrols").Available() {
 		recorder := p.recorder
 		width, height := p.vp.Width, p.vp.Height
-		go func() {
-			frame := captureResumeFrame(width, height)
-			s.update(func() {
+		go logging.Guard("closePlayer", func() {
+			var frame []byte
+			defer s.update(func() {
 				if s.player == p {
 					if p.recorder != recorder {
 						frame = nil
@@ -540,7 +541,8 @@ func (s *shell) closePlayer() {
 					s.finishClosePlayer(p, frame)
 				}
 			})
-		}()
+			frame = captureResumeFrame(width, height)
+		})
 		return
 	}
 	s.finishClosePlayer(p, nil)
@@ -591,7 +593,7 @@ func (s *shell) loadDanmaku(p *playerState, opened *playback.Opened) {
 	ep, _ := p.currentEpisode()
 	title, epName := p.title, ep.Name
 	ctx := p.episodeCtx
-	go func() {
+	go logging.Guard("loadDanmaku", func() {
 		if opened.Danmaku != "" {
 			if comments, err := s.svc.DanmakuLoadSource(ctx, opened.Danmaku); err == nil && len(comments) > 0 {
 				s.update(func() {
@@ -617,7 +619,7 @@ func (s *shell) loadDanmaku(p *playerState, opened *playback.Opened) {
 				p.rememberDanmakuCount(p.dmSource.ID, len(result.Comments))
 			}
 		})
-	}()
+	})
 }
 
 func (s *shell) setDanmakuComments(p *playerState, comments []danmaku.Comment) {
@@ -1740,7 +1742,7 @@ func (s *shell) searchDanmaku(p *playerState) {
 	episode := p.dmEp
 	p.dmSearching = true
 	ctx := p.episodeCtx
-	go func() {
+	go logging.Guard("searchDanmaku", func() {
 		candidates, err := s.svc.DanmakuSearch(ctx, title, episode)
 		s.update(func() {
 			if s.player != p || p.episodeCtx != ctx {
@@ -1762,7 +1764,7 @@ func (s *shell) searchDanmaku(p *playerState) {
 				p.dmStatus = danmakuStatusText(app.DanmakuEmpty, 0, nil)
 			}
 		})
-	}()
+	})
 }
 
 func (s *shell) pickDanmakuCandidate(p *playerState, cand danmaku.Episode) {
@@ -1772,7 +1774,7 @@ func (s *shell) pickDanmakuCandidate(p *playerState, cand danmaku.Episode) {
 	p.dmPicking = true
 	ctx := p.episodeCtx
 	panel := p.panel
-	go func() {
+	go logging.Guard("pickDanmakuCandidate", func() {
 		comments, err := s.svc.DanmakuComments(ctx, cand.ID)
 		s.update(func() {
 			if s.player != p || p.episodeCtx != ctx {
@@ -1796,7 +1798,7 @@ func (s *shell) pickDanmakuCandidate(p *playerState, cand danmaku.Episode) {
 				p.controlsUntil = time.Now().Add(4 * time.Second)
 			}
 		})
-	}()
+	})
 }
 
 // --- danmaku overlay ---

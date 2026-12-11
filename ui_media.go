@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
+	"github.com/arixbit/xiaomu-mobile/internal/logging"
 	"github.com/arixbit/xiaomu-mobile/internal/mediaserver"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
@@ -47,7 +48,7 @@ func (s *shell) openMediaSettings() {
 
 func (s *shell) loadMediaServers(m *mediaState) {
 	m.busy, m.err = true, ""
-	go func() {
+	go logging.Guard("loadMediaServers", func() {
 		rows, err := s.svc.MediaServers()
 		s.update(func() {
 			if !s.activeMedia(m) {
@@ -71,7 +72,7 @@ func (s *shell) loadMediaServers(m *mediaState) {
 			}
 			library.resetAccount()
 		})
-	}()
+	})
 }
 
 func (s *shell) activeMedia(m *mediaState) bool {
@@ -133,6 +134,7 @@ func (s *shell) privateLibrary(c *ui.Context, m *mediaState) {
 		s.openMediaAccount(m, m.servers[0].ID)
 	}
 	ui.Column(c).Fill().Children(func() {
+		noticeBanner(c, s.credentialNotice, 4, 4)
 		if len(m.browse) > 1 {
 			p := m.browse[len(m.browse)-1]
 			ui.Row(c).FillWidth().Padding(4, 16).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
@@ -206,6 +208,7 @@ func (s *shell) mediaSheet(c *ui.Context, m *mediaState) {
 		return
 	}
 	sheetShell(c, "管理媒体库", s.mediaBack, func() {
+		noticeBanner(c, s.credentialNotice, 0, 0)
 		s.mediaAccountRows(c, m)
 		if accentButton(c, "＋ 添加账号").Disabled(m.busy).Clicked() {
 			m.form, m.address, m.user, m.pass, m.err = &store.MediaServer{}, "", "", "", ""
@@ -224,6 +227,7 @@ func (s *shell) mediaLoginSheet(c *ui.Context, m *mediaState) {
 		if m.form != form {
 			return
 		}
+		noticeBanner(c, s.credentialNotice, 0, 0)
 		if form.ID == 0 {
 			fieldLabel(c, "服务器地址")
 			fieldInput(c, &m.address, "https://example.com").Label("服务器地址").Keyboard(ui.KeyboardURL).Disabled(m.busy)
@@ -249,7 +253,7 @@ func (s *shell) mediaLoginSheet(c *ui.Context, m *mediaState) {
 
 func (s *shell) runMedia(m *mediaState, fn func(context.Context) (func(), error)) {
 	ctx := m.begin()
-	go func() {
+	go logging.Guard("runMedia", func() {
 		apply, err := fn(ctx)
 		s.update(func() {
 			if !s.activeMedia(m) || ctx.Err() != nil {
@@ -263,7 +267,7 @@ func (s *shell) runMedia(m *mediaState, fn func(context.Context) (func(), error)
 				apply()
 			}
 		})
-	}()
+	})
 }
 
 func (s *shell) saveMediaAccount(m *mediaState) {

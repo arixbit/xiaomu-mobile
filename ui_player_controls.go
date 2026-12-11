@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+
+	"github.com/arixbit/xiaomu-mobile/internal/logging"
 )
 
 type playbackLevels struct {
@@ -21,7 +23,7 @@ func (s *shell) loadPlaybackLevels(p *playerState) {
 		return
 	}
 	revision := playbackControlRevision.Load()
-	go func() {
+	go logging.Guard("loadPlaybackLevels", func() {
 		var levels playbackLevels
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -33,16 +35,16 @@ func (s *shell) loadPlaybackLevels(p *playerState) {
 				p.levels, p.levelsReady = levels, true
 			}
 		})
-	}()
+	})
 }
 
 func applyPlaybackLevel(method string, value float64) {
 	revision := playbackControlRevision.Add(1)
-	go func() {
+	go logging.Guard("applyPlaybackLevel", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		_ = mygo.Native("playbackcontrols").Call(ctx, method, map[string]any{"revision": revision, "value": value}, nil)
-	}()
+	})
 }
 
 func (p *playerState) playerVolume() float64 {

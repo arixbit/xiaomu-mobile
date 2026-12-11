@@ -46,7 +46,7 @@ import (
 const (
 	clientName    = "Xiaomu"
 	clientVersion = "1"
-	deviceName    = "Xiaomu Desktop"
+	deviceName    = "Xiaomu Mobile"
 	pageLimit     = 40
 	bodyLimit     = 4 << 20
 )

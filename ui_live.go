@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/arixbit/xiaomu-mobile/internal/logging"
 )
 
 type liveState struct {
@@ -55,7 +57,7 @@ func (l *liveState) channelRows() (rows, favorites []liveChannelRow) {
 func (s *shell) loadLive() {
 	s.live.loading = true
 	s.live.err = ""
-	go func() {
+	go logging.Guard("loadLive", func() {
 		result, err := s.svc.LiveChannels(context.Background())
 		s.update(func() {
 			s.live.loading = false
@@ -80,7 +82,7 @@ func (s *shell) loadLive() {
 				s.live.failed = append(s.live.failed, liveFailureText(f.SourceName))
 			}
 		})
-	}()
+	})
 }
 
 func (s *shell) liveView(c *ui.Context) {
@@ -179,7 +181,7 @@ func (s *shell) startLiveImport() {
 	s.live.importing = true
 	s.live.importError = ""
 	s.update(func() {})
-	go func() {
+	go logging.Guard("startLiveImport", func() {
 		err := s.svc.ImportLiveSources(context.Background(), raw)
 		s.update(func() {
 			s.live.importing = false
@@ -193,7 +195,7 @@ func (s *shell) startLiveImport() {
 			s.loadLive()
 			s.reloadLiveSources()
 		})
-	}()
+	})
 }
 
 func (s *shell) liveList(c *ui.Context, channels, favorites []liveChannelRow) {
@@ -319,7 +321,7 @@ func (s *shell) toggleLiveFavorite(ch liveChannelRow) {
 			}
 		}
 	}
-	go func() {
+	go logging.Guard("toggleLiveFavorite", func() {
 		var err error
 		if ch.Favorite {
 			err = s.svc.RemoveLiveFavorite(ch.SourceID, ch.Name, ch.Group)
@@ -329,5 +331,5 @@ func (s *shell) toggleLiveFavorite(ch liveChannelRow) {
 		if err != nil {
 			s.update(func() { s.loadLive() })
 		}
-	}()
+	})
 }

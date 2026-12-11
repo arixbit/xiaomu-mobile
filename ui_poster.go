@@ -132,19 +132,37 @@ func (p *posterCache) start(rawURL, key string, maxSide int, window ui.Services,
 	if p.entries[key] == nil && p.pending < posterMaxPending {
 		p.entries[key] = &posterEntry{}
 		p.pending++
-		go p.fetch(rawURL, key, maxSide, window, load)
+		go logging.Guard("fetchPoster", func() { p.fetch(rawURL, key, maxSide, window, load) })
 	}
 }
 
 func (p *posterCache) fetch(rawURL, key string, maxSide int, window ui.Services, load func() (ui.ImageSource, error)) {
 	// Bound both downloads and decoding so a new grid cannot start them all at once.
 	p.loads <- struct{}{}
+	var src ui.ImageSource
+	var err error
+	defer func() {
+		<-p.loads
+		p.finish(key, src)
+		window.Invalidate()
+	}()
 	if load == nil {
-		load = func() (ui.ImageSource, error) { return p.download(rawURL, maxSide) }
+		src, err = p.download(rawURL, maxSide)
+	} else {
+		src, err = load()
 	}
-	src, err := load()
-	<-p.loads
+	if err != nil {
+		attrs := []slog.Attr{logging.Err(err)}
+		if u, perr := url.Parse(rawURL); perr == nil {
+			attrs = append(attrs, logging.URL(u))
+		}
+		logging.Warn(context.Background(), "poster load failed", attrs...)
+	}
+}
+
+func (p *posterCache) finish(key string, src ui.ImageSource) {
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.pending--
 	if e := p.entries[key]; e != nil {
 		e.src = src
@@ -162,15 +180,6 @@ func (p *posterCache) fetch(rawURL, key string, maxSide int, window ui.Services,
 			p.recent.Remove(last)
 		}
 	}
-	p.mu.Unlock()
-	if err != nil {
-		attrs := []slog.Attr{logging.Err(err)}
-		if u, perr := url.Parse(rawURL); perr == nil {
-			attrs = append(attrs, logging.URL(u))
-		}
-		logging.Warn(context.Background(), "poster load failed", attrs...)
-	}
-	window.Invalidate()
 }
 
 func (p *posterCache) download(rawURL string, maxSide int) (ui.ImageSource, error) {
@@ -184,19 +193,21 @@ func (p *posterCache) download(rawURL string, maxSide int) (ui.ImageSource, erro
 		}
 		return decodePoster(request.data, maxSide)
 	}
-	request := &posterRequest{done: make(chan struct{})}
+	request := &posterRequest{done: make(chan struct{}), err: errors.New("poster download interrupted")}
 	if p.requests == nil {
 		p.requests = make(map[string]*posterRequest)
 	}
 	p.requests[rawURL] = request
 	p.mu.Unlock()
 
+	defer func() {
+		p.mu.Lock()
+		delete(p.requests, rawURL)
+		close(request.done)
+		p.mu.Unlock()
+	}()
 	data, src, err := p.loadPoster(rawURL, maxSide)
-	p.mu.Lock()
 	request.data, request.err = data, err
-	delete(p.requests, rawURL)
-	close(request.done)
-	p.mu.Unlock()
 	return src, err
 }
 

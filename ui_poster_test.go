@@ -20,6 +20,29 @@ type posterRoundTripper func(*http.Request) (*http.Response, error)
 
 func (f posterRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+func TestPosterLoadPanicReleasesWaitersAndCapacity(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		cache := &posterCache{
+			entries: map[string]*posterEntry{},
+			loads:   make(chan struct{}, 2),
+			client: &http.Client{Transport: posterRoundTripper(func(*http.Request) (*http.Response, error) {
+				<-release
+				panic("poster transport failed")
+			})},
+		}
+		const rawURL = "https://example.com/shared.jpg"
+		cache.start(rawURL, "thumbnail", 10, ui.Services{}, nil)
+		cache.start(rawURL, "hero", 20, ui.Services{}, nil)
+		synctest.Wait()
+		close(release)
+		synctest.Wait()
+		if cache.pending != 0 || len(cache.loads) != 0 || len(cache.requests) != 0 {
+			t.Fatalf("after panic: pending=%d, occupied=%d, requests=%d", cache.pending, len(cache.loads), len(cache.requests))
+		}
+	})
+}
+
 func TestPosterImageBoundsLoadsAndRefreshes(t *testing.T) {
 	var jpegData bytes.Buffer
 	if err := jpeg.Encode(&jpegData, image.NewGray(image.Rect(0, 0, 8, 8)), nil); err != nil {

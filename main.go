@@ -78,7 +78,7 @@ func main() {
 	defer a.Close()
 	mygo.App.OnQuit(func() { a.Close() })
 
-	sh := newShell(a.Service, a.Playback)
+	sh := newShell(a)
 	mygo.App.OnDidResignActive(func() { sh.setPlaybackInactive(true) })
 	mygo.App.OnDidBecomeActive(func() { sh.setPlaybackInactive(false) })
 	mygo.App.OnActivate(sh.playbackActivated)

@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/library"
+	"github.com/arixbit/xiaomu-mobile/internal/logging"
 )
 
 const (
@@ -97,7 +98,7 @@ func (s *shell) cancelSearch() {
 }
 
 func (s *shell) loadSearchHistory() {
-	go func() {
+	go logging.Guard("loadSearchHistory", func() {
 		history, err := s.svc.SearchHistory(20)
 		s.update(func() {
 			s.search.historyLoaded = true
@@ -105,7 +106,7 @@ func (s *shell) loadSearchHistory() {
 				s.search.history = history
 			}
 		})
-	}()
+	})
 }
 
 // runSearch starts a cross-source search for the current query.

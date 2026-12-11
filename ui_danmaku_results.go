@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/danmaku"
+	"github.com/arixbit/xiaomu-mobile/internal/logging"
 )
 
 //go:embed resources/icons/danmaku/*.png
@@ -104,7 +105,7 @@ func (s *shell) countDanmakuCandidate(p *playerState, id string) {
 	p.rememberDanmakuCount(id, danmakuCountPending)
 	p.dmCounting++
 	episodeCtx := p.episodeCtx
-	go func() {
+	go logging.Guard("countDanmakuCandidate", func() {
 		ctx, cancel := context.WithTimeout(episodeCtx, 30*time.Second)
 		defer cancel()
 		comments, err := s.svc.DanmakuComments(ctx, id)
@@ -120,7 +121,7 @@ func (s *shell) countDanmakuCandidate(p *playerState, id string) {
 				}
 			}
 		})
-	}()
+	})
 }
 
 func danmakuScrollingTitle(c *ui.Context, title string) {

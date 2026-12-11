@@ -25,6 +25,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/app"
+	"github.com/arixbit/xiaomu-mobile/internal/logging"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
 
@@ -109,7 +110,7 @@ func (s *shell) fetchConfigsWithCounts() ([]store.Config, map[int64]int, error) 
 func (s *shell) loadSettings() {
 	s.settings.loading = true
 	s.settings.err = ""
-	go func() {
+	go logging.Guard("loadSettings", func() {
 		configs, counts, err := s.fetchConfigsWithCounts()
 		liveSources, _ := s.svc.LiveSources()
 		panStates := s.svc.PanProviders()
@@ -139,11 +140,11 @@ func (s *shell) loadSettings() {
 			s.settings.quality = qualityIndex(quality)
 			s.settings.autoNext = autoNext
 		})
-	}()
+	})
 }
 
 func (s *shell) reloadConfigs() {
-	go func() {
+	go logging.Guard("reloadConfigs", func() {
 		configs, counts, err := s.fetchConfigsWithCounts()
 		s.update(func() {
 			if err == nil {
@@ -151,29 +152,29 @@ func (s *shell) reloadConfigs() {
 				s.settings.siteCounts = counts
 			}
 		})
-	}()
+	})
 }
 
 func (s *shell) reloadLiveSources() {
-	go func() {
+	go logging.Guard("reloadLiveSources", func() {
 		sources, err := s.svc.LiveSources()
 		s.update(func() {
 			if err == nil {
 				s.settings.liveSources = sources
 			}
 		})
-	}()
+	})
 }
 
 func (s *shell) reloadPan() {
-	go func() {
+	go logging.Guard("reloadPan", func() {
 		states := s.svc.PanProviders()
 		s.update(func() { s.settings.pan = states })
-	}()
+	})
 }
 
 func (s *shell) saveSetting(key string, value any) {
-	go func() { _ = s.svc.SetSetting(key, value) }()
+	go logging.Guard("saveSetting", func() { _ = s.svc.SetSetting(key, value) })
 }
 
 // pasteInto fills a text field from the clipboard (prototype
@@ -454,7 +455,7 @@ func (s *shell) deleteLiveSource(id int64) {
 func (s *shell) changeLiveSources(change func() error, notice string) {
 	s.settings.liveBusy = true
 	s.settings.liveNotice = ""
-	go func() {
+	go logging.Guard("changeLiveSources", func() {
 		err := change()
 		var sources []store.LiveSource
 		if err == nil {
@@ -470,7 +471,7 @@ func (s *shell) changeLiveSources(change func() error, notice string) {
 			s.settings.liveSources = sources
 			s.live.started = false
 		})
-	}()
+	})
 }
 
 // configOptRow: tap switches the current config (prototype opt
@@ -541,7 +542,7 @@ func (s *shell) startSettingsLiveImport() {
 	s.settings.importingLive = true
 	s.settings.importLiveError = ""
 	s.update(func() {})
-	go func() {
+	go logging.Guard("startSettingsLiveImport", func() {
 		err := s.svc.ImportLiveSources(context.Background(), raw)
 		s.update(func() {
 			s.settings.importingLive = false
@@ -557,7 +558,7 @@ func (s *shell) startSettingsLiveImport() {
 			s.reloadLiveSources()
 			s.live.started = false
 		})
-	}()
+	})
 }
 
 func (s *shell) startImport() {
@@ -567,7 +568,7 @@ func (s *shell) startImport() {
 	}
 	s.settings.importing = true
 	s.settings.notice = ""
-	go func() {
+	go logging.Guard("startImport", func() {
 		_, err := s.svc.ImportConfig(context.Background(), raw, true)
 		s.update(func() {
 			s.settings.importing = false
@@ -581,11 +582,11 @@ func (s *shell) startImport() {
 			s.reloadConfigs()
 			s.loadContinueWatching()
 		})
-	}()
+	})
 }
 
 func (s *shell) switchConfig(id int64) {
-	go func() {
+	go logging.Guard("switchConfig", func() {
 		err := s.svc.SwitchConfig(id)
 		s.update(func() {
 			if err != nil {
@@ -596,12 +597,12 @@ func (s *shell) switchConfig(id int64) {
 			s.reloadConfigs()
 			s.loadContinueWatching()
 		})
-	}()
+	})
 }
 
 func (s *shell) refreshConfig(id int64) {
 	s.settings.notice = "正在刷新…"
-	go func() {
+	go logging.Guard("refreshConfig", func() {
 		err := s.svc.RefreshConfig(context.Background(), id)
 		s.update(func() {
 			if err != nil {
@@ -615,7 +616,7 @@ func (s *shell) refreshConfig(id int64) {
 				s.loadSites(id)
 			}
 		})
-	}()
+	})
 }
 
 func (s *shell) deleteConfig(id int64) {
@@ -624,7 +625,7 @@ func (s *shell) deleteConfig(id int64) {
 		return
 	}
 	s.settings.confirmDelete = 0
-	go func() {
+	go logging.Guard("deleteConfig", func() {
 		err := s.svc.DeleteConfig(id)
 		s.update(func() {
 			if err != nil {
@@ -639,7 +640,7 @@ func (s *shell) deleteConfig(id int64) {
 			s.reloadConfigs()
 			s.loadContinueWatching()
 		})
-	}()
+	})
 }
 
 func (s *shell) toggleSites(configID int64) {
@@ -655,7 +656,7 @@ func (s *shell) toggleSites(configID int64) {
 func (s *shell) loadSites(configID int64) {
 	s.settings.sitesLoading = true
 	s.settings.sites = nil
-	go func() {
+	go logging.Guard("loadSites", func() {
 		sites, err := s.svc.Sites(configID)
 		s.update(func() {
 			if s.settings.sitesFor != configID {
@@ -666,7 +667,7 @@ func (s *shell) loadSites(configID int64) {
 				s.settings.sites = sites
 			}
 		})
-	}()
+	})
 }
 
 func (s *shell) sitesList(c *ui.Context, configID int64) {
@@ -696,7 +697,7 @@ func (s *shell) sitesList(c *ui.Context, configID int64) {
 			if switchControl(c, site.Enabled) {
 				site.Enabled = !site.Enabled
 				id, enabled := site.ID, site.Enabled
-				go func() { _ = s.svc.SetSiteEnabled(id, enabled) }()
+				go logging.Guard("setSiteEnabled", func() { _ = s.svc.SetSiteEnabled(id, enabled) })
 			}
 		})
 	}
@@ -712,7 +713,8 @@ func (s *shell) panPage(c *ui.Context) {
 			}
 			ui.Text(c, "网盘账号").FontSize(17).Bold().TextColor(colText)
 		})
-		ui.Text(c, "登录后可播放对应网盘里的视频，授权只保存在本机。").FontSize(12).TextColor(colMuted).Padding(2, 16, 8, 16)
+		ui.Text(c, "登录后可播放对应网盘里的视频。").FontSize(12).TextColor(colMuted).Padding(2, 16, 8, 16)
+		noticeBanner(c, s.credentialNotice, 0, 8)
 		noticeBanner(c, s.settings.notice, 0, 8)
 		pageScroll(c).Children(func() {
 			ui.Column(c).FillWidth().Padding(0, 0, 16, 0).Children(func() {
@@ -751,13 +753,13 @@ func (s *shell) panLoginSheet(c *ui.Context) {
 	}
 	state := s.settings.pan[s.settings.panSheetAt]
 	sheetShell(c, "登录"+state.Label, func() { s.settings.sheet = setSheetNone }, func() {
-		ui.Text(c, "将打开"+state.Label+"官方登录页面。登录完成后会自动保存授权到本机。").
+		ui.Text(c, "将打开"+state.Label+"官方登录页面。当前版本暂不支持从浏览器接收授权。").
 			FontSize(13).TextColor(colMuted).LineHeight(1.6)
 		if accentButton(c, "打开官方登录页").Clicked() {
 			s.settings.sheet = setSheetNone
 			s.panLogin(state)
 		}
-		ui.Text(c, "授权只保存在本机。").FontSize(12).TextColor(colMuted)
+		noticeBanner(c, s.credentialNotice, 0, 0)
 	})
 }
 
@@ -773,7 +775,7 @@ func (s *shell) panLogin(state app.PanProviderState) {
 }
 
 func (s *shell) panLogout(state app.PanProviderState) {
-	go func() {
+	go logging.Guard("panLogout", func() {
 		err := s.svc.PanLogout(context.Background(), state.Provider)
 		s.update(func() {
 			if err != nil {
@@ -783,7 +785,7 @@ func (s *shell) panLogout(state app.PanProviderState) {
 			s.settings.notice = "已退出" + state.Label
 			s.reloadPan()
 		})
-	}()
+	})
 }
 
 // --- 检查更新 ---
@@ -797,7 +799,7 @@ func (s *shell) startUpdateCheck() {
 	}
 	s.settings.checkingUpdate = true
 	s.settings.notice = ""
-	go func() {
+	go logging.Guard("startUpdateCheck", func() {
 		info, err := s.svc.CheckUpdate(context.Background())
 		s.update(func() {
 			s.settings.checkingUpdate = false
@@ -812,7 +814,7 @@ func (s *shell) startUpdateCheck() {
 			s.settings.update = &info
 			s.settings.sheet = setSheetUpdate
 		})
-	}()
+	})
 }
 
 func (s *shell) updateSheet(c *ui.Context) {
@@ -893,7 +895,7 @@ func (s *shell) startUpdateDownload(info *app.UpdateInfo, inApp bool) {
 	s.settings.updateCancel = cancel
 	s.settings.notice = ""
 	dest := filepath.Join(cache, "updates", "xiaomu-update.apk")
-	go func() {
+	go logging.Guard("startUpdateDownload", func() {
 		defer cancel()
 		err := app.DownloadUpdate(ctx, info.DownloadURL, dest, func(written, total int64) {
 			if ctx.Err() != nil {
@@ -924,7 +926,7 @@ func (s *shell) startUpdateDownload(info *app.UpdateInfo, inApp bool) {
 		err = installAPK(ctx, dest)
 		_ = os.Remove(dest)
 		s.finishUpdate(err, updateInstallNotice(err))
-	}()
+	})
 }
 
 func (s *shell) finishUpdate(err error, notice string) {
