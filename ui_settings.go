@@ -1050,14 +1050,13 @@ func (s *shell) startUpdateDownload(info *app.UpdateInfo, inApp bool) {
 	s.settings.notice = ""
 	go logging.Guard("startUpdateDownload", func() {
 		defer cancel()
-		dir, err := os.MkdirTemp(cache, "xiaomu-update-")
-		if err != nil {
-			s.finishUpdate(ctx, err, "下载失败，稍后再试")
-			return
-		}
-		defer os.RemoveAll(dir)
-		dest := filepath.Join(dir, "update.apk")
-		err = app.DownloadUpdate(ctx, info.DownloadURL, dest, func(written, total int64) {
+		// One directory for this download, reused across attempts.
+		// A failed or cancelled transfer leaves update.apk.part there
+		// so the same release can continue. The installer only receives
+		// update.apk, and only after the checksum check renames it.
+		dest := filepath.Join(cache, "xiaomu-update", "update.apk")
+		defer os.Remove(dest)
+		err := app.DownloadUpdate(ctx, info.DownloadURL, dest, func(written, total int64) {
 			if ctx.Err() != nil {
 				return
 			}

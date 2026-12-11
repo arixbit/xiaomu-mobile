@@ -5,12 +5,16 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -333,6 +337,496 @@ func TestVersionMatchesManifest(t *testing.T) {
 	if got != Version {
 		t.Fatalf("mygo.json version %s, app.Version %s; release builds show the wrong current version when these differ", got, Version)
 	}
+}
+
+func TestDownloadUpdateResumesSameRelease(t *testing.T) {
+	const stop = 100
+	apk := "PK\x03\x04" + strings.Repeat("0123456789", 20)
+	var mu sync.Mutex
+	var stableHits int
+	var blobRange []string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/release/SHA256SUMS":
+			if r.URL.RawQuery != "" {
+				t.Errorf("checksum request kept query %q", r.URL.RawQuery)
+			}
+			_, _ = fmt.Fprintf(w, "%x  xiaomu.apk\n", sha256.Sum256([]byte(apk)))
+		case "/release/xiaomu.apk":
+			mu.Lock()
+			stableHits++
+			n := stableHits
+			mu.Unlock()
+			http.Redirect(w, r, "/blob/object?sig="+strconv.Itoa(n), http.StatusFound)
+		case "/blob/object":
+			mu.Lock()
+			blobRange = append(blobRange, r.Header.Get("Range"))
+			mu.Unlock()
+			writeAPKRange(w, r, apk)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client := srv.Client()
+	client.Transport = abortFirstBody(client.Transport, stop, "/blob/object")
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "update.apk")
+	first := srv.URL + "/release/xiaomu.apk?token=first-token"
+	err := downloadUpdate(context.Background(), first, dest, nil, client, allowLocal, maxUpdateBytes)
+	if err == nil || strings.Contains(err.Error(), "first-token") || strings.Contains(err.Error(), "/blob/") {
+		t.Fatalf("interrupted download err = %v", err)
+	}
+	part, err := os.ReadFile(dest + ".part")
+	if err != nil || string(part) != apk[:stop] {
+		t.Fatalf("partial = %q, err %v", part, err)
+	}
+	id, err := os.ReadFile(dest + ".part.id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(id), "token") || strings.Contains(string(id), "/blob/") || strings.Contains(string(id), "sig=") {
+		t.Fatalf("stored resume identity %q", id)
+	}
+	wantID := canonicalUpdateURL(mustURL(t, first))
+	if string(id) != wantID {
+		t.Fatalf("identity = %q, want %q", id, wantID)
+	}
+
+	var last, total int64
+	second := srv.URL + "/release/xiaomu.apk?token=second-token"
+	if err := downloadUpdate(context.Background(), second, dest, func(written, size int64) {
+		last, total = written, size
+	}, client, allowLocal, maxUpdateBytes); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || string(got) != apk {
+		t.Fatalf("file = %q, err %v", got, err)
+	}
+	if last != int64(len(apk)) || total != int64(len(apk)) {
+		t.Fatalf("progress = %d/%d", last, total)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if stableHits != 2 {
+		t.Fatalf("stable release URL hits = %d, want 2", stableHits)
+	}
+	if len(blobRange) != 2 || blobRange[0] != "" || blobRange[1] != fmt.Sprintf("bytes=%d-", stop) {
+		t.Fatalf("blob ranges = %q", blobRange)
+	}
+	if _, err := os.Stat(dest + ".part"); !os.IsNotExist(err) {
+		t.Fatal("partial file left behind")
+	}
+	if _, err := os.Stat(dest + ".part.id"); !os.IsNotExist(err) {
+		t.Fatal("resume identity left behind")
+	}
+}
+
+func TestDownloadUpdateRestartsWhenRangeIgnored(t *testing.T) {
+	const stop = 100
+	apk := "PK\x03\x04" + strings.Repeat("0123456789", 20)
+	var mu sync.Mutex
+	var ranges []string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/SHA256SUMS":
+			_, _ = fmt.Fprintf(w, "%x  xiaomu.apk\n", sha256.Sum256([]byte(apk)))
+		case "/xiaomu.apk":
+			mu.Lock()
+			ranges = append(ranges, r.Header.Get("Range"))
+			mu.Unlock()
+			w.Header().Set("Content-Length", strconv.Itoa(len(apk)))
+			_, _ = w.Write([]byte(apk))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	client := srv.Client()
+	client.Transport = abortFirstBody(client.Transport, stop, "/xiaomu.apk")
+	dest := filepath.Join(t.TempDir(), "update.apk")
+	raw := srv.URL + "/xiaomu.apk"
+	if err := downloadUpdate(context.Background(), raw, dest, nil, client, allowLocal, maxUpdateBytes); err == nil {
+		t.Fatal("interrupted download succeeded")
+	}
+	if err := downloadUpdate(context.Background(), raw, dest, nil, client, allowLocal, maxUpdateBytes); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || string(got) != apk {
+		t.Fatalf("file = %q, err %v", got, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(ranges) != 2 || ranges[0] != "" || ranges[1] == "" {
+		t.Fatalf("ranges = %q, want a resumed request that the server answers with 200", ranges)
+	}
+}
+
+func TestDownloadUpdateDoesNotAppendAcrossVersions(t *testing.T) {
+	const stop = 100
+	v1 := "PK\x03\x04" + strings.Repeat("A", 200)
+	v2 := "PK\x03\x04" + strings.Repeat("B", 120)
+	var mu sync.Mutex
+	var v2Range string
+	var sawV2 bool
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases/download/v1/SHA256SUMS":
+			_, _ = fmt.Fprintf(w, "%x  xiaomu.apk\n", sha256.Sum256([]byte(v1)))
+		case "/releases/download/v1/xiaomu.apk":
+			_, _ = w.Write([]byte(v1))
+		case "/releases/download/v2/SHA256SUMS":
+			_, _ = fmt.Fprintf(w, "%x  xiaomu.apk\n", sha256.Sum256([]byte(v2)))
+		case "/releases/download/v2/xiaomu.apk":
+			mu.Lock()
+			sawV2 = true
+			v2Range = r.Header.Get("Range")
+			mu.Unlock()
+			_, _ = w.Write([]byte(v2))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	client := srv.Client()
+	client.Transport = abortFirstBody(client.Transport, stop, "/releases/download/v1/xiaomu.apk")
+	dest := filepath.Join(t.TempDir(), "update.apk")
+	if err := downloadUpdate(context.Background(), srv.URL+"/releases/download/v1/xiaomu.apk", dest, nil, client, allowLocal, maxUpdateBytes); err == nil {
+		t.Fatal("interrupted download succeeded")
+	}
+	if err := downloadUpdate(context.Background(), srv.URL+"/releases/download/v2/xiaomu.apk", dest, nil, client, allowLocal, maxUpdateBytes); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || string(got) != v2 {
+		t.Fatalf("file = %q, err %v", got, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !sawV2 || v2Range != "" {
+		t.Fatalf("v2 range = %q, saw = %v", v2Range, sawV2)
+	}
+}
+
+func TestDownloadUpdateChecksumFailureDropsPartial(t *testing.T) {
+	const stop = 100
+	apk := "PK\x03\x04" + strings.Repeat("0123456789", 20)
+	var mu sync.Mutex
+	var ranges []string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/SHA256SUMS":
+			_, _ = fmt.Fprintf(w, "%064x  xiaomu.apk\n", 0)
+		case "/xiaomu.apk":
+			mu.Lock()
+			ranges = append(ranges, r.Header.Get("Range"))
+			mu.Unlock()
+			writeAPKRange(w, r, apk)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	client := srv.Client()
+	client.Transport = abortFirstBody(client.Transport, stop, "/xiaomu.apk")
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "update.apk")
+	raw := srv.URL + "/xiaomu.apk"
+	if err := downloadUpdate(context.Background(), raw, dest, nil, client, allowLocal, maxUpdateBytes); err == nil {
+		t.Fatal("interrupted download succeeded")
+	}
+	part, err := os.Stat(dest + ".part")
+	if err != nil || part.Size() != stop {
+		t.Fatalf("partial size = %v, err %v", part, err)
+	}
+	if err := downloadUpdate(context.Background(), raw, dest, nil, client, allowLocal, maxUpdateBytes); !errors.Is(err, ErrUpdateChecksum) {
+		t.Fatalf("resumed download err = %v", err)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Fatalf("checksum failure left %v, err %v", files, err)
+	}
+	if err := downloadUpdate(context.Background(), raw, dest, nil, client, allowLocal, maxUpdateBytes); !errors.Is(err, ErrUpdateChecksum) {
+		t.Fatalf("retry err = %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(ranges) != 3 || ranges[0] != "" || ranges[1] == "" || ranges[2] != "" {
+		t.Fatalf("ranges = %q, want fresh, resumed, then fresh again", ranges)
+	}
+}
+
+func TestDownloadUpdateCancelKeepsPartialForResume(t *testing.T) {
+	const stop = 100
+	apk := "PK\x03\x04" + strings.Repeat("0123456789", 20)
+	var phase atomic.Int32
+	var mu sync.Mutex
+	var resumeRange string
+	started := make(chan struct{})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/SHA256SUMS":
+			_, _ = fmt.Fprintf(w, "%x  xiaomu.apk\n", sha256.Sum256([]byte(apk)))
+		case "/xiaomu.apk":
+			if phase.Load() == 0 {
+				w.Header().Set("Content-Length", strconv.Itoa(len(apk)))
+				_, _ = w.Write([]byte(apk[:stop]))
+				w.(http.Flusher).Flush()
+				close(started)
+				<-r.Context().Done()
+				return
+			}
+			mu.Lock()
+			resumeRange = r.Header.Get("Range")
+			mu.Unlock()
+			writeAPKRange(w, r, apk)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "update.apk")
+	errc := make(chan error, 1)
+	go func() {
+		errc <- downloadUpdate(ctx, srv.URL+"/xiaomu.apk", dest, nil, srv.Client(), allowLocal, maxUpdateBytes)
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("download did not start")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		st, err := os.Stat(dest + ".part")
+		if err == nil && st.Size() >= stop {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("cancelled download did not keep the partial file")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-errc:
+		if err == nil {
+			t.Fatal("cancelled download succeeded")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancel did not stop the download")
+	}
+	part, err := os.ReadFile(dest + ".part")
+	if err != nil || string(part) != apk[:stop] {
+		t.Fatalf("partial = %q, err %v", part, err)
+	}
+	phase.Store(1)
+	if err := downloadUpdate(context.Background(), srv.URL+"/xiaomu.apk", dest, nil, srv.Client(), allowLocal, maxUpdateBytes); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || string(got) != apk {
+		t.Fatalf("file = %q, err %v", got, err)
+	}
+	mu.Lock()
+	if resumeRange != fmt.Sprintf("bytes=%d-", stop) {
+		t.Fatalf("resume range = %q", resumeRange)
+	}
+	mu.Unlock()
+}
+
+func TestDownloadUpdateCompletePartialDoesNotFetchAgain(t *testing.T) {
+	apk := "PK\x03\x04already-complete"
+	var mu sync.Mutex
+	var ranges []string
+	var fullBodies int
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/SHA256SUMS":
+			_, _ = fmt.Fprintf(w, "%x  xiaomu.apk\n", sha256.Sum256([]byte(apk)))
+		case "/xiaomu.apk":
+			mu.Lock()
+			ranges = append(ranges, r.Header.Get("Range"))
+			if r.Header.Get("Range") == "" {
+				fullBodies++
+			}
+			mu.Unlock()
+			if r.Header.Get("Range") != "" {
+				w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+				return
+			}
+			_, _ = w.Write([]byte(apk))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	raw := srv.URL + "/xiaomu.apk?token=secret-token"
+	dest := filepath.Join(t.TempDir(), "update.apk")
+	if err := os.WriteFile(dest+".part", []byte(apk), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dest+".part.id", []byte(canonicalUpdateURL(mustURL(t, raw))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := downloadUpdate(context.Background(), raw, dest, nil, srv.Client(), allowLocal, maxUpdateBytes); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || string(got) != apk {
+		t.Fatalf("file = %q, err %v", got, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if fullBodies != 0 || len(ranges) != 1 || ranges[0] != fmt.Sprintf("bytes=%d-", len(apk)) {
+		t.Fatalf("ranges = %q, full bodies = %d", ranges, fullBodies)
+	}
+}
+
+func TestDownloadUpdateBadPartialRestarts(t *testing.T) {
+	apk := "PK\x03\x04good-apk-body"
+	bad := "PK\x03\x04not-the-release"
+	var mu sync.Mutex
+	var ranges []string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/SHA256SUMS":
+			_, _ = fmt.Fprintf(w, "%x  xiaomu.apk\n", sha256.Sum256([]byte(apk)))
+		case "/xiaomu.apk":
+			mu.Lock()
+			ranges = append(ranges, r.Header.Get("Range"))
+			mu.Unlock()
+			if r.Header.Get("Range") != "" {
+				w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+				return
+			}
+			_, _ = w.Write([]byte(apk))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	raw := srv.URL + "/xiaomu.apk"
+	dest := filepath.Join(t.TempDir(), "update.apk")
+	if err := os.WriteFile(dest+".part", []byte(bad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dest+".part.id", []byte(canonicalUpdateURL(mustURL(t, raw))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := downloadUpdate(context.Background(), raw, dest, nil, srv.Client(), allowLocal, maxUpdateBytes); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || string(got) != apk {
+		t.Fatalf("file = %q, err %v", got, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(ranges) != 2 || ranges[0] == "" || ranges[1] != "" {
+		t.Fatalf("ranges = %q, want a rejected resume and then a full download", ranges)
+	}
+}
+
+func TestDownloadUpdateManifestFailureKeepsPartial(t *testing.T) {
+	prefix := []byte("PK\x03\x04partial-bytes")
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	raw := srv.URL + "/xiaomu.apk"
+	dest := filepath.Join(t.TempDir(), "update.apk")
+	if err := os.WriteFile(dest+".part", prefix, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id := canonicalUpdateURL(mustURL(t, raw))
+	if err := os.WriteFile(dest+".part.id", []byte(id), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := downloadUpdate(context.Background(), raw, dest, nil, srv.Client(), allowLocal, maxUpdateBytes)
+	if !errors.Is(err, ErrUpdateChecksum) {
+		t.Fatalf("err = %v", err)
+	}
+	got, err := os.ReadFile(dest + ".part")
+	if err != nil || string(got) != string(prefix) {
+		t.Fatalf("partial = %q, err %v", got, err)
+	}
+	gotID, err := os.ReadFile(dest + ".part.id")
+	if err != nil || string(gotID) != id {
+		t.Fatalf("identity = %q, err %v", gotID, err)
+	}
+}
+
+func writeAPKRange(w http.ResponseWriter, r *http.Request, apk string) {
+	rg := r.Header.Get("Range")
+	if rg == "" {
+		w.Header().Set("Content-Length", strconv.Itoa(len(apk)))
+		_, _ = w.Write([]byte(apk))
+		return
+	}
+	spec, _, _ := strings.Cut(strings.TrimPrefix(rg, "bytes="), "-")
+	start, err := strconv.ParseInt(spec, 10, 64)
+	if err != nil || start < 0 || start >= int64(len(apk)) {
+		http.Error(w, "bad range", http.StatusBadRequest)
+		return
+	}
+	body := apk[start:]
+	w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, len(apk)-1, len(apk)))
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(http.StatusPartialContent)
+	_, _ = w.Write([]byte(body))
+}
+
+func abortFirstBody(rt http.RoundTripper, n int, path string) http.RoundTripper {
+	var once sync.Once
+	return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		resp, err := rt.RoundTrip(req)
+		if err != nil || resp == nil || req.URL.Path != path {
+			return resp, err
+		}
+		once.Do(func() {
+			resp.Body = &abortRead{ReadCloser: resp.Body, left: n}
+		})
+		return resp, nil
+	})
+}
+
+type abortRead struct {
+	io.ReadCloser
+	left int
+}
+
+func (a *abortRead) Read(p []byte) (int, error) {
+	if a.left <= 0 {
+		return 0, io.ErrUnexpectedEOF
+	}
+	if len(p) > a.left {
+		p = p[:a.left]
+	}
+	n, err := a.ReadCloser.Read(p)
+	if n > 0 {
+		a.left -= n
+	}
+	if err != nil {
+		return n, err
+	}
+	if a.left <= 0 {
+		return n, io.ErrUnexpectedEOF
+	}
+	return n, nil
+}
+
+func mustURL(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
 }
 
 func allowLocal(host string) bool {
