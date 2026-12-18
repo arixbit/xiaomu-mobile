@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/arixbit/xiaomu-mobile/internal/config"
+	"github.com/arixbit/xiaomu-mobile/internal/jarspider"
 	"github.com/arixbit/xiaomu-mobile/internal/mediaserver"
 	"github.com/arixbit/xiaomu-mobile/internal/pan"
 )
@@ -68,12 +69,15 @@ func Classify(err error) Class {
 		return ClassTimeout
 	}
 	var authErr *pan.AuthRequiredError
-	if errors.Is(err, mediaserver.ErrBadLogin) ||
+	if errors.Is(err, jarspider.ErrUntrusted) || errors.Is(err, mediaserver.ErrBadLogin) ||
 		errors.Is(err, mediaserver.ErrUnauthorized) ||
 		errors.As(err, &authErr) {
 		return ClassAuth
 	}
-	if errors.Is(err, mediaserver.ErrDirectPlay) || errors.Is(err, mediaserver.ErrNotVideo) {
+	if errors.Is(err, jarspider.ErrInvalidResponse) {
+		return ClassParse
+	}
+	if errors.Is(err, jarspider.ErrUnsupportedSpider) || errors.Is(err, mediaserver.ErrDirectPlay) || errors.Is(err, mediaserver.ErrNotVideo) {
 		return ClassUnsupported
 	}
 	var jsonSyntax *json.SyntaxError

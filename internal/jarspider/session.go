@@ -2,59 +2,50 @@ package jarspider
 
 import (
 	"context"
-	"crypto/md5"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
-	"os"
-	"path/filepath"
+	"path"
 	"strconv"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/config"
 	"github.com/arixbit/xiaomu-mobile/internal/httpx"
+	"github.com/arixbit/xiaomu-mobile/internal/proxy"
 )
 
-// newBridge is the seam tests replace with a fake.
+// Tests replace only the native bridge, after the regular trust check.
 var newBridge = NewBridge
 
-// Session owns one jar spider instance behind the native bridge. Its
-// methods serialize access: a Spider instance is not thread-safe.
-type Session struct {
-	mu     sync.Mutex
-	bridge Bridge
-	handle string
-	home   catalog.Page
+// OpenContent initializes a trusted spider without requesting a home feed.
+func OpenContent(ctx context.Context, site config.Site, assets string) (*Session, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if site.Kind != config.KindCSP {
+		return nil, fmt.Errorf("jarspider: unsupported site kind %s", site.Kind)
+	}
+	ref := strings.TrimSpace(site.Jar)
+	if ref == "" {
+		return nil, fmt.Errorf("jarspider: 站点没有配置 spider jar")
+	}
+	path, err := fetchJar(ctx, ref, assets)
+	if err != nil {
+		return nil, err
+	}
+	return start(ctx, site, path, newBridge)
 }
 
-// Open downloads (or reuses the cached copy of) the site's spider jar,
-// creates the spider through the bridge and reads its categories.
+// Open additionally reads categories for browsing.
 func Open(ctx context.Context, site config.Site, assets string) (*Session, []catalog.Category, error) {
-	if site.Kind != config.KindCSP {
-		return nil, nil, fmt.Errorf("jarspider: unsupported site kind %s", site.Kind)
-	}
-	jarRef := strings.TrimSpace(site.Jar)
-	if jarRef == "" {
-		return nil, nil, fmt.Errorf("jarspider: 站点没有配置 spider jar")
-	}
-	jarPath, err := fetchJar(ctx, jarRef, assets)
+	s, err := OpenContent(ctx, site, assets)
 	if err != nil {
 		return nil, nil, err
 	}
-	bridge, err := newBridge()
-	if err != nil {
-		return nil, nil, fmt.Errorf("jarspider: 当前平台没有 jar 桥：%w", err)
-	}
-	handle, err := bridge.Create(jarPath, apiClass(site.API), site.Ext)
-	if err != nil {
-		return nil, nil, fmt.Errorf("jarspider: 创建蜘蛛 %s 失败：%w", site.API, err)
-	}
-	s := &Session{bridge: bridge, handle: handle}
+	return s.loadHome(ctx)
+}
+
+func (s *Session) loadHome(ctx context.Context) (*Session, []catalog.Category, error) {
 	raw, err := s.call(ctx, "home", map[string]any{"filter": true})
 	if err != nil {
 		s.Close()
@@ -67,7 +58,7 @@ func Open(ctx context.Context, site config.Site, assets string) (*Session, []cat
 		s.Close()
 		return nil, nil, fmt.Errorf("jarspider: 读取分类失败：%w", err)
 	}
-	if page, err := catalog.DecodePage([]byte(raw), 1); err == nil {
+	if page, err := decodePage(raw, 1); err == nil {
 		s.home = page
 	}
 	return s, doc.Class, nil
@@ -76,32 +67,43 @@ func Open(ctx context.Context, site config.Site, assets string) (*Session, []cat
 // apiClass turns a TVBox api value ("csp_XPath") into the spider class
 // simple name ("XPath"). A value without the prefix is used as-is.
 func apiClass(api string) string {
-	return strings.TrimPrefix(strings.TrimSpace(api), "csp_")
+	// Keep the same class boundary as config.isCSP.
+	api = strings.TrimSpace(api)
+	if i := strings.IndexAny(api, "?#"); i >= 0 {
+		api = api[:i]
+	}
+	name, _, _ := strings.Cut(path.Base(api), ";")
+	return strings.TrimPrefix(name, "csp_")
 }
 
-func (s *Session) call(ctx context.Context, method string, args map[string]any) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
+// Keep the origin through history and poster cache keys. Only the poster
+// downloader unwraps this marker, immediately before the restricted request.
+func posterURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if strings.ContainsAny(raw, "|#") || !httpx.PublicHTTPS(raw) {
+		return ""
 	}
-	raw, err := json.Marshal(args)
-	if err != nil {
-		return "", err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out, err := s.bridge.Call(s.handle, method, string(raw))
-	if err != nil {
-		return "", fmt.Errorf("jarspider: %s 失败：%w", method, err)
-	}
-	return out, nil
+	return "jar+" + raw
 }
 
-// Home returns the recommendations captured at Open.
+func decodePage(raw string, page int) (catalog.Page, error) {
+	out, err := catalog.DecodePage([]byte(raw), page)
+	for i := range out.Videos {
+		out.Videos[i].Pic = posterURL(out.Videos[i].Pic)
+	}
+	return out, err
+}
+
+// Home uses homeVideoContent only if homeContent omitted recommendations.
 func (s *Session) Home(ctx context.Context) (catalog.Page, error) {
-	if err := ctx.Err(); err != nil {
+	if len(s.home.Videos) > 0 {
+		return s.home, ctx.Err()
+	}
+	raw, err := s.call(ctx, "homeVideo", map[string]any{})
+	if err != nil {
 		return catalog.Page{}, err
 	}
-	return s.home, nil
+	return decodePage(raw, 1)
 }
 
 // Category reads one page of a category.
@@ -112,16 +114,31 @@ func (s *Session) Category(ctx context.Context, id string, page int) (catalog.Pa
 	if err != nil {
 		return catalog.Page{}, err
 	}
-	return catalog.DecodePage([]byte(raw), page)
+	return decodePage(raw, page)
 }
 
 // Search searches this site for a title.
 func (s *Session) Search(ctx context.Context, query string, page int) (catalog.Page, error) {
-	raw, err := s.call(ctx, "search", map[string]any{"key": query, "quick": false, "pg": strconv.Itoa(page)})
-	if err != nil {
-		return catalog.Page{}, err
+	search := func(quick bool) (catalog.Page, error) {
+		raw, err := s.call(ctx, "search", map[string]any{"key": query, "quick": quick, "pg": strconv.Itoa(page)})
+		if err != nil {
+			return catalog.Page{}, err
+		}
+		return decodePage(raw, page)
 	}
-	return catalog.DecodePage([]byte(raw), page)
+	out, err := search(false)
+	// Some spiders implement quick search only. Do not replay the first
+	// page on later pages or hide an error behind an empty fallback.
+	if page == 1 && len(out.Videos) == 0 && ctx.Err() == nil && s.life.Err() == nil {
+		quick, quickErr := search(true)
+		if ctx.Err() != nil {
+			return catalog.Page{}, ctx.Err()
+		}
+		if quickErr == nil && len(quick.Videos) > 0 {
+			return quick, nil
+		}
+	}
+	return out, err
 }
 
 // Detail reads every playback source and episode for the chosen video.
@@ -140,85 +157,43 @@ func (s *Session) Detail(ctx context.Context, id string) (catalog.Detail, error)
 	if len(detail.Sources) == 0 {
 		return catalog.Detail{}, fmt.Errorf("此影片没有可播放分集，请换一部影片或站点")
 	}
+	detail.Pic = posterURL(detail.Pic)
 	return detail, nil
 }
 
 // Play reads an episode result; the application resolves pages before playback.
 func (s *Session) Play(ctx context.Context, source string, episode catalog.Episode) (catalog.Playback, error) {
 	raw, err := s.call(ctx, "player", map[string]any{
-		"flag": source, "id": episode.ID, "vipFlags": []string{},
+		"flag": source, "id": episode.ID, "vipFlags": s.flags,
 	})
 	if err != nil {
 		return catalog.Playback{}, err
 	}
-	return catalog.ReadPlayback(raw)
-}
-
-// Close destroys the spider instance.
-func (s *Session) Close() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.handle != "" {
-		_ = s.bridge.Destroy(s.handle)
-		s.handle = ""
+	play, err := catalog.ReadJarPlayback(raw)
+	if err != nil {
+		return catalog.Playback{}, err
 	}
-}
-
-// fetchJar resolves a TVBox spider reference ("<url>;md5;<hex>") to a
-// local file under <assets>/jars, downloading and verifying on first use.
-func fetchJar(ctx context.Context, ref, assets string) (string, error) {
-	rawURL, wantMD5 := ref, ""
-	if i := strings.Index(ref, ";md5;"); i >= 0 {
-		rawURL, wantMD5 = ref[:i], strings.TrimSpace(ref[i+5:])
+	if strings.HasPrefix(play.URL, proxy.SpiderPrefix) {
+		play.Spider = s
 	}
-	if assets == "" {
-		return "", fmt.Errorf("jarspider: 没有可用的缓存目录")
-	}
-	dir := filepath.Join(assets, "jars")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
-	}
-	name := wantMD5
-	if name == "" {
-		sum := md5.Sum([]byte(rawURL))
-		name = hex.EncodeToString(sum[:])
-	}
-	path := filepath.Join(dir, name+".jar")
-	if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
-		if wantMD5 == "" || md5Hex(data) == wantMD5 {
-			return path, nil
+	for _, stream := range play.Streams {
+		if strings.HasPrefix(stream.URL, proxy.SpiderPrefix) {
+			play.Spider = s
+			break
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return "", err
-	}
-	resp, err := httpx.NewClient(60 * time.Second).Do(req)
-	if err != nil {
-		return "", fmt.Errorf("jarspider: 下载 spider jar 失败：%w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("jarspider: 下载 spider jar 失败：HTTP %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
-	if err != nil {
-		return "", err
-	}
-	if wantMD5 != "" && md5Hex(data) != wantMD5 {
-		return "", fmt.Errorf("jarspider: spider jar 校验失败（md5 不符）")
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return "", err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return "", err
-	}
-	return path, nil
+	return play, nil
 }
 
-func md5Hex(data []byte) string {
-	sum := md5.Sum(data)
-	return hex.EncodeToString(sum[:])
+// Proxy dispatches a single request on the same instance as playerContent.
+func (s *Session) Proxy(ctx context.Context, params, headers map[string]string) (proxy.SpiderResponse, error) {
+	raw, err := s.call(ctx, "proxy", map[string]any{"params": params, "headers": headers})
+	if err != nil {
+		return proxy.SpiderResponse{}, err
+	}
+	var resp proxy.SpiderResponse
+	if len(raw) > 12<<20 || json.Unmarshal([]byte(raw), &resp) != nil || resp.Body == nil || len(resp.Body) > 8<<20 || resp.Status < 200 || resp.Status > 599 {
+		return proxy.SpiderResponse{}, fmt.Errorf("%w：代理响应无效或超过 8 MiB", ErrInvalidResponse)
+	}
+	return resp, nil
 }

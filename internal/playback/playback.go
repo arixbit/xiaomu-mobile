@@ -20,6 +20,8 @@ import (
 
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/config"
+	"github.com/arixbit/xiaomu-mobile/internal/danmaku"
+	"github.com/arixbit/xiaomu-mobile/internal/httpx"
 	"github.com/arixbit/xiaomu-mobile/internal/library"
 	"github.com/arixbit/xiaomu-mobile/internal/logging"
 	"github.com/arixbit/xiaomu-mobile/internal/mediaserver"
@@ -88,7 +90,7 @@ func (s *Service) ensureProxy() (*proxy.Proxy, error) {
 	if s.px != nil {
 		return s.px, nil
 	}
-	px, err := proxy.Start(nil)
+	px, err := proxy.StartSessions()
 	if err != nil {
 		return nil, err
 	}
@@ -145,14 +147,15 @@ type EpisodeRequest struct {
 
 // OpenEpisode turns one episode into a playable loopback URL,
 // mirroring the desktop resolvePlay: a pan-link episode resolves
-// through the pan package without opening the site; anything else
+// through the pan package without opening the site. JAR episode IDs
+// are opaque, including IDs containing share links. Everything else
 // goes through library.PlaySite, then Open. Failures are *library
 // Failure values, logged once (docs/logging.md §6).
 func (s *Service) OpenEpisode(ctx context.Context, req EpisodeRequest) (*Opened, error) {
 	start := time.Now()
 	var play catalog.Playback
 	var err error
-	if pan.IsPanLink(req.Episode.ID) {
+	if req.Entry.Site.Kind != config.KindCSP && pan.IsPanLink(req.Episode.ID) {
 		play, err = pan.ResolveEpisode(ctx, req.Episode.ID)
 		if err != nil {
 			return nil, s.fail(ctx, req, err, start)
@@ -199,11 +202,54 @@ func (s *Service) fail(ctx context.Context, req EpisodeRequest, err error, start
 // only ever sees 127.0.0.1. Errors are raw; OpenEpisode is the
 // classified, logged path.
 func (s *Service) Open(ctx context.Context, play catalog.Playback, parsers []config.Parser) (*Opened, error) {
+	// Select a CatVod rendition before resolving it: each choice may be
+	// a parser page, a share, direct media or a callback on the spider.
+	spider := play.Spider
+	defer func() {
+		if spider != nil {
+			spider.Close()
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var streams []catalog.Stream
+	var idx int
+	if play.Jar && len(play.Streams) > 0 {
+		stream, i, _ := pickStream(play, s.quality)
+		streams, idx = play.Streams, i
+		play.URL, play.Headers, play.Streams = stream.URL, stream.Headers, nil
+	}
 	resolved, err := s.resolve(ctx, play, parsers)
 	if err != nil {
 		return nil, err
 	}
-	return s.openResolved(resolved)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	resolved.Jar = play.Jar
+	if play.Jar {
+		resolved.Danmaku = danmaku.JarSource(resolved.Danmaku)
+	}
+	resolved.Spider = nil
+	if strings.HasPrefix(resolved.URL, proxy.SpiderPrefix) {
+		resolved.Spider = spider
+	}
+	opened, err := s.openResolved(ctx, resolved)
+	if err != nil {
+		return nil, err
+	}
+	if resolved.Spider != nil {
+		spider = nil
+	}
+	if streams != nil {
+		opened.Streams, opened.Stream = streams, idx
+	}
+	if err := ctx.Err(); err != nil {
+		opened.Close()
+		return nil, err
+	}
+	return opened, nil
 }
 
 // OpenMedia resolves a media server item and opens the stream through the same
@@ -223,13 +269,21 @@ func (s *Service) OpenMedia(ctx context.Context, session mediaserver.Session, it
 			position = h.Position
 		}
 	}
-	opened, err := s.openResolved(catalog.Playback{URL: play.URL, Headers: play.Headers})
+	opened, err := s.openResolved(ctx, catalog.Playback{URL: play.URL, Headers: play.Headers})
 	return opened, position, err
 }
 
 // resolve mirrors the desktop resolvePlay post-Play steps: pan share
 // expansion, stream passthrough, then page resolution.
 func (s *Service) resolve(ctx context.Context, play catalog.Playback, parsers []config.Parser) (catalog.Playback, error) {
+	if play.Jar {
+		if play.PanShare != "" {
+			return catalog.Playback{}, fmt.Errorf("JAR 暂不支持调用网盘账号")
+		}
+		if !strings.HasPrefix(play.URL, proxy.SpiderPrefix) && !httpx.PublicHTTPS(play.PlayURL+play.URL) {
+			return catalog.Playback{}, httpx.ErrPublicHTTPS
+		}
+	}
 	if play.PanShare != "" {
 		resolved, err := pan.ResolveEpisode(ctx, play.PanShare)
 		if err != nil {
@@ -240,14 +294,20 @@ func (s *Service) resolve(ctx context.Context, play catalog.Playback, parsers []
 		}
 		return resolved, nil
 	}
+	if strings.HasPrefix(play.URL, proxy.SpiderPrefix) || (play.Jar && !play.Parse && !play.JX && play.PlayURL == "") {
+		return play, nil
+	}
 	if len(play.Streams) > 0 {
 		return play, nil
 	}
 	resolver := resolve.Resolver{Parsers: parsers, Sniff: s.sniff}
+	if play.Jar {
+		return resolveJar(ctx, resolver, play)
+	}
 	return resolver.Resolve(ctx, play)
 }
 
-func (s *Service) openResolved(play catalog.Playback) (*Opened, error) {
+func (s *Service) openResolved(ctx context.Context, play catalog.Playback) (*Opened, error) {
 	px, err := s.ensureProxy()
 	if err != nil {
 		return nil, fmt.Errorf("代理启动失败：%w", err)
@@ -259,10 +319,26 @@ func (s *Service) openResolved(play catalog.Playback) (*Opened, error) {
 		cfg = proxy.SessionConfig{URL: stream.URL, Headers: stream.Headers, Filename: stream.Filename}
 		idx, streams = i, play.Streams
 	}
-	if err := checkMediaURL(cfg.URL); err != nil {
+	cfg.ParserHeaders = play.ParserHeaders
+	if play.Jar || play.Spider != nil {
+		cfg.Lifetime = ctx
+	}
+	if play.Spider != nil && strings.HasPrefix(cfg.URL, proxy.SpiderPrefix) {
+		if _, err := proxy.SpiderParams(cfg.URL); err != nil {
+			return nil, err
+		}
+		cfg.Spider = play.Spider
+		cfg.Headers = nil
+		cfg.Filename = "stream"
+	} else if cfg.Lifetime != nil && !httpx.PublicHTTPS(cfg.URL) {
+		return nil, httpx.ErrPublicHTTPS
+	} else if err := checkMediaURL(cfg.URL); err != nil {
 		return nil, err
 	}
 	id, localURL := px.RegisterSession(cfg)
+	if id == "" {
+		return nil, fmt.Errorf("播放代理已关闭")
+	}
 	return &Opened{
 		URL:      localURL,
 		Filename: effectiveFilename(cfg.Filename, cfg.URL),

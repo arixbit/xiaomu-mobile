@@ -107,7 +107,7 @@
 
 欢迎通过 [Issues](https://github.com/arixbit/xiaomu-mobile/issues) 反馈问题，也欢迎提交 PR。报告问题时请写明手机型号、系统版本和复现步骤，省略配置地址、账号和其他凭证。
 
-移动版用 Go 和 [MyGo](https://github.com/egoist/mygo) 构建界面与安装包。iOS 和 Android 优先使用 [mygo-player](https://github.com/arixbit/mygo-player)（libmpv），初始化或打开媒体失败时回退到系统播放器。两种播放器的媒体请求都经本机代理转发。JS 规则由 Goja 执行，Android 的 jar 蜘蛛通过 Kotlin 桥接。
+移动版用 Go 和 [MyGo](https://github.com/egoist/mygo) 构建界面与安装包。iOS 和 Android 优先使用 [mygo-player](https://github.com/arixbit/mygo-player)（libmpv），初始化或打开媒体失败时回退到系统播放器。两种播放器的媒体请求都经本机代理转发。JS 规则由 Goja 执行，Android 的 JAR 蜘蛛通过 Kotlin 桥在隔离服务中运行，仅支持通过宿主 `com.github.catvod.net.OkHttp` 受控访问公网 HTTPS，使用独立网络栈的插件或加固包可能不兼容。
 
 ```sh
 go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.13
@@ -139,7 +139,7 @@ Android 构建需要 SDK、NDK 和 JDK。仓库脚本会应用针对当前 MyGo 
 <details>
 <summary>展开查看详细功能说明</summary>
 
-- **配置与规则**　点播主要使用用户导入的 TVBox 配置。移动版实现了 XML/JSON CMS、drpy2 JS、XBPQ 等规则。Android 已接入 jar 蜘蛛桥，iOS 不支持 jar 蜘蛛。drpy2 和 jar 的可用性取决于具体规则与宿主依赖。
+- **配置与规则**　点播主要使用用户导入的 TVBox 配置。移动版实现了 XML/JSON CMS、drpy2 JS、XBPQ 等规则，drpy2 的可用性取决于具体规则与宿主依赖。在 Android 上使用自备 JAR 前，请到「设置 → 影视源 → 站点」手动校验并授权，刷新后若包内容或声明的校验值发生变化，需重新确认。iOS 不支持 JAR 蜘蛛。
 - **播放与手势**　横拖时先预览目标时间，松手才跳转。左右长按分别临时快进和回退，松手恢复原倍速。横屏打开选集或弹幕设置时，右侧面板与视频并排显示。
 - **弹幕**　可以使用片源提供的弹幕，也可按片名和集数匹配。支持弹幕密度、字号、不透明度、延迟偏移和防挡字幕。也可以配置自己的弹弹play兼容服务。
 - **直播**　支持自备 M3U 和 TXT 频道列表。

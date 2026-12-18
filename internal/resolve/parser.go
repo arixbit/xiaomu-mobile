@@ -18,20 +18,27 @@ func (r Resolver) parse(ctx context.Context, client *http.Client, parser config.
 	if strings.Contains(parser.URL, "{url}") {
 		target = strings.ReplaceAll(parser.URL, "{url}", play.URL)
 	}
-	h := maps.Clone(play.Headers)
-	if h == nil {
-		h = map[string]string{}
+	// An interpolated page URL must never change the configured parser origin.
+	if !sameOrigin(strings.ReplaceAll(parser.URL, "{url}", ""), target) {
+		return catalog.Playback{}, fmt.Errorf("解析器地址无效")
 	}
+	h := headersFor(play.Headers, play.URL, target)
+	// Do not share site cookies with the parser or other parsers.
+	isolated := *client
+	isolated.Jar = nil
+	client = &isolated
 	var ext struct{ Header map[string]string }
 	if json.Unmarshal(parser.Ext, &ext) == nil {
 		maps.Copy(h, ext.Header)
 	}
+	dropForeignReferer(h, target)
 	if parser.Type == 0 {
 		page := catalog.Playback{URL: target, Headers: h, Parse: true}
 		result, err := inspect(ctx, client, page, map[string]bool{}, 0)
 		if err == nil || r.Sniff == nil {
 			return result, err
 		}
+		page.Headers = headersFor(page.Headers, target, "")
 		return r.Sniff(ctx, page)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
@@ -70,6 +77,7 @@ func (r Resolver) parse(ctx context.Context, client *http.Client, parser config.
 	if result.Headers == nil {
 		result.Headers = map[string]string{}
 	}
+	dropForeignReferer(result.Headers, result.URL)
 	if header(result.Headers, "User-Agent") == "" {
 		result.Headers["User-Agent"] = UserAgent
 	}

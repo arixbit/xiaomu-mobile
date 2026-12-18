@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/danmaku"
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
 	"github.com/arixbit/xiaomu-mobile/internal/iptv"
+	"github.com/arixbit/xiaomu-mobile/internal/jarspider"
 	"github.com/arixbit/xiaomu-mobile/internal/library"
 	"github.com/arixbit/xiaomu-mobile/internal/pan"
 	"github.com/arixbit/xiaomu-mobile/internal/playback"
@@ -191,12 +193,53 @@ func TestFailureText(t *testing.T) {
 		library.ClassUnsupported, library.ClassAuth, library.ClassPlatform,
 		library.ClassNone,
 	} {
-		if got := failureText(&library.Failure{Class: class, Err: errors.New("boom")}); got == "" {
+		got := failureText(&library.Failure{Class: class, Err: errors.New("raw-secret-boom")})
+		if got == "" {
 			t.Errorf("class %q: empty text", class)
+		}
+		if got == "raw-secret-boom" {
+			t.Errorf("class %q leaked raw error", class)
 		}
 	}
 	if got := failureText(nil); got != "" {
 		t.Errorf("nil failure = %q", got)
+	}
+	untrusted := &library.Failure{Class: library.ClassAuth, Err: jarspider.ErrUntrusted}
+	if got := failureText(untrusted); got != jarUntrustedText {
+		t.Errorf("untrusted failure = %q, want %q", got, jarUntrustedText)
+	}
+	if got := detailErrorText(untrusted); got != jarUntrustedText {
+		t.Errorf("detail untrusted = %q, want %q", got, jarUntrustedText)
+	}
+	if got := playerErrorText(untrusted); got != jarUntrustedText {
+		t.Errorf("player untrusted = %q, want %q", got, jarUntrustedText)
+	}
+	if got := playerErrorText(jarspider.ErrUntrusted); got != jarUntrustedText {
+		t.Errorf("direct untrusted = %q, want %q", got, jarUntrustedText)
+	}
+	nativeErr := &library.Failure{
+		Class: library.ClassUnsupported,
+		Err:   fmt.Errorf("dlopen libfoo.so failed: %w", errors.Join(jarspider.ErrNativeLibrary, jarspider.ErrUnsupportedSpider)),
+	}
+	if got := searchGroupOf(library.SiteResult{Failure: nativeErr}).Failure; got != jarNativeLibraryText {
+		t.Errorf("search native library = %q, want %q", got, jarNativeLibraryText)
+	}
+	if got := detailErrorText(nativeErr); got != jarNativeLibraryText {
+		t.Errorf("detail native library = %q, want %q", got, jarNativeLibraryText)
+	}
+	compatErr := &library.Failure{
+		Class: library.ClassUnsupported,
+		Err:   fmt.Errorf("NoClassDefFoundError okhttp: %w", jarspider.ErrUnsupportedSpider),
+	}
+	if got := searchGroupOf(library.SiteResult{Failure: compatErr}).Failure; got != jarUnsupportedSpiderText {
+		t.Errorf("search unsupported spider = %q, want %q", got, jarUnsupportedSpiderText)
+	}
+	if got := detailErrorText(compatErr); got != jarUnsupportedSpiderText {
+		t.Errorf("detail unsupported spider = %q, want %q", got, jarUnsupportedSpiderText)
+	}
+	nonJar := &library.Failure{Class: library.ClassUnsupported, Err: errors.New("raw-python-detail")}
+	if got := failureText(nonJar); got != failureClassTexts[library.ClassUnsupported] {
+		t.Errorf("non-jar unsupported = %q, want %q", got, failureClassTexts[library.ClassUnsupported])
 	}
 }
 

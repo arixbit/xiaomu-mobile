@@ -63,8 +63,8 @@
 | `type` | INTEGER | `Site.Type`（0/1/3…） |
 | `kind` | TEXT | `Site.Kind`（xml/json/drpy2/xbpq/…，见源接口文档第 3 节） |
 | `api` | TEXT | 已解析的绝对地址（相对路径已按配置 URL 解完） |
-| `ext` | TEXT | `Site.Ext` 原样 |
-| `jar` | TEXT | `Site.Jar`（仅记录，不下载——iOS 显示平台不支持的依据） |
+| `ext` | TEXT | CSP 的非空初始化参数用 SHA-256 标识，其他站点仍用原值 |
+| `jar` | TEXT | 新导入的非空 JAR 地址用 SHA-256 标识，原值随加密快照恢复 |
 | `searchable` | INTEGER 0/1 | `Site.SearchEnabled()` 的结果 |
 | `enabled` | INTEGER 0/1 | 用户启停（默认 1） |
 | `missing` | INTEGER 0/1 | 配置更新后已消失的站点标记（默认 0；见下） |
@@ -176,6 +176,15 @@ UNIQUE(`config_id`, `site_key`, `api`, `ext`)——与桌面 `Entry.Key()` 同�
   网盘临时目录名（`TempDirName`）；
 - 界面：主题（v1 只有深色，键预留）、继续观看条数；
 - 字幕：ASSRT token **不进此表**（是凭证，进 Secrets，见第 4 节；桌面 `subtitle.Client.ASSRTToken`）。
+
+点播配置的内部缓存用 `config.playback.<配置 ID>`，与站点同事务刷新、删除。
+全局 spider、站点 JAR、CSP 初始化参数、parses、flags 用 AES-256-GCM 加密，
+密钥存 Secrets 的 `config.playback.key.v1`。快照不可读时仍可读取普通站点。文件库禁用临时密钥，无法加密或验证原快照时，带播放元数据的刷新报错并回滚。
+CSP 新历史键使用初始化参数摘要，旧键仍可查回。以上缓存不进备份。
+
+Android 仅在用户主动准备时下载或刷新，私有目录 `assets/jars/` 下保存只读包，
+`index.json` 记录地址及引用的摘要、包 SHA-256 和授权状态。换包后须重新确认，
+执行前复核本地文件。MD5 仅校验下载内容。换包提交索引后，旧包等最后一个地址和会话释放再回收。
 
 ### 2.8 `source_stats` 源测速/记忆表
 

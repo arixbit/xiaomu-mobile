@@ -15,9 +15,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -25,6 +27,9 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/app"
+	"github.com/arixbit/xiaomu-mobile/internal/config"
+	"github.com/arixbit/xiaomu-mobile/internal/jarspider"
+	"github.com/arixbit/xiaomu-mobile/internal/library"
 	"github.com/arixbit/xiaomu-mobile/internal/logging"
 	"github.com/arixbit/xiaomu-mobile/internal/pan"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
@@ -79,8 +84,14 @@ type settingsState struct {
 	liveBusy          bool
 	confirmLiveDelete int64
 	sitesFor          int64 // expanded config id; 0 = none
+	sitesSeq          int
 	sites             []store.Site
 	sitesLoading      bool
+	siteWriting       map[int64]bool
+	jarTrusted        map[string]bool
+	jarTrustSeq       int
+	jarTrustDirty     bool
+	jarAuth           *jarAuthState
 	confirmDelete     int64 // config id armed for delete; 0 = none
 
 	pan []app.PanProviderState
@@ -149,9 +160,13 @@ func (s *shell) loadSettings() {
 }
 
 func (s *shell) reloadConfigs() {
+	s.reloadConfigsWithCtx(nil)
+}
+
+func (s *shell) reloadConfigsWithCtx(c *ui.Context) {
 	go logging.Guard("reloadConfigs", func() {
 		configs, counts, err := s.fetchConfigsWithCounts()
-		s.update(func() {
+		s.postUI(c, func() {
 			if err == nil {
 				s.settings.configs = configRowsOf(configs)
 				s.settings.siteCounts = counts
@@ -365,7 +380,7 @@ func panSummaryText(states []app.PanProviderState) string {
 // --- Source settings sheets ---
 
 func (s *shell) sourcesSheet() {
-	s.sheetShell("管理影视源", func() { s.settings.sheet = setSheetNone }, func() {
+	s.sheetShell("管理影视源", s.closeSourcesSheet, func() {
 		if s.settings.notice != "" {
 			ui.Text(s.settings.notice).Style(style.FontSize(13), style.TextColor(colAccentLt))
 		}
@@ -380,10 +395,16 @@ func (s *shell) sourcesSheet() {
 			s.configOptRow(row)
 		}
 		accentButton("＋ 导入配置").OnClick(s.action(func() {
+			s.cancelJarAuth()
 			s.settings.notice = ""
 			s.settings.sheet = setSheetImport
 		}))
 	})
+}
+
+func (s *shell) closeSourcesSheet() {
+	s.cancelJarAuth()
+	s.settings.sheet = setSheetNone
 }
 
 func (s *shell) liveSourcesSheet() {
@@ -500,7 +521,7 @@ func (s *shell) configOptRow(row configRow) {
 				sitesLabel = "站点 ⌄"
 			}
 			ui.Text(sitesLabel).Style(style.FontSize(12), style.TextColor(colMuted), style.Padding(4, 2)).OnClick(s.action(func() {
-				s.toggleSites(row.ID)
+				s.toggleSitesWithCtx(ui.Current(), row.ID)
 			}))
 		})
 		if s.settings.sitesFor == row.ID {
@@ -561,26 +582,38 @@ func (s *shell) startImport() {
 	if raw == "" || s.settings.importing {
 		return
 	}
+	s.cancelJarAuth()
 	s.settings.importing = true
 	s.settings.notice = ""
 	go logging.Guard("startImport", func() {
 		_, err := s.svc.ImportConfig(context.Background(), raw, true)
-		s.update(func() {
-			s.settings.importing = false
-			if err != nil {
-				s.settings.notice = importErrorText(err)
-				return
-			}
-			s.settings.importURL = ""
-			s.settings.sheet = setSheetSources
-			s.settings.notice = "导入成功，已设为当前配置"
-			s.reloadConfigs()
-			s.loadContinueWatching()
-		})
+		s.update(func() { s.finishImport(nil, err) })
 	})
 }
 
+func (s *shell) finishImport(c *ui.Context, err error) {
+	s.settings.importing = false
+	s.cancelJarAuth()
+	if s.settings.sitesFor != 0 {
+		s.loadSitesWithCtx(c, s.settings.sitesFor)
+	} else {
+		s.settings.sitesSeq++
+		s.settings.sites = nil
+		s.settings.jarTrusted = nil
+	}
+	s.reloadConfigsWithCtx(c)
+	s.loadContinueWatching()
+	if err != nil {
+		s.settings.notice = importErrorText(err)
+		return
+	}
+	s.settings.importURL = ""
+	s.settings.sheet = setSheetSources
+	s.settings.notice = "导入成功，已设为当前配置"
+}
+
 func (s *shell) switchConfig(id int64) {
+	s.cancelJarAuth()
 	go logging.Guard("switchConfig", func() {
 		err := s.svc.SwitchConfig(id)
 		s.update(func() {
@@ -596,6 +629,7 @@ func (s *shell) switchConfig(id int64) {
 }
 
 func (s *shell) refreshConfig(id int64) {
+	s.cancelJarAuth()
 	s.settings.notice = "正在刷新…"
 	go logging.Guard("refreshConfig", func() {
 		err := s.svc.RefreshConfig(context.Background(), id)
@@ -620,6 +654,7 @@ func (s *shell) deleteConfig(id int64) {
 		return
 	}
 	s.settings.confirmDelete = 0
+	s.cancelJarAuth()
 	go logging.Guard("deleteConfig", func() {
 		err := s.svc.DeleteConfig(id)
 		s.update(func() {
@@ -629,8 +664,10 @@ func (s *shell) deleteConfig(id int64) {
 			}
 			s.settings.notice = "已删除配置（重新导入同一地址可恢复）"
 			if s.settings.sitesFor == id {
+				s.settings.sitesSeq++
 				s.settings.sitesFor = 0
 				s.settings.sites = nil
+				s.settings.jarTrusted = nil
 			}
 			s.reloadConfigs()
 			s.loadContinueWatching()
@@ -639,30 +676,495 @@ func (s *shell) deleteConfig(id int64) {
 }
 
 func (s *shell) toggleSites(configID int64) {
+	s.toggleSitesWithCtx(nil, configID)
+}
+
+func (s *shell) toggleSitesWithCtx(c *ui.Context, configID int64) {
+	s.cancelJarAuth()
 	if s.settings.sitesFor == configID {
+		s.settings.sitesSeq++
 		s.settings.sitesFor = 0
 		s.settings.sites = nil
+		s.settings.jarTrusted = nil
 		return
 	}
 	s.settings.sitesFor = configID
-	s.loadSites(configID)
+	s.loadSitesWithCtx(c, configID)
 }
 
 func (s *shell) loadSites(configID int64) {
+	s.loadSitesWithCtx(nil, configID)
+}
+
+func (s *shell) loadSitesWithCtx(c *ui.Context, configID int64) {
+	s.cancelJarAuth()
+	s.settings.sitesSeq++
+	s.settings.jarTrustSeq++
+	s.settings.jarTrustDirty = false
+	seq := s.settings.sitesSeq
+	if s.svc == nil {
+		return
+	}
 	s.settings.sitesLoading = true
 	s.settings.sites = nil
+	s.settings.jarTrusted = nil
+	platform := jarPlatform()
+	trustedFn := jarTrustedCheck
 	go logging.Guard("loadSites", func() {
 		sites, err := s.svc.Sites(configID)
-		s.update(func() {
-			if s.settings.sitesFor != configID {
+		var trusted map[string]bool
+		if err == nil && platform == "android" {
+			trusted = s.readJarTrustWith(trustedFn, uniqueJarRefs(sites))
+		}
+		s.postUI(c, func() {
+			if s.settings.sitesFor != configID || s.settings.sitesSeq != seq {
 				return
 			}
 			s.settings.sitesLoading = false
 			if err == nil {
 				s.settings.sites = sites
+				s.settings.jarTrusted = trusted
+				s.settings.jarTrustSeq++
+				if s.settings.jarTrustDirty {
+					s.settings.jarTrustDirty = false
+					s.refreshCurrentJarTrust(c)
+				}
 			}
 		})
 	})
+}
+
+type jarAuthState struct {
+	configID  int64
+	sitesSeq  int
+	siteID    int64
+	siteKey   string
+	ref       string
+	checkOnly bool
+	preparing bool
+	trusting  bool
+	digest    string
+	err       string
+	ctx       context.Context
+	cancel    context.CancelFunc
+}
+
+func (a *jarAuthState) matchesSite(site store.Site) bool {
+	if a == nil || a.ref != site.Jar {
+		return false
+	}
+	if a.siteID != 0 || site.ID != 0 {
+		return a.siteID == site.ID
+	}
+	return a.siteKey == site.SiteKey
+}
+
+var (
+	jarPlatform       = library.CurrentPlatform
+	jarPrepareTimeout = 60 * time.Second
+	jarTrustedCheck   = func(svc *app.Service, ref string) bool { return svc != nil && svc.JarTrusted(ref) }
+	jarPrepareCall    = func(svc *app.Service, ctx context.Context, ref string) (string, error) {
+		if svc == nil {
+			return "", errors.New("服务尚未就绪")
+		}
+		return svc.PrepareJar(ctx, ref)
+	}
+	jarTrustCall = func(svc *app.Service, ref, digest string) error {
+		if svc == nil {
+			return errors.New("服务尚未就绪")
+		}
+		return svc.TrustJar(ref, digest)
+	}
+	setSiteEnabledCall = func(svc *app.Service, id int64, enabled bool) error {
+		if svc == nil {
+			return nil
+		}
+		return svc.SetSiteEnabled(id, enabled)
+	}
+)
+
+func (s *shell) postUI(c *ui.Context, fn func()) {
+	if s.win != nil {
+		s.win.Update(s.action(fn))
+		return
+	}
+	if c != nil {
+		c.Post(s.action(fn))
+		return
+	}
+	fn()
+}
+
+func isJarSite(site store.Site) bool {
+	return site.Kind == string(config.KindCSP)
+}
+
+func jarUnsupportedText(platform string) string {
+	if platform == "ios" {
+		return "iOS 不支持 JAR 源"
+	}
+	return "当前平台不支持 JAR 源"
+}
+
+func uniqueJarRefs(sites []store.Site) []string {
+	seen := map[string]struct{}{}
+	refs := make([]string, 0)
+	for _, site := range sites {
+		if !isJarSite(site) || strings.TrimSpace(site.Jar) == "" {
+			continue
+		}
+		if _, ok := seen[site.Jar]; ok {
+			continue
+		}
+		seen[site.Jar] = struct{}{}
+		refs = append(refs, site.Jar)
+	}
+	return refs
+}
+
+func (s *shell) readJarTrustWith(check func(*app.Service, string) bool, refs []string) map[string]bool {
+	trusted := make(map[string]bool, len(refs))
+	for _, ref := range refs {
+		if strings.TrimSpace(ref) == "" {
+			continue
+		}
+		trusted[ref] = check(s.svc, ref)
+	}
+	return trusted
+}
+
+// jarSourceSummary shows only safe origin info (scheme + host and optional
+// .jar/.dex basename). Userinfo, query parameters, fragments, declared hashes
+// and intermediate path segments are stripped so credentials never leak.
+func jarSourceSummary(ref string) string {
+	raw, _, _ := strings.Cut(strings.TrimSpace(ref), ";")
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return "未知来源"
+	}
+	summary := u.Scheme + "://" + u.Host
+	base := path.Base(u.Path)
+	lower := strings.ToLower(base)
+	if base != "" && base != "." && base != "/" && len(base) <= 64 &&
+		!strings.ContainsAny(base, "?#&=@") &&
+		(strings.HasSuffix(lower, ".jar") || strings.HasSuffix(lower, ".dex")) {
+		summary += " · " + base
+	}
+	return summary
+}
+
+func formatJarDigest(digest string) string {
+	d := strings.ToLower(strings.TrimSpace(digest))
+	if len(d) != 64 {
+		return d
+	}
+	return strings.Join([]string{d[0:8], d[8:16], d[16:24], d[24:32]}, " ") + "\n" +
+		strings.Join([]string{d[32:40], d[40:48], d[48:56], d[56:64]}, " ")
+}
+
+func jarErrorText(err error, platform string) string {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return ""
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "准备 JAR 超时，请检查网络后重试"
+	}
+	if errors.Is(err, jarspider.ErrUntrusted) {
+		return "JAR 状态已变化，请重新准备后再确认"
+	}
+	if errors.Is(err, errors.ErrUnsupported) || library.Classify(err) == library.ClassPlatform {
+		return jarUnsupportedText(platform)
+	}
+	msg := err.Error()
+	switch msg {
+	case "JAR 地址无效",
+		"JAR MD5 格式无效",
+		"JAR MD5 校验失败",
+		"不是有效的 Android DEX 包",
+		"该 JAR 正在刷新，请稍后重试",
+		"JAR 缓存不可用，请重新准备",
+		"下载 JAR 失败":
+		return msg
+	}
+	if code, ok := strings.CutPrefix(msg, "下载 JAR 失败（HTTP "); ok {
+		if code, ok := strings.CutSuffix(code, "）"); ok && isAllDigits(code) {
+			return msg
+		}
+	}
+	return "准备 JAR 失败，请检查网络或配置后重试"
+}
+
+func (s *shell) cancelJarAuth() {
+	if s.settings.jarAuth == nil {
+		return
+	}
+	if s.settings.jarAuth.cancel != nil {
+		s.settings.jarAuth.cancel()
+		s.settings.jarAuth.cancel = nil
+	}
+	s.settings.jarAuth = nil
+}
+
+func (s *shell) startJarPrepare(c *ui.Context, configID int64, site store.Site, checkOnly bool) {
+	if jarPlatform() != "android" || !isJarSite(site) || strings.TrimSpace(site.Jar) == "" {
+		return
+	}
+	if s.settings.jarAuth != nil && s.settings.jarAuth.trusting {
+		return
+	}
+	s.cancelJarAuth()
+	ctx, cancel := context.WithTimeout(context.Background(), jarPrepareTimeout)
+	auth := &jarAuthState{
+		configID:  configID,
+		sitesSeq:  s.settings.sitesSeq,
+		siteID:    site.ID,
+		siteKey:   site.SiteKey,
+		ref:       site.Jar,
+		checkOnly: checkOnly,
+		preparing: true,
+		ctx:       ctx,
+		cancel:    cancel,
+	}
+	s.settings.jarAuth = auth
+	s.settings.notice = ""
+	ref := site.Jar
+	prepareFn := jarPrepareCall
+	trustedFn := jarTrustedCheck
+	go logging.Guard("prepareJar", func() {
+		digest, err := prepareFn(s.svc, ctx, ref)
+		refTrusted := err == nil && trustedFn(s.svc, ref)
+		s.postUI(c, func() {
+			s.finishJarPrepare(c, auth, ctx, digest, refTrusted, err)
+		})
+	})
+}
+
+func (s *shell) refreshCurrentJarTrust(c *ui.Context) {
+	if jarPlatform() != "android" || s.settings.sitesFor == 0 {
+		return
+	}
+	if s.settings.sitesLoading {
+		s.settings.jarTrustDirty = true
+		return
+	}
+	configID, sitesSeq := s.settings.sitesFor, s.settings.sitesSeq
+	refs := uniqueJarRefs(s.settings.sites)
+	if len(refs) == 0 {
+		return
+	}
+	s.settings.jarTrustSeq++
+	trustSeq := s.settings.jarTrustSeq
+	trustedFn := jarTrustedCheck
+	go logging.Guard("refreshJarTrust", func() {
+		trusted := s.readJarTrustWith(trustedFn, refs)
+		s.postUI(c, func() {
+			if s.settings.sitesFor != configID || s.settings.sitesSeq != sitesSeq || s.settings.jarTrustSeq != trustSeq {
+				return
+			}
+			s.settings.jarTrusted = trusted
+		})
+	})
+}
+
+func (s *shell) finishJarPrepare(c *ui.Context, auth *jarAuthState, ctx context.Context, digest string, refTrusted bool, err error) {
+	s.refreshCurrentJarTrust(c)
+	current := s.settings.jarAuth == auth && auth.ctx == ctx &&
+		s.settings.sheet == setSheetSources && s.settings.sitesFor == auth.configID &&
+		s.settings.sitesSeq == auth.sitesSeq
+	if !current {
+		return
+	}
+	if auth.cancel != nil {
+		auth.cancel()
+		auth.cancel = nil
+	}
+	auth.preparing = false
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			s.settings.jarAuth = nil
+			return
+		}
+		auth.err = jarErrorText(err, jarPlatform())
+		return
+	}
+	if refTrusted {
+		s.settings.jarAuth = nil
+		if auth.checkOnly {
+			s.settings.notice = "JAR 包内容未变化，无需重新授权"
+		} else {
+			s.settings.notice = "该 JAR 包内容与已授权包一致，已生效"
+		}
+		return
+	}
+	auth.digest = digest
+	auth.err = ""
+}
+
+func (s *shell) confirmJarTrust(c *ui.Context) {
+	auth := s.settings.jarAuth
+	if auth == nil || auth.preparing || auth.trusting || auth.digest == "" || auth.ref == "" ||
+		s.settings.sheet != setSheetSources || s.settings.sitesFor != auth.configID ||
+		s.settings.sitesSeq != auth.sitesSeq {
+		return
+	}
+	auth.trusting = true
+	auth.err = ""
+	ref, digest := auth.ref, auth.digest
+	trustFn := jarTrustCall
+	go logging.Guard("trustJar", func() {
+		err := trustFn(s.svc, ref, digest)
+		s.postUI(c, func() {
+			s.finishJarTrust(c, auth, err)
+		})
+	})
+}
+
+func (s *shell) finishJarTrust(c *ui.Context, auth *jarAuthState, err error) {
+	s.refreshCurrentJarTrust(c)
+	current := s.settings.jarAuth == auth &&
+		s.settings.sheet == setSheetSources && s.settings.sitesFor == auth.configID &&
+		s.settings.sitesSeq == auth.sitesSeq
+	if !current {
+		return
+	}
+	auth.trusting = false
+	if err != nil {
+		if errors.Is(err, jarspider.ErrUntrusted) {
+			auth.digest = ""
+		}
+		auth.err = jarErrorText(err, jarPlatform())
+		return
+	}
+	s.settings.jarAuth = nil
+	s.settings.notice = "已信任该 JAR 包"
+}
+
+func jarBadge(supported bool) {
+	fg, bg, brd := colMuted, colFlat2, colLine
+	if supported {
+		fg, bg, brd = colAccentLt, colAccentSft, colAccentBrd
+	}
+	ui.Text("JAR").Style(
+		style.FontSize(10), style.FontWeight(style.Bold),
+		style.TextColor(fg), style.Background(bg),
+		style.BorderWidth(1), style.BorderColor(brd),
+		style.Radius(6), style.Padding(1, 5), style.NoShrink(true),
+	)
+}
+
+func (s *shell) jarAuthCard(configID int64, site store.Site, auth *jarAuthState) {
+	ui.Column().Style(
+		style.Width(style.Fill), style.Background(colFlat2),
+		style.BorderWidth(1), style.BorderColor(colLine),
+		style.Radius(14), style.Padding(12, 12), style.Margin(4, 4, 8, 4), style.Gap(8),
+	).Children(func() {
+		source := "来源：" + jarSourceSummary(auth.ref)
+		switch {
+		case auth.preparing:
+			title := "正在下载并校验 JAR 包…"
+			if auth.checkOnly {
+				title = "正在检查 JAR 更新…"
+			}
+			ui.Text(title).Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(colText))
+			ui.Text(source).Style(style.FontSize(12), style.TextColor(colMuted), style.MaxLines(2))
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+				chip("取消", false).Role(ui.RoleButton).OnClick(s.action(s.cancelJarAuth))
+			})
+		case auth.digest != "":
+			title := "确认信任此 JAR 包"
+			if auth.checkOnly {
+				title = "JAR 包内容已更新，请重新确认信任"
+			}
+			ui.Text(title).Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(colText))
+			ui.Text("该 JAR 为第三方可执行代码。确认后，使用同一包且已启用的站点才能运行。请核对来源与摘要：").
+				Style(style.FontSize(12), style.TextColor(colMuted), style.LineHeight(1.4))
+			ui.Text(source).Style(style.FontSize(12), style.TextColor(colText), style.MaxLines(2))
+			ui.Column().Style(
+				style.Width(style.Fill), style.Background(colFlat),
+				style.BorderWidth(1), style.BorderColor(colLineSoft),
+				style.Radius(8), style.Padding(8, 10), style.Gap(2),
+			).Children(func() {
+				ui.Text("SHA-256 摘要").Style(style.FontSize(11), style.TextColor(colMuted))
+				ui.Text(formatJarDigest(auth.digest)).Style(style.FontSize(11), style.TextColor(colText), style.LineHeight(1.4))
+			})
+			if auth.err != "" {
+				ui.Text(auth.err).Style(style.FontSize(12), style.TextColor(colAccentLt))
+			}
+			confirmLabel := "同意并信任"
+			if auth.trusting {
+				confirmLabel = "正在确认…"
+			}
+			ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(8)).Children(func() {
+				chip(confirmLabel, true).Role(ui.RoleButton).Disabled(auth.trusting).OnClick(s.action(func() {
+					s.confirmJarTrust(ui.Current())
+				}))
+				chip("取消", false).Role(ui.RoleButton).Disabled(auth.trusting).OnClick(s.action(s.cancelJarAuth))
+			})
+		case auth.err != "":
+			ui.Text(auth.err).Style(style.FontSize(12), style.TextColor(colAccentLt))
+			ui.Text(source).Style(style.FontSize(11), style.TextColor(colMuted), style.MaxLines(2))
+			ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(8)).Children(func() {
+				checkOnly := auth.checkOnly
+				chip("重试", true).Role(ui.RoleButton).OnClick(s.action(func() {
+					s.startJarPrepare(ui.Current(), configID, site, checkOnly)
+				}))
+				chip("关闭", false).Role(ui.RoleButton).OnClick(s.action(s.cancelJarAuth))
+			})
+		}
+	})
+}
+
+func (s *shell) toggleSiteEnabled(c *ui.Context, configID, siteID int64) {
+	if s.settings.sitesFor != configID || s.settings.siteWriting[siteID] {
+		return
+	}
+	idx := -1
+	for i := range s.settings.sites {
+		if s.settings.sites[i].ID == siteID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return
+	}
+	prev := s.settings.sites[idx].Enabled
+	next := !prev
+	seq := s.settings.sitesSeq
+	s.settings.sites[idx].Enabled = next
+	if s.settings.siteWriting == nil {
+		s.settings.siteWriting = map[int64]bool{}
+	}
+	s.settings.siteWriting[siteID] = true
+	writeFn := setSiteEnabledCall
+	go logging.Guard("setSiteEnabled", func() {
+		err := writeFn(s.svc, siteID, next)
+		s.postUI(c, func() {
+			delete(s.settings.siteWriting, siteID)
+			if err != nil {
+				if s.settings.sitesFor == configID && s.settings.sitesSeq == seq {
+					for i := range s.settings.sites {
+						if s.settings.sites[i].ID == siteID {
+							s.settings.sites[i].Enabled = prev
+							break
+						}
+					}
+				}
+				if s.settings.sheet == setSheetSources {
+					s.settings.notice = "更新站点状态失败，请稍后重试"
+				}
+			}
+			if s.settings.sitesFor == configID && s.settings.sitesSeq != seq {
+				s.loadSitesWithCtx(c, configID)
+			}
+		})
+	})
+}
+
+func (s *shell) siteSwitchControl(configID int64, site store.Site) {
+	switchControl(site.Enabled).Disabled(s.settings.siteWriting[site.ID]).OnClick(s.action(func() {
+		s.toggleSiteEnabled(ui.Current(), configID, site.ID)
+	}))
 }
 
 func (s *shell) sitesList(configID int64) {
@@ -674,26 +1176,80 @@ func (s *shell) sitesList(configID int64) {
 		ui.Text("这个配置里没有站点").Style(style.FontSize(13), style.TextColor(colMuted), style.Padding(6, 4))
 		return
 	}
+	platform := jarPlatform()
 	for i := range s.settings.sites {
-		site := &s.settings.sites[i]
-		ui.Row().Key(i).Style(style.Width(style.Fill), style.Padding(5, 4), style.Gap(8), style.Align(style.Center)).Children(func() {
-			name := site.Name
-			if name == "" {
-				name = site.SiteKey
+		site := s.settings.sites[i]
+		name := site.Name
+		if name == "" {
+			name = site.SiteKey
+		}
+		nameColor := colText
+		if site.Missing {
+			nameColor = colFaint
+		}
+		if !isJarSite(site) {
+			ui.Row().Key(i).Style(style.Width(style.Fill), style.Padding(5, 4), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Text(name).Style(style.FontSize(14), style.TextColor(nameColor), style.SingleLine(true), style.MaxLines(1), style.Grow(1), style.Basis(0))
+				if site.Missing {
+					ui.Text("已消失").Style(style.FontSize(12), style.TextColor(colFaint), style.NoShrink(true))
+				}
+				s.siteSwitchControl(configID, site)
+			})
+			continue
+		}
+		android := platform == "android"
+		trusted := android && s.settings.jarTrusted[site.Jar]
+		auth := s.settings.jarAuth
+		hasRef := strings.TrimSpace(site.Jar) != ""
+		ui.Column().Key(i).Style(style.Width(style.Fill)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Padding(6, 4), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+						ui.Text(name).Style(style.FontSize(14), style.TextColor(nameColor), style.SingleLine(true), style.MaxLines(1), style.Shrink(1), style.MinWidth(0))
+						jarBadge(android)
+					})
+					switch {
+					case !android:
+						ui.Text(jarUnsupportedText(platform)).Style(style.FontSize(11), style.TextColor(colMuted), style.SingleLine(true), style.MaxLines(1))
+					case site.Missing:
+					case !hasRef:
+						ui.Text("缺少 JAR 地址，请先刷新配置").Style(style.FontSize(11), style.TextColor(colMuted), style.SingleLine(true), style.MaxLines(1))
+					default:
+						statusText, statusColor := "未授权", colAccentLt
+						if trusted {
+							statusText, statusColor = "已授权", colOK
+						}
+						ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+							ui.Text(statusText).Style(style.FontSize(11), style.TextColor(statusColor), style.NoShrink(true))
+							ui.Text(jarSourceSummary(site.Jar)).Style(style.FontSize(11), style.TextColor(colMuted), style.SingleLine(true), style.MaxLines(1), style.Grow(1), style.Basis(0), style.MinWidth(0))
+						})
+					}
+				})
+				if site.Missing {
+					ui.Text("已消失").Style(style.FontSize(12), style.TextColor(colFaint), style.NoShrink(true))
+				} else if android && hasRef {
+					sameBusy := auth != nil && auth.ref == site.Jar && (auth.preparing || auth.trusting)
+					anyTrusting := auth != nil && auth.trusting
+					switch {
+					case sameBusy && auth.trusting:
+						chip("确认中…", false).Disabled(true)
+					case sameBusy:
+						chip("准备中…", false).Disabled(true)
+					case trusted:
+						chip("检查更新", false).Role(ui.RoleButton).Disabled(anyTrusting).OnClick(s.action(func() {
+							s.startJarPrepare(ui.Current(), configID, site, true)
+						}))
+					default:
+						chip("授权", true).Role(ui.RoleButton).Disabled(anyTrusting).OnClick(s.action(func() {
+							s.startJarPrepare(ui.Current(), configID, site, false)
+						}))
+					}
+				}
+				s.siteSwitchControl(configID, site)
+			})
+			if android && auth != nil && auth.configID == configID && auth.matchesSite(site) {
+				s.jarAuthCard(configID, site, auth)
 			}
-			nameColor := colText
-			if site.Missing {
-				nameColor = colFaint
-			}
-			ui.Text(name).Style(style.FontSize(14), style.TextColor(nameColor), style.SingleLine(true), style.MaxLines(1), style.Grow(1), style.Basis(0))
-			if site.Missing {
-				ui.Text("已消失").Style(style.FontSize(12), style.TextColor(colFaint), style.NoShrink(true))
-			}
-			switchControl(site.Enabled).OnClick(s.action(func() {
-				site.Enabled = !site.Enabled
-				id, enabled := site.ID, site.Enabled
-				go logging.Guard("setSiteEnabled", func() { _ = s.svc.SetSiteEnabled(id, enabled) })
-			}))
 		})
 	}
 }

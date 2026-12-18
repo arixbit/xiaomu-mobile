@@ -40,21 +40,24 @@ type cachedPlaylist struct {
 
 var errUpstreamTimeout = errors.New("媒体服务器超过 30 秒未响应")
 
-var uriAttr = regexp.MustCompile(`URI="([^"]*)"`)
+var uriAttr = regexp.MustCompile(`(?i)URI[ \t]*=[ \t]*(?:"([^"]*)"|'([^']*)'|([^,\s]+))`)
 
 // Proxy serves one local port.
 type Proxy struct {
-	base string
-	srv  *http.Server
+	base         string
+	sessionsOnly bool
+	srv          *http.Server
 
-	mu          sync.RWMutex
-	headers     map[string]string
-	boundOrigin string
-	sessions    map[string]*proxySession
-	playlists   map[string]cachedPlaylist
-	client      *http.Client
-	rangeClient *http.Client
-	readTimeout time.Duration
+	mu           sync.RWMutex
+	closed       bool
+	headers      map[string]string
+	boundOrigin  string
+	sessions     map[string]*proxySession
+	playlists    map[string]cachedPlaylist
+	client       *http.Client
+	rangeClient  *http.Client
+	publicClient *http.Client
+	readTimeout  time.Duration
 
 	// served counts the media bytes written to players. The proxy
 	// only ever serves playback, so this is the video's throughput;
@@ -83,17 +86,26 @@ func (p *Proxy) BytesServed() int64 { return p.served.Load() }
 
 // Start listens on 127.0.0.1 and a free port.
 func Start(headers map[string]string) (*Proxy, error) {
+	return start(headers, false)
+}
+
+// StartSessions exposes only registered /s/ routes to the player.
+// The general-purpose Wrap endpoint accepts arbitrary HTTP targets.
+func StartSessions() (*Proxy, error) { return start(nil, true) }
+
+func start(headers map[string]string, sessionsOnly bool) (*Proxy, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
 	}
 	p := &Proxy{
-		base:        "http://" + ln.Addr().String(),
-		headers:     clone(headers),
-		sessions:    map[string]*proxySession{},
-		playlists:   map[string]cachedPlaylist{},
-		client:      httpx.NewStreamClient(0, true),
-		rangeClient: httpx.NewRangeClient(),
+		sessionsOnly: sessionsOnly,
+		base:         "http://" + ln.Addr().String(),
+		headers:      clone(headers),
+		sessions:     map[string]*proxySession{},
+		playlists:    map[string]cachedPlaylist{},
+		client:       httpx.NewStreamClient(0, true),
+		rangeClient:  httpx.NewRangeClient(),
 	}
 	p.client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
@@ -104,10 +116,11 @@ func Start(headers map[string]string) (*Proxy, error) {
 		} else {
 			p.apply(req)
 		}
-		// The injected headers belong to the original target. When a
-		// redirect leaves that origin, credential headers must not follow
-		// (a media server stream can redirect to an unrelated address);
-		// Referer/User-Agent stay, as plain playback sources rely on them.
+		// net/http can generate a Referer from the previous hop, even
+		// when the redirect returns to the original host.
+		if !sameOrigin(via[len(via)-1].URL, req.URL) {
+			limitReferer(req.Header)
+		}
 		if len(via) > 0 && via[0].URL != nil && !sameOrigin(via[0].URL, req.URL) {
 			req.Header.Del("Authorization")
 			req.Header.Del("X-Emby-Authorization")
@@ -117,6 +130,8 @@ func Start(headers map[string]string) (*Proxy, error) {
 		return nil
 	}
 	p.rangeClient.CheckRedirect = p.client.CheckRedirect
+	p.publicClient = httpx.NewPublicClient(0)
+	p.publicClient.CheckRedirect = p.client.CheckRedirect
 	p.srv = &http.Server{Handler: p}
 	go logging.Guard("serveProxy", func() { _ = p.srv.Serve(ln) })
 	return p, nil
@@ -189,13 +204,20 @@ func (p *Proxy) Header(name string) string {
 func (p *Proxy) Close() error {
 	p.mu.Lock()
 	p.playlists = nil
+	p.closed = true
+	sessions := p.sessions
+	p.sessions = nil
 	p.mu.Unlock()
+	for _, s := range sessions {
+		s.close()
+	}
 	if p.srv == nil {
 		return nil
 	}
 	err := p.srv.Close()
 	p.client.CloseIdleConnections()
 	p.rangeClient.CloseIdleConnections()
+	p.publicClient.CloseIdleConnections()
 	return err
 }
 
@@ -271,7 +293,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.serveSession(w, r)
 		return
 	}
-	if r.URL.Path != "/u" {
+	if p.sessionsOnly || r.URL.Path != "/u" {
 		http.NotFound(w, r)
 		return
 	}
@@ -290,7 +312,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var sessHeaders boundHeaders
 	if sid != "" {
 		sess, found := p.session(sid)
-		if !found {
+		if !found || sess.life != nil {
 			http.NotFound(w, r)
 			return
 		}
@@ -504,10 +526,12 @@ func rewriteM3U8(body, playlistURL string, wrap func(string) string) string {
 		if strings.HasPrefix(raw, "#") {
 			lines[i] = uriAttr.ReplaceAllStringFunc(trim, func(m string) string {
 				sub := uriAttr.FindStringSubmatch(m)
-				if len(sub) < 2 || sub[1] == "" {
-					return m
+				for _, ref := range sub[1:] {
+					if ref != "" {
+						return `URI="` + wrap(urljoin.Join(playlistURL, ref)) + `"`
+					}
 				}
-				return `URI="` + wrap(urljoin.Join(playlistURL, sub[1])) + `"`
+				return m
 			})
 			continue
 		}

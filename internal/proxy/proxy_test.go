@@ -177,7 +177,7 @@ func TestCredentialHeadersStayOffRedirectedHost(t *testing.T) {
 	p.SetHeadersFor(origin.URL+"/Videos/1/stream.mkv", map[string]string{
 		"Authorization": "Emby Token=\"secret\"",
 		"X-Emby-Token":  "secret",
-		"Referer":       "https://example.com/",
+		"Referer":       "https://example.com/watch?sig=fixture",
 	})
 	resp, err := http.Get(p.Wrap(origin.URL + "/Videos/1/stream.mkv"))
 	if err != nil {
@@ -194,8 +194,8 @@ func TestCredentialHeadersStayOffRedirectedHost(t *testing.T) {
 	if otherAuth != "" || otherEmbyToken != "" {
 		t.Fatalf("credential headers followed a redirect to another host: %q %q", otherAuth, otherEmbyToken)
 	}
-	if otherReferer == "" {
-		t.Fatal("non-credential headers should still follow redirects")
+	if otherReferer != "https://example.com/" {
+		t.Fatal("redirect should receive only the referring origin")
 	}
 }
 
@@ -222,7 +222,7 @@ func TestCredentialHeadersStayOffCrossOriginSegments(t *testing.T) {
 	defer p.Close()
 	p.SetHeadersFor(origin.URL+"/master.m3u8", map[string]string{
 		"Authorization": "Emby Token=\"secret\"",
-		"Referer":       "https://example.com/",
+		"Referer":       "https://example.com/watch?sig=fixture",
 	})
 	resp, err := http.Get(p.Wrap(origin.URL + "/master.m3u8"))
 	if err != nil {
@@ -258,8 +258,8 @@ func TestCredentialHeadersStayOffCrossOriginSegments(t *testing.T) {
 	if segAuth != "" {
 		t.Fatalf("credential header reached a cross-origin segment host: %q", segAuth)
 	}
-	if segReferer == "" {
-		t.Fatal("non-credential headers should still reach segment hosts")
+	if segReferer != "https://example.com/" {
+		t.Fatal("segment should receive only the referring origin")
 	}
 }
 

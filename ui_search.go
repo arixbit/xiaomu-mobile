@@ -287,13 +287,16 @@ func (s *shell) searchResults() {
 
 func (s *shell) searchResultHeader(mode int) {
 	// Mode chips + status line (prototype searchMain header).
-	timeouts, failures := 0, 0
+	timeouts, failures, untrusted := 0, 0, 0
 	for _, g := range s.search.groups {
 		if g.Failure != "" {
 			failures++
 		}
 		if g.Timeout {
 			timeouts++
+		}
+		if g.Untrusted {
+			untrusted++
 		}
 	}
 	ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Padding(4, 16, 0, 16), style.Gap(8), style.Align(style.Center)).Children(func() {
@@ -326,6 +329,9 @@ func (s *shell) searchResultHeader(mode int) {
 		if message != "" {
 			ui.Column().Style(style.Width(style.Fill), style.Padding(10, 16), style.Gap(6), style.Align(style.Start)).Children(func() {
 				ui.Text(message).Style(style.FontSize(13), style.TextColor(colMuted))
+				if untrusted > 0 {
+					ui.Text("有 JAR 源尚未授权，请到「设置 → 影视源」确认信任").Style(style.FontSize(12), style.TextColor(colAccentLt))
+				}
 				if failures > 0 {
 					ui.Button("重试搜索").OnClick(s.action(func() {
 						s.search.query = s.search.submitted

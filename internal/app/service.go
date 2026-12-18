@@ -185,6 +185,7 @@ func (s *Service) scanSearch(ctx context.Context, keyword string, record bool, e
 		return err
 	}
 	return library.ScanEntries(ctx, configID, s.platform, entries, library.Options{
+		Assets:      s.JarAssets(),
 		Query:       keyword,
 		Interactive: true,
 		Opener:      s.opener,
@@ -341,7 +342,7 @@ func (s *Service) CheckFavorite(ctx context.Context, name string) error {
 	if detailFn == nil {
 		detailFn = library.DetailSite
 	}
-	detail, err := detailFn(ctx, fav.ConfigID, s.platform, *entry, fav.VideoID, "")
+	detail, err := detailFn(ctx, fav.ConfigID, s.platform, *entry, fav.VideoID, s.JarAssets())
 	if err != nil {
 		return err
 	}

@@ -1,0 +1,16 @@
+# Dynamically loaded DEX has no static references visible to R8.
+-keepattributes Signature,InnerClasses,EnclosingMethod,*Annotation*
+-keep public class com.github.catvod.crawler.Spider { public *; protected *; }
+-keep public class com.github.catvod.crawler.SpiderDebug { public *; }
+-keep public class com.github.catvod.net.OkHttp { public *; }
+-keep public class okhttp3.* { public *; protected *; }
+-keep public class okio.* { public *; protected *; }
+-keep public class org.jsoup.* { public *; protected *; }
+-keep public class org.jsoup.nodes.* { public *; protected *; }
+-keep public class org.jsoup.select.* { public *; protected *; }
+-keep public class org.jsoup.parser.* { public *; protected *; }
+-keep public class org.jsoup.safety.* { public *; protected *; }
+-keep public class com.google.gson.* { public *; protected *; }
+-keep public class com.google.gson.annotations.* { public *; }
+-keep public class com.google.gson.reflect.* { public *; protected *; }
+-keep public class com.google.gson.stream.* { public *; protected *; }

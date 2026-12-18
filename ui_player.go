@@ -247,6 +247,23 @@ func (s *shell) openCurrentEpisode(p *playerState) {
 	s.openEpisode(p, false)
 }
 
+func (s *shell) episodeRequest(p *playerState, ep catalog.Episode) (playback.EpisodeRequest, string) {
+	src, _ := p.currentSource()
+	line, _ := p.currentLine()
+	var assets string
+	if s.svc != nil {
+		assets = s.svc.JarAssets()
+	}
+	req := playback.EpisodeRequest{
+		ConfigID: src.configID, Platform: library.CurrentPlatform(),
+		Entry: src.entry, Line: line.Name, Episode: ep, Assets: assets,
+	}
+	if src.entry.Config != nil {
+		req.Parsers = src.entry.Config.Parsers
+	}
+	return req, src.videoID
+}
+
 func (s *shell) openEpisode(p *playerState, keepStartPosition bool) {
 	ctx := p.beginPlayerRequest()
 	p.seeked = false
@@ -257,16 +274,7 @@ func (s *shell) openEpisode(p *playerState, keepStartPosition bool) {
 	var siteVideoID string
 	ep, _ := p.currentEpisode()
 	if !p.live && p.mediaSession == nil {
-		src, _ := p.currentSource()
-		siteVideoID = src.videoID
-		line, _ := p.currentLine()
-		req = playback.EpisodeRequest{
-			ConfigID: src.configID, Platform: library.CurrentPlatform(),
-			Entry: src.entry, Line: line.Name, Episode: ep,
-		}
-		if src.entry.Config != nil {
-			req.Parsers = src.entry.Config.Parsers
-		}
+		req, siteVideoID = s.episodeRequest(p, ep)
 	}
 	startPosition := p.startPos
 	go logging.Guard("openEpisode", func() {
@@ -304,10 +312,7 @@ func (s *shell) openEpisode(p *playerState, keepStartPosition bool) {
 				}
 				return
 			}
-			p.opened = opened
-			p.startPos = startPosition
-			s.startEngine(p, opened)
-			if p.player == nil || p.openErr != "" {
+			if !s.applyOpenedEpisode(p, opened, startPosition) {
 				return
 			}
 			if p.mediaSession != nil {
@@ -334,6 +339,29 @@ func (s *shell) openEpisode(p *playerState, keepStartPosition bool) {
 	})
 }
 
+var (
+	openPlayerVideo   = openVideo
+	openFallbackVideo = func(win *mygo.Window, url string, autoplay bool) (videoEngine, error) {
+		return openSystemVideo(win, url, autoplay)
+	}
+)
+
+func (s *shell) applyOpenedEpisode(p *playerState, opened *playback.Opened, startPosition float64) bool {
+	p.opened = opened
+	p.startPos = startPosition
+	s.startEngine(p, opened)
+	if p.player == nil || p.openErr != "" {
+		if p.opened == opened {
+			p.opened = nil
+		}
+		if opened != nil {
+			opened.Close()
+		}
+		return false
+	}
+	return true
+}
+
 // iOS cannot create another GLES context in the background. While its
 // sample layer is active, load the next episode into the existing player.
 func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
@@ -355,7 +383,7 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 		p.openErr = "回到前台后重试播放"
 		return
 	}
-	player, err := openVideo(s.win, opened.URL, autoplay, p.live)
+	player, err := openPlayerVideo(s.win, opened.URL, autoplay, p.live)
 	if err != nil {
 		if errors.Is(err, errors.ErrUnsupported) {
 			p.openErr = "这个设备上播放器还用不了，在手机上打开试试"
@@ -365,6 +393,15 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 		return
 	}
 	s.attachEngine(p, player, autoplay)
+}
+
+func isSystemVideo(player videoEngine) bool {
+	if _, ok := player.(*systemVideo); ok {
+		return true
+	}
+	type systemMarker interface{ isSystemVideo() bool }
+	m, ok := player.(systemMarker)
+	return ok && m.isSystemVideo()
 }
 
 func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) {
@@ -385,22 +422,33 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 		}
 		// A loadfile command can succeed before the demuxer opens the stream.
 		// Fall back once, before playback starts, without reopening the session.
-		_, system := player.(*systemVideo)
+		system := isSystemVideo(player)
 		if st.Error != "" && s.pip.active && s.pip.separateLayer {
 			s.setPlaybackInactive(true)
 		}
-		if !system && st.Error != "" && !p.vp.Ready && p.opened != nil && !s.playbackInactive {
-			play := p.playRequested() && !s.playbackInactive && !p.backgroundPaused
-			player.Destroy()
-			p.player = nil
-			if fallback, err := openSystemVideo(win, p.opened.URL, play); err == nil {
-				s.attachEngine(p, fallback, play)
-				s.refresh()
-				return
+		if st.Error != "" && !p.vp.Ready {
+			if !system && p.opened != nil && !s.playbackInactive {
+				play := p.playRequested() && !s.playbackInactive && !p.backgroundPaused
+				player.Destroy()
+				p.player = nil
+				if fallback, err := openFallbackVideo(win, p.opened.URL, play); err == nil {
+					s.attachEngine(p, fallback, play)
+					s.refresh()
+					return
+				}
+				p.opened.Close()
+				p.opened = nil
+			} else if system {
+				player.Destroy()
+				p.player = nil
+				if p.opened != nil {
+					p.opened.Close()
+					p.opened = nil
+				}
 			}
 		}
 		// Android can accept Pause only after preparation, which also starts autoplay.
-		if st.Playing && (!p.playRequested() || s.playbackInactive) {
+		if p.player != nil && st.Playing && (!p.playRequested() || s.playbackInactive) {
 			if p.backgroundPaused {
 				player.SetVolume(0)
 			}
@@ -410,7 +458,7 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 			return
 		}
 		// A play request made while Android was preparing could not start it.
-		if system && !p.vp.Ready && st.Ready && !st.Playing && p.playRequested() && !s.playbackInactive {
+		if p.player != nil && system && !p.vp.Ready && st.Ready && !st.Playing && p.playRequested() && !s.playbackInactive {
 			player.Play()
 		}
 		now := time.Now()

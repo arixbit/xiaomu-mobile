@@ -1,28 +1,32 @@
-// Package jarspider bridges Android jar spiders (TVBox/CatVod Spider API)
-// into the app. The Kotlin implementation loads a spider jar with
-// DexClassLoader against the vendored CatVod host API and dispatches the
-// classic Spider methods. On platforms without an implementation the
-// constructor returns errors.ErrUnsupported.
+// Package jarspider bridges TVBox/CatVod spiders to an isolated Android
+// service. NewBridge returns errors.ErrUnsupported on other platforms.
 package jarspider
 
-// Bridge runs jar spiders. Create loads the jar at jarPath (a dex jar in
-// app-private storage), instantiates apiClass (a simple class name such as
-// "XPath", resolved under com.github.catvod.spider) and calls its
-// init(context, ext). The returned handle identifies the instance.
+// Bridge runs jar spiders. Create takes a trusted, read-only DEX jar path
+// in app-private storage. The apiClass argument is JSON such as
+// {"api":"XPath","key":"siteKey"}. The service resolves the simple name
+// (without csp_) under com.github.catvod.spider, sets siteKey and passes
+// ext unchanged to init(context, ext). The handle identifies this instance.
 //
-// Call dispatches one Spider method by name with JSON arguments and
-// returns the spider's JSON string verbatim:
+// Call takes JSON arguments and returns the raw method result except for proxy:
 //
-//	"home"     {"filter": bool}                        -> homeContent
-//	"category" {"tid": string, "pg": string,
-//	            "filter": bool, "extend": {string: string}}
-//	"detail"   {"ids": [string]}                       -> detailContent
-//	"search"   {"key": string, "quick": bool}          -> searchContent
-//	"player"   {"flag": string, "id": string,
-//	            "vipFlags": [string]}                  -> playerContent
-//	"live"     {"url": string}                         -> liveContent
+//	"home"      {"filter": bool}                       -> homeContent
+//	"homeVideo" {}                                     -> homeVideoContent
+//	"category"  {"tid": string, "pg": string,
+//	             "filter": bool, "extend": {string: string}}
+//	"detail"    {"ids": [string]}                      -> detailContent
+//	"search"    {"key": string, "quick": bool,
+//	             "pg": string}                         -> searchContent
+//	"player"    {"flag": string, "id": string,
+//	             "vipFlags": [string]}                 -> playerContent
+//	"live"      {"url": string}                        -> liveContent
+//	"proxy"     {"params": {string: string}, "headers": {string: string}}
 //
-// Destroy calls the spider's destroy/close and drops the instance.
+// Proxy requests for proxy://do=... use the same handle and include Range
+// when present. The result is JSON with numeric status, string mime,
+// string-to-string headers and a standard base64 body (8 MiB decoded max).
+//
+// Destroy releases the spider and its service connection.
 //
 //mygo:native
 type Bridge interface {

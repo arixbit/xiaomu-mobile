@@ -154,11 +154,6 @@ func importDoc(ctx context.Context, st *store.Store, rawURL, name string, fetch 
 	if len(doc.Sites) > 0 {
 		sites := make([]store.Site, 0, len(doc.Sites))
 		for i, site := range doc.Sites {
-			jar := site.Jar
-			if jar == "" {
-				// TVBox: a site without its own jar uses the config spider.
-				jar = doc.Spider
-			}
 			sites = append(sites, store.Site{
 				SiteKey:    site.Key,
 				Name:       site.Name,
@@ -166,17 +161,18 @@ func importDoc(ctx context.Context, st *store.Store, rawURL, name string, fetch 
 				Kind:       string(site.Kind),
 				API:        site.API,
 				Ext:        site.Ext,
-				Jar:        jar,
+				Jar:        site.Jar,
 				Searchable: site.SearchEnabled(),
 				Enabled:    true,
 				SortOrder:  i,
 			})
 		}
 		id, err := st.ImportConfig(store.Config{
-			Name:    result.Name,
-			URL:     doc.URL,
-			Enabled: true,
-			Notice:  doc.Notice,
+			Name:     result.Name,
+			URL:      doc.URL,
+			Enabled:  true,
+			Notice:   doc.Notice,
+			Playback: &store.PlaybackConfig{Spider: doc.Spider, Parsers: doc.Parsers, Flags: doc.Flags},
 		}, sites)
 		if err != nil {
 			return nil, err
@@ -227,25 +223,14 @@ func importDoc(ctx context.Context, st *store.Store, rawURL, name string, fetch 
 // enabled, non-missing sites in display order, each carrying the
 // config URL identity history and favorites use.
 func Entries(st *store.Store, configID int64) ([]library.Entry, error) {
-	configs, err := st.ListConfigs()
-	if err != nil {
-		return nil, err
-	}
-	var cfg *store.Config
-	for i := range configs {
-		if configs[i].ID == configID {
-			cfg = &configs[i]
-			break
-		}
-	}
-	if cfg == nil {
-		return nil, store.ErrNotFound
-	}
-	sites, err := st.ListSites(configID, false)
+	cfg, sites, err := st.ConfigSites(configID, false)
 	if err != nil {
 		return nil, err
 	}
 	doc := &config.Config{URL: cfg.URL, Notice: cfg.Notice}
+	if playback := cfg.Playback; playback != nil {
+		doc.Spider, doc.Parsers, doc.Flags = playback.Spider, playback.Parsers, playback.Flags
+	}
 	entries := make([]library.Entry, 0, len(sites))
 	for _, site := range sites {
 		if !site.Enabled {
@@ -260,6 +245,7 @@ func Entries(st *store.Store, configID int64) ([]library.Entry, error) {
 				Ext:        site.Ext,
 				Jar:        site.Jar,
 				Kind:       config.Kind(site.Kind),
+				Flags:      doc.Flags,
 				Searchable: searchableRaw(site.Searchable),
 			},
 			Config: doc,

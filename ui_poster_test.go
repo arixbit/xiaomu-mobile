@@ -754,3 +754,62 @@ func TestPosterSharedDownloadRespectsEachBodyLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestJarPosterDownload(t *testing.T) {
+	const raw = "https://example.com/p.jpg?w=128"
+	const marked = "jar+" + raw
+	var data bytes.Buffer
+	if err := jpeg.Encode(&data, image.NewGray(image.Rect(0, 0, 8, 8)), nil); err != nil {
+		t.Fatal(err)
+	}
+	ordinary := 0
+	cache := &posterCache{diskDir: t.TempDir(), client: &http.Client{Transport: posterRoundTripper(func(*http.Request) (*http.Response, error) {
+		ordinary++
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(data.Bytes()))}, nil
+	})}}
+	original := jarPosterClient
+	restricted := *original
+	jarPosterClient = &restricted
+	t.Cleanup(func() { jarPosterClient = original })
+	if restricted.Jar != nil {
+		t.Fatal("poster client has a cookie jar")
+	}
+	calls := 0
+	restricted.Transport = posterRoundTripper(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || r.Header.Get("Referer") != "https://"+r.URL.Host+"/" {
+			t.Error("unexpected poster headers")
+		}
+		if r.URL.String() == raw {
+			return &http.Response{StatusCode: 302, Header: http.Header{"Location": {"https://cdn.example.com/p.jpg"}, "Set-Cookie": {"fixture=x; Domain=example.com"}}, Body: http.NoBody}, nil
+		}
+		if r.URL.String() != "https://cdn.example.com/p.jpg" {
+			t.Error("unexpected target")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(data.Bytes()))}, nil
+	})
+	for _, source := range []string{raw, marked, marked} {
+		if _, err := cache.download(source, 8); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ordinary != 1 || calls != 2 || cache.posterDiskPath(raw) == cache.posterDiskPath(marked) {
+		t.Fatal("poster cache or transport isolation", ordinary, calls)
+	}
+}
+
+func TestJarPosterRejectsUnsafeTargets(t *testing.T) {
+	cache := &posterCache{client: &http.Client{Transport: posterRoundTripper(func(*http.Request) (*http.Response, error) {
+		t.Fatal("ordinary transport used for marked poster")
+		return nil, nil
+	})}}
+	for _, raw := range []string{"http://example.com/a", "https://127.0.0.1/p", "https://[::1]/p", "https://192.168.1.1/a", "https://user@example.com/a", "jar+https://example.com/p", "file:///tmp/p", "proxy://do=image", "https://example.com/a|Cookie=fixture"} {
+		if _, _, err := cache.fetchPosterBytes("jar+"+raw, 128); err == nil {
+			t.Fatal("unsafe poster accepted")
+		}
+		req, err := http.NewRequest("GET", raw, nil)
+		if err == nil && !strings.Contains(raw, "|") && jarPosterClient.CheckRedirect(req, nil) == nil {
+			t.Fatal("unsafe redirect accepted")
+		}
+	}
+}

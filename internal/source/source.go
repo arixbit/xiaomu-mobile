@@ -50,12 +50,14 @@ func Home(ctx context.Context, session Session, categories []catalog.Category) (
 }
 
 // OpenContent opens a site for search or detail without requesting optional
-// CMS categories. Script adapters still perform their normal initialization.
+// CMS or JAR categories. Script adapters still perform their normal initialization.
 func OpenContent(ctx context.Context, site config.Site, assets string) (Session, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	switch site.Kind {
+	case config.KindCSP:
+		return jarspider.OpenContent(ctx, site, assets)
 	case config.KindJSON, config.KindXML:
 		return catalog.OpenCMS(site)
 	case config.KindPanWeb:

@@ -66,7 +66,9 @@ func ScanEntries(ctx context.Context, configID int64, platform string, entries [
 	if len(runnable) == 0 {
 		return ctx.Err()
 	}
-	root := &config.Config{URL: runnable[0].Config.URL, Line: runnable[0].Line}
+	// Preserve this document's playback metadata without following depot lines.
+	root := *runnable[0].Config
+	root.Line, root.Lines, root.Sites = runnable[0].Line, nil, nil
 	for _, entry := range runnable {
 		root.Sites = append(root.Sites, entry.Site)
 	}
@@ -83,7 +85,8 @@ func ScanEntries(ctx context.Context, configID int64, platform string, entries [
 	if options.Query != "" {
 		op = "Search"
 	}
-	return Scan(ctx, root, options, func(event Event) {
+	options.platformChecked = true
+	return Scan(ctx, &root, options, func(event Event) {
 		if event.Result == nil {
 			return
 		}
@@ -167,8 +170,18 @@ func playSite(ctx context.Context, platform string, entry Entry, line string, ep
 	if err != nil {
 		return catalog.Playback{}, err
 	}
-	defer session.Close()
-	return session.Play(ctx, line, episode)
+	play, err := session.Play(ctx, line, episode)
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil || play.Spider == nil {
+		session.Close()
+	}
+	if err != nil {
+		return catalog.Playback{}, err
+	}
+	// For proxy:// the playback service takes ownership of this session.
+	return play, nil
 }
 
 // detailSite is DetailSite with an injectable opener (nil = the

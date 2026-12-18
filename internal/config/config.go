@@ -9,6 +9,7 @@ package config
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -44,7 +45,7 @@ const (
 	KindAList    Kind = "alist"    // csp_Alist / alist.js over standard AList HTTP API
 	KindPanShare Kind = "panshare" // csp_*Share plaintext cloud-drive share lists
 	KindPanWeb   Kind = "panweb"   // plaintext-URL Wogg-style cloud-drive resource sites
-	KindCSP      Kind = "csp"      // csp_ jar class, not supported
+	KindCSP      Kind = "csp"      // csp_ jar class, Android only
 	KindPython   Kind = "python"   // .py spider, not supported
 	KindUnknown  Kind = "unknown"
 )
@@ -67,6 +68,7 @@ type Line struct {
 
 // Site is one video site with paths already resolved.
 type Site struct {
+	Flags      []string        `json:"-"`
 	Key        string          `json:"key"`
 	Name       string          `json:"name"`
 	Type       int             `json:"type"`
@@ -75,6 +77,14 @@ type Site struct {
 	Jar        string          `json:"jar,omitempty"`
 	Kind       Kind            `json:"kind"`
 	Searchable json.RawMessage `json:"searchable,omitempty"`
+}
+
+// ExtKey keeps arbitrary spider initialization data out of history and favorites.
+func (s Site) ExtKey() string {
+	if s.Kind == KindCSP && s.Ext != "" {
+		return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(s.Ext)))
+	}
+	return s.Ext
 }
 
 // SearchEnabled honors TVBox's optional numeric, string or boolean search flag.
@@ -457,6 +467,9 @@ func buildConfig(base string, clean []byte, spider, notice string) (*Config, err
 		api := resolveMaybe(base, s.API)
 		ext := extString(base, s.Ext)
 		jar := resolveSpider(base, s.Jar)
+		if jar == "" {
+			jar = cfg.Spider
+		}
 		cfg.Sites = append(cfg.Sites, Site{
 			Key:        s.Key,
 			Name:       s.Name,
@@ -464,6 +477,7 @@ func buildConfig(base string, clean []byte, spider, notice string) (*Config, err
 			API:        api,
 			Ext:        ext,
 			Jar:        jar,
+			Flags:      cfg.Flags,
 			Kind:       Classify(s.Type, api, ext, ""),
 			Searchable: s.Searchable,
 		})

@@ -16,6 +16,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/config"
 	"github.com/arixbit/xiaomu-mobile/internal/logging"
+	"github.com/arixbit/xiaomu-mobile/internal/proxy"
 	"github.com/arixbit/xiaomu-mobile/internal/source"
 )
 
@@ -401,5 +402,61 @@ func TestPlaySiteLogsFailure(t *testing.T) {
 	}
 	if record["op"] != "Play" || record["class"] != "platform" || record["config_id"] != float64(9) {
 		t.Fatalf("log record = %v", record)
+	}
+}
+
+func TestScanEntriesAndroidJarPreservesDocument(t *testing.T) {
+	entry := fakeEntry("jar", config.KindCSP)
+	entry.Config.Parsers = []config.Parser{{Name: "demo"}}
+	entry.Config.Flags = []string{"vip"}
+	entry.Site.Flags = entry.Config.Flags
+	entry.Config.Sites = []config.Site{{Key: "other"}}
+	entry.Config.Lines = []config.Line{{URL: "https://example.com/other"}}
+	var results []SiteResult
+	err := ScanEntries(t.Context(), 1, "android", []Entry{entry}, Options{Query: "片", Opener: openerFor(map[string]*fakeSession{"jar": {page: catalog.Page{Videos: []catalog.Video{{ID: "1"}}}}}), Fetch: func(context.Context, string) (config.Response, error) {
+		t.Error("followed depot line")
+		return config.Response{}, errors.New("unexpected fetch")
+	}}, func(result SiteResult) { results = append(results, result) })
+	if err != nil || len(results) != 1 || results[0].Failure != nil {
+		t.Fatal(results, err)
+	}
+	doc := results[0].Entry.Config
+	if len(doc.Parsers) != 1 || doc.Parsers[0].Name != "demo" || len(doc.Flags) != 1 || doc.Flags[0] != "vip" || len(doc.Sites) != 1 || doc.Sites[0].Key != "jar" || entry.Config.Sites[0].Key != "other" {
+		t.Fatal(doc)
+	}
+}
+
+type jarPlaySession struct {
+	fakeSession
+	closed int
+}
+
+func (s *jarPlaySession) Close() { s.closed++ }
+func (s *jarPlaySession) Proxy(context.Context, map[string]string, map[string]string) (proxy.SpiderResponse, error) {
+	return proxy.SpiderResponse{}, nil
+}
+
+func TestPlaySiteJarOwnership(t *testing.T) {
+	s := &jarPlaySession{}
+	s.play = catalog.Playback{URL: "proxy://do=play", Spider: s}
+	open := func(context.Context, config.Site, string, bool) (source.Session, []catalog.Category, error) {
+		return s, nil, nil
+	}
+	call := func() (catalog.Playback, error) {
+		return playSite(t.Context(), "android", fakeEntry("jar", config.KindCSP), "line", catalog.Episode{}, "", open)
+	}
+	play, err := call()
+	if err != nil || s.closed != 0 || play.Spider != s {
+		t.Fatal(play, err, s.closed)
+	}
+	play.Spider.Close()
+	s.err = errors.New("failed")
+	if _, err := call(); err == nil || s.closed != 2 {
+		t.Fatal(err, s.closed)
+	}
+	s.err = nil
+	s.play = catalog.Playback{URL: "https://example.com/media.mp4"}
+	if _, err := call(); err != nil || s.closed != 3 {
+		t.Fatal(err, s.closed)
 	}
 }

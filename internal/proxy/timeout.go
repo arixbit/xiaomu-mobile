@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"regexp"
@@ -38,12 +39,21 @@ func (p *Proxy) doWithTimeout(req *http.Request, limit time.Duration) (resp *htt
 		strings.HasPrefix(tag, `"`) && strings.HasSuffix(tag, `"`) && boundedRange.MatchString(req.Header.Get("Range")) {
 		client = p.rangeClient
 	}
+	bh, _ := req.Context().Value(sessionHeadersKey{}).(boundHeaders)
+	if bh.scoped {
+		req.Header.Set("Accept-Encoding", "identity")
+		client = p.publicClient
+	}
 	resp, err = client.Do(req.WithContext(ctx))
 	if err != nil {
 		if cause := context.Cause(ctx); cause != nil {
 			err = cause
 		}
 		return nil, err
+	}
+	if bh.scoped && encodedMedia(resp.Header) {
+		resp.Body.Close()
+		return nil, errors.New("encoded spider media")
 	}
 	body := &idleBody{ReadCloser: resp.Body, ctx: ctx, cancel: cancel, timer: timer, timeout: timeout}
 	if req.Method == http.MethodGet && resp.StatusCode >= 200 && resp.StatusCode < 300 {

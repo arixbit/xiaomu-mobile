@@ -18,6 +18,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/danmaku"
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
 	"github.com/arixbit/xiaomu-mobile/internal/iptv"
+	"github.com/arixbit/xiaomu-mobile/internal/jarspider"
 	"github.com/arixbit/xiaomu-mobile/internal/library"
 	"github.com/arixbit/xiaomu-mobile/internal/pan"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
@@ -152,12 +153,13 @@ func hotMeta(s douban.Subject) string {
 // searchGroup is one site's slice of a SearchAll stream: either its
 // videos or its normalized failure, rendered under the site's name.
 type searchGroup struct {
-	Site    string
-	Entry   library.Entry
-	Latency time.Duration // the site's response time (search 测速）
-	Videos  []searchVideo
-	Failure string // human wording, "" on success
-	Timeout bool   // failure was the timeout class (status line count)
+	Site      string
+	Entry     library.Entry
+	Latency   time.Duration // the site's response time (search 测速）
+	Videos    []searchVideo
+	Failure   string // human wording, "" on success
+	Timeout   bool   // failure was the timeout class (status line count)
+	Untrusted bool   // failure was an untrusted JAR package
 }
 
 type searchVideo struct {
@@ -172,6 +174,7 @@ func searchGroupOf(r library.SiteResult) searchGroup {
 	if r.Failure != nil {
 		g.Failure = failureText(r.Failure)
 		g.Timeout = r.Failure.Class == library.ClassTimeout
+		g.Untrusted = errors.Is(r.Failure.Err, jarspider.ErrUntrusted)
 		return g
 	}
 	for _, v := range r.Page.Videos {
@@ -263,9 +266,31 @@ var failureClassTexts = map[library.Class]string{
 	library.ClassPlatform:    "这个源在这个系统上用不了",
 }
 
+const (
+	jarUntrustedText         = "请到「设置 → 影视源」授权此 JAR 源"
+	jarNativeLibraryText     = "此 JAR 的原生库加载失败，请换一个源"
+	jarUnsupportedSpiderText = "此 JAR 缺少依赖或插件不兼容，请换一个源"
+)
+
+func jarFailureText(err error) string {
+	switch {
+	case errors.Is(err, jarspider.ErrUntrusted):
+		return jarUntrustedText
+	case errors.Is(err, jarspider.ErrNativeLibrary):
+		return jarNativeLibraryText
+	case errors.Is(err, jarspider.ErrUnsupportedSpider):
+		return jarUnsupportedSpiderText
+	default:
+		return ""
+	}
+}
+
 func failureText(f *library.Failure) string {
 	if f == nil {
 		return ""
+	}
+	if msg := jarFailureText(f.Err); msg != "" {
+		return msg
 	}
 	if msg, ok := failureClassTexts[f.Class]; ok {
 		return msg
@@ -688,6 +713,9 @@ func playButtonLabel(episodeName string, episodeIndex int, isResume bool) string
 func classifiedErrorText(err error, fallback string) string {
 	if err == nil {
 		return ""
+	}
+	if msg := jarFailureText(err); msg != "" {
+		return msg
 	}
 	if p, ok := pan.AuthRequiredProvider(err); ok && p.Supported() {
 		return "请到「设置 → 网盘账号」检查" + p.Label() + "授权"

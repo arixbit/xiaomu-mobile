@@ -19,19 +19,25 @@ import (
 // SessionConfig configures an isolated loopback stream endpoint (/s/<id>/<filename>)
 // with its own headers and optional URL refresh callback.
 type SessionConfig struct {
-	URL      string
-	Headers  map[string]string
-	Filename string
-	Refresh  func(ctx context.Context) (string, map[string]string, error)
+	// Lifetime confines spider playback (including HTTP results) to the
+	// episode and to targets supplied by its own playlists.
+	Lifetime      context.Context
+	ParserHeaders bool
+	Spider        Spider
+	URL           string
+	Headers       map[string]string
+	Filename      string
+	Refresh       func(ctx context.Context) (string, map[string]string, error)
 }
 
 type sessionHeadersKey struct{}
 type downloadCounterKey struct{}
 
 // boundHeaders is a header set tied to the origin it was registered for.
-// Credential headers in the set are only sent to that origin; other
-// headers (Referer, User-Agent) travel with every proxied request.
+// Credentials stay on that origin. A Referer may contain signed URLs.
 type boundHeaders struct {
+	parser  bool
+	scoped  bool
 	headers map[string]string
 	origin  string // scheme://host, lowercased; "" means unbound
 }
@@ -63,6 +69,13 @@ func isCredentialHeader(name string) bool {
 }
 
 type proxySession struct {
+	parser        bool
+	stop          func() bool
+	spider        Spider
+	children      map[string]string
+	childBytes    int
+	life          context.Context
+	cancel        context.CancelFunc
 	mu            sync.RWMutex
 	targetURL     string
 	headers       map[string]string
@@ -76,23 +89,40 @@ type proxySession struct {
 // RegisterSession mounts a dedicated local route that keeps its own headers and
 // preserves the filename extension.
 func (p *Proxy) RegisterSession(cfg SessionConfig) (id, localURL string) {
-	var raw [8]byte
+	var raw [16]byte
 	_, _ = rand.Read(raw[:])
 	id = hex.EncodeToString(raw[:])
 
 	name := sanitizeFilename(cfg.Filename, cfg.URL)
 	s := &proxySession{
 		targetURL:   strings.TrimSpace(cfg.URL),
+		parser:      cfg.ParserHeaders,
 		headers:     clone(cfg.Headers),
 		boundOrigin: originOf(cfg.URL),
 		filename:    name,
 		refresh:     cfg.Refresh,
 	}
+	if cfg.Lifetime != nil || cfg.Spider != nil {
+		s.spider = cfg.Spider
+		s.refresh = nil // A refresh must not replace the scoped target or transport.
+		s.life, s.cancel = context.WithCancel(context.Background())
+		s.children = make(map[string]string)
+	}
 	p.mu.Lock()
+	if p.closed {
+		if s.cancel != nil {
+			s.cancel()
+		}
+		p.mu.Unlock()
+		return "", ""
+	}
 	if p.sessions == nil {
 		p.sessions = map[string]*proxySession{}
 	}
 	p.sessions[id] = s
+	if cfg.Lifetime != nil {
+		s.stop = context.AfterFunc(cfg.Lifetime, func() { p.RemoveSession(id) })
+	}
 	p.mu.Unlock()
 	return id, p.base + "/s/" + id + "/" + url.PathEscape(name)
 }
@@ -103,10 +133,27 @@ func (p *Proxy) RemoveSession(id string) {
 		return
 	}
 	p.mu.Lock()
+	s := p.sessions[id]
 	delete(p.sessions, id)
 	p.invalidatePlaylistsLocked("s:" + id + "|")
 	p.invalidatePlaylistsLocked("u:" + id + "|")
 	p.mu.Unlock()
+	s.close()
+}
+
+func (s *proxySession) close() {
+	if s == nil {
+		return
+	}
+	if s.stop != nil {
+		s.stop()
+	}
+	if s.cancel != nil {
+		s.cancel()
+	}
+	if s.spider != nil {
+		s.spider.Close()
+	}
 }
 
 func (p *Proxy) session(id string) (*proxySession, bool) {
@@ -128,7 +175,7 @@ func (p *Proxy) SessionBytesDownloaded(id string) (int64, bool) {
 func (s *proxySession) snapshot() (target string, bh boundHeaders) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.targetURL, boundHeaders{headers: clone(s.headers), origin: s.boundOrigin}
+	return s.targetURL, boundHeaders{headers: clone(s.headers), origin: s.boundOrigin, scoped: s.life != nil, parser: s.parser}
 }
 
 func (s *proxySession) tryRefresh(ctx context.Context) (string, boundHeaders, bool) {
@@ -180,7 +227,46 @@ func (p *Proxy) serveSession(w http.ResponseWriter, r *http.Request) {
 
 	target, headers := sess.snapshot()
 	isSub := tail == "sub"
-	if isSub {
+	wrapSub := func(raw string) string {
+		return p.base + "/s/" + id + "/sub?url=" + url.QueryEscape(raw)
+	}
+	if sess.life != nil {
+		ctx, cancel := context.WithCancel(r.Context())
+		stop := context.AfterFunc(sess.life, cancel)
+		defer stop()
+		defer cancel()
+		r = r.WithContext(ctx)
+		isSub = tail != sess.filename
+		if isSub {
+			sess.mu.RLock()
+			target = sess.children[tail]
+			sess.mu.RUnlock()
+			if target == "" {
+				http.NotFound(w, r)
+				return
+			}
+		}
+		callback := strings.HasPrefix(target, SpiderPrefix)
+		base := p.base + "/s/" + id + "/"
+		wrapSub = func(raw string) string {
+			if !httpx.PublicHTTPS(raw) && !(callback && strings.HasPrefix(raw, SpiderPrefix)) {
+				return base + "invalid"
+			}
+			return sess.childRoute(base, raw)
+		}
+		if callback && sess.spider != nil {
+			sess.serveSpider(w, r, target, wrapSub)
+			return
+		}
+		// HTTP children of a spider callback have no trusted header origin.
+		if sess.spider != nil {
+			headers = boundHeaders{scoped: true}
+		}
+		if !httpx.PublicHTTPS(target) {
+			http.Error(w, "invalid media target", http.StatusBadRequest)
+			return
+		}
+	} else if isSub {
 		target = r.URL.Query().Get("url")
 	}
 	u, err := url.Parse(target)
@@ -230,9 +316,6 @@ func (p *Proxy) serveSession(w http.ResponseWriter, r *http.Request) {
 			cacheKey = "s:" + id + "|" + newURL
 		}
 	}
-	wrapSub := func(raw string) string {
-		return p.base + "/s/" + id + "/sub?url=" + url.QueryEscape(raw)
-	}
 	p.writeMediaResponse(w, r, resp, u, cacheKey, headers, true, wrapSub, reqLimit)
 }
 
@@ -250,14 +333,41 @@ func (p *Proxy) doSessionRequest(r *http.Request, target string, bh boundHeaders
 }
 
 func applyMap(req *http.Request, bh boundHeaders) {
+	target := requestOrigin(req.URL)
+	cross := target != bh.origin
+	restricted := bh.scoped || bh.parser
 	for k, v := range bh.headers {
 		if v == "" || strings.EqualFold(k, "Host") {
 			continue
 		}
-		if isCredentialHeader(k) && requestOrigin(req.URL) != bh.origin {
+		if restricted && cross && !PortableHeader(k) {
+			// net/http may already have copied the original headers on redirect.
+			req.Header.Del(k)
+			continue
+		}
+		if isCredentialHeader(k) && cross {
 			continue
 		}
 		req.Header.Set(k, v)
+	}
+	if restricted {
+		if ref := req.Header.Get("Referer"); ref != "" && (cross || originOf(ref) != target) {
+			req.Header.Del("Referer")
+		}
+	} else if cross && bh.origin != "" {
+		limitReferer(req.Header)
+	}
+}
+
+// Plain playback sources may need the referring origin for CDN requests.
+func limitReferer(h http.Header) {
+	if ref := h.Get("Referer"); ref != "" {
+		origin := originOf(ref)
+		if strings.HasPrefix(origin, "https://") || strings.HasPrefix(origin, "http://") {
+			h.Set("Referer", origin+"/")
+		} else {
+			h.Del("Referer")
+		}
 	}
 }
 

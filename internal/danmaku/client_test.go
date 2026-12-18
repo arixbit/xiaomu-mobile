@@ -160,3 +160,14 @@ func TestClientBoundsResponse(t *testing.T) {
 		t.Fatalf("oversize error = %v", err)
 	}
 }
+
+func TestJarSourceIsRestricted(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("reached loopback") }))
+	defer srv.Close()
+	if JarSource(srv.URL) != "" || JarSource("https://[::1]/d") != "" {
+		t.Fatal("unsafe comment URL")
+	}
+	if _, err := Load(t.Context(), "jar+"+srv.URL); err == nil {
+		t.Fatal("unrestricted comment download")
+	}
+}

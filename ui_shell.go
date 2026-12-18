@@ -313,6 +313,8 @@ func (s *shell) goBack() {
 		s.live.importOpen = false
 	case s.settings.sheet == setSheetImportLive:
 		s.settings.sheet = setSheetLiveSources
+	case s.settings.sheet == setSheetSources:
+		s.closeSourcesSheet()
 	case s.settings.sheet != setSheetNone:
 		s.settings.sheet = setSheetNone
 	case s.tab == tabPrivate && len(s.private.browse) > 1:

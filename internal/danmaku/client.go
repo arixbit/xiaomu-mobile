@@ -113,14 +113,27 @@ func (c *Client) Search(ctx context.Context, title, episode string) ([]Episode, 
 	return episodes, nil
 }
 
+// JarSource keeps the restricted origin across the string-only player API.
+func JarSource(raw string) string {
+	if !httpx.PublicHTTPS(raw) {
+		return ""
+	}
+	return "jar+" + raw
+}
+
 // Load downloads the comment URL returned in a site's player result.
 // Media cookies and authorization headers are not sent to the comment host.
 func Load(ctx context.Context, address string) ([]Comment, error) {
+	address, restricted := strings.CutPrefix(address, "jar+")
 	u, err := url.Parse(strings.TrimSpace(address))
 	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.Scheme != "http" && u.Scheme != "https" {
 		return nil, fmt.Errorf("片源返回的弹幕地址无效")
 	}
 	client := &Client{HTTP: newHTTPClient()}
+	if restricted {
+		client.HTTP = httpx.NewPublicClient(30 * time.Second)
+		defer client.HTTP.CloseIdleConnections()
+	}
 	data, err := client.get(ctx, u)
 	if err != nil {
 		return nil, err

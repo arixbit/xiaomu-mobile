@@ -9,6 +9,7 @@ plugins {
 
 android {
     namespace = "com.github.arixbit.xiaomu_mobile.internal.jarspider"
+    defaultConfig { consumerProguardFiles("consumer-rules.pro") }
 }
 
 dependencies {

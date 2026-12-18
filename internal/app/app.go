@@ -79,6 +79,7 @@ func Bootstrap(dir string) (*App, error) {
 		a.degraded("log-init")
 	}
 
+	a.Secrets = openSecrets(a)
 	st, storeMode := openStore(filepath.Join(dir, dbFileName), a)
 	a.Store = st
 
@@ -109,8 +110,6 @@ func Bootstrap(dir string) (*App, error) {
 		httpx.SetDefaultLogger(logging.Logger())
 	}
 
-	a.Secrets = openSecrets(a)
-
 	a.Playback = playback.New(st, quality)
 	a.Service = NewService(a)
 	// Pan credentials live in Secrets (schema-v1 §4); load them into
@@ -128,12 +127,18 @@ func Bootstrap(dir string) (*App, error) {
 // store, then to no store. The file database is never deleted or
 // recreated on failure (store.Open's own contract).
 func openStore(path string, a *App) (*store.Store, string) {
-	st, err := store.Open(path)
+	// The fallback login store lasts one run. Only a memory database may
+	// use it for a playback encryption key.
+	keys := a.Secrets
+	if a.TemporaryCredentials() {
+		keys = secrets.Unavailable{}
+	}
+	st, err := store.OpenWithSecrets(path, keys)
 	if err == nil {
 		return st, "file"
 	}
 	a.degraded("store-file")
-	st, err = store.Open(":memory:")
+	st, err = store.OpenWithSecrets(":memory:", a.Secrets)
 	if err == nil {
 		return st, "memory"
 	}

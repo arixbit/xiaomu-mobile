@@ -12,6 +12,7 @@ import (
 
 	"github.com/arixbit/xiaomu-mobile/internal/config"
 	"github.com/arixbit/xiaomu-mobile/internal/drpy"
+	"github.com/arixbit/xiaomu-mobile/internal/proxy"
 )
 
 // ID accepts the string and numeric identifiers used by site scripts.
@@ -93,15 +94,18 @@ type Stream struct {
 
 // Playback preserves the site result until the web resolver produces media.
 type Playback struct {
-	URL      string
-	Headers  map[string]string
-	Parse    bool
-	JX       bool
-	PlayURL  string
-	Danmaku  string
-	Filename string
-	PanShare string
-	Streams  []Stream
+	URL           string
+	Headers       map[string]string
+	Parse         bool
+	JX            bool
+	PlayURL       string
+	Danmaku       string
+	Filename      string
+	PanShare      string
+	Streams       []Stream
+	Jar           bool         `json:"-"`
+	ParserHeaders bool         `json:"-"` // bind parser credentials to their origin through HLS
+	Spider        proxy.Spider `json:"-"` // proxy:// only; ownership passes to playback.Open
 }
 
 // Session owns one site's runtime. Calls and Close are serialized.

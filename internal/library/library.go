@@ -32,7 +32,7 @@ type Entry struct {
 
 // Key distinguishes identical video IDs in different sites or configurations.
 func (e Entry) Key() string {
-	return e.Config.URL + "\x00" + e.Site.Key + "\x00" + e.Site.API + "\x00" + e.Site.Ext
+	return e.Config.URL + "\x00" + e.Site.Key + "\x00" + e.Site.API + "\x00" + e.Site.ExtKey()
 }
 
 // Label is the human-readable origin of a video.
@@ -85,6 +85,8 @@ type Options struct {
 	// source.Open/OpenContent. The mobile aggregation layer passes a
 	// platform-gated opener (OpenSite/OpenSiteContent).
 	Opener Opener
+
+	platformChecked bool // ScanEntries has already gated these sites.
 }
 
 // Result is one site's completed page; failures do not discard other results.
@@ -186,7 +188,8 @@ func Scan(ctx context.Context, root *config.Config, options Options, emit func(E
 				continue
 			}
 			seenSites[entry.Key()] = true
-			if site.Kind.Unsupported() || (options.Query != "" && !site.SearchEnabled()) {
+			unsupported := site.Kind.Unsupported() && !(options.platformChecked && site.Kind == config.KindCSP)
+			if unsupported || (options.Query != "" && !site.SearchEnabled()) {
 				progress.Skipped++
 				continue
 			}

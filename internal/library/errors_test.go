@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/arixbit/xiaomu-mobile/internal/config"
+	"github.com/arixbit/xiaomu-mobile/internal/jarspider"
 	"github.com/arixbit/xiaomu-mobile/internal/mediaserver"
 	"github.com/arixbit/xiaomu-mobile/internal/pan"
 )
@@ -25,6 +26,10 @@ func TestClassify(t *testing.T) {
 		want Class
 	}{
 		{"nil", nil, ClassNone},
+		{"jar response", jarspider.ErrInvalidResponse, ClassParse},
+		{"jar dependency", jarspider.ErrUnsupportedSpider, ClassUnsupported},
+		{"jar native library", fmt.Errorf("初始化：%w", jarspider.ErrNativeLibrary), ClassUnsupported},
+		{"jar network", errors.New("蜘蛛网络请求失败或被策略拒绝"), ClassNetwork},
 		{"deadline", context.DeadlineExceeded, ClassTimeout},
 		{"canceled", fmt.Errorf("搜索：%w", context.Canceled), ClassTimeout},
 		{"bad login", mediaserver.ErrBadLogin, ClassAuth},

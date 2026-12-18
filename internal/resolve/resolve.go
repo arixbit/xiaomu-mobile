@@ -22,6 +22,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/config"
 	"github.com/arixbit/xiaomu-mobile/internal/httpx"
+	"github.com/arixbit/xiaomu-mobile/internal/proxy"
 	"github.com/arixbit/xiaomu-mobile/internal/urljoin"
 )
 
@@ -49,6 +50,63 @@ func Direct(raw string) bool {
 	return false
 }
 
+func sameOrigin(a, b string) bool {
+	u, e := url.Parse(a)
+	v, f := url.Parse(b)
+	return e == nil && f == nil && u.Host != "" && strings.EqualFold(u.Host, v.Host) && strings.EqualFold(u.Scheme, v.Scheme)
+}
+
+func dropForeignReferer(headers map[string]string, target string) {
+	for k, v := range headers {
+		if strings.EqualFold(k, "Referer") && !sameOrigin(v, target) {
+			delete(headers, k)
+		}
+	}
+}
+
+func headersFor(h map[string]string, from, to string) map[string]string {
+	out := maps.Clone(h)
+	if out == nil {
+		out = map[string]string{}
+	}
+	if !sameOrigin(from, to) {
+		for k := range out {
+			if !proxy.PortableHeader(k) {
+				delete(out, k)
+			}
+		}
+	}
+	return out
+}
+
+// net/http copies caller headers onto redirects, including unknown
+// credentials. Keep the filter on a private copy of the client's policy.
+func originClient(c *http.Client) *http.Client {
+	client := *c
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return fmt.Errorf("播放页重定向过多")
+		}
+		// net/http also generates a Referer from the last hop, including
+		// its query, even when the redirect returns to the first origin.
+		if !sameOrigin(via[len(via)-1].URL.String(), req.URL.String()) {
+			req.Header.Del("Referer")
+		}
+		if !sameOrigin(via[0].URL.String(), req.URL.String()) {
+			for k := range req.Header {
+				if !proxy.PortableHeader(k) {
+					req.Header.Del(k)
+				}
+			}
+		}
+		if c.CheckRedirect != nil {
+			return c.CheckRedirect(req, via)
+		}
+		return nil
+	}
+	return &client
+}
+
 func (r Resolver) Resolve(ctx context.Context, play catalog.Playback) (result catalog.Playback, err error) {
 	// Page parsers and native sniffers can replace the media result entirely.
 	// Keep the site's comment track unless the resolved result supplies one.
@@ -72,7 +130,12 @@ func (r Resolver) Resolve(ctx context.Context, play catalog.Playback) (result ca
 		jar, _ := cookiejar.New(nil)
 		client = httpx.NewClientWithJar(12*time.Second, jar)
 	}
+	client = originClient(client)
 	play.Headers = maps.Clone(play.Headers)
+	// IPTV may require a configured Referer on the initial stream request.
+	if play.Jar || play.ParserHeaders {
+		dropForeignReferer(play.Headers, play.URL)
+	}
 	if play.Headers == nil {
 		play.Headers = map[string]string{}
 	}
@@ -101,6 +164,7 @@ func (r Resolver) Resolve(ctx context.Context, play catalog.Playback) (result ca
 		result, parseErr := r.parse(parseCtx, client, parser, play)
 		cancel()
 		if parseErr == nil {
+			result.ParserHeaders = true
 			return result, nil
 		}
 		parserErrors = append(parserErrors, parser.Name+": "+parseErr.Error())
@@ -135,6 +199,7 @@ func inspect(ctx context.Context, client *http.Client, play catalog.Playback, se
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return catalog.Playback{}, fmt.Errorf("播放站点返回 HTTP %d", resp.StatusCode)
 	}
+	play.Headers = headersFor(play.Headers, play.URL, resp.Request.URL.String())
 	prefix := make([]byte, 512)
 	n, _ := io.ReadFull(resp.Body, prefix)
 	prefix = prefix[:n]
@@ -180,8 +245,10 @@ func inspect(ctx context.Context, client *http.Client, play catalog.Playback, se
 		}
 		next := play
 		next.URL = c
-		next.Headers = maps.Clone(play.Headers)
-		next.Headers["Referer"] = base
+		next.Headers = headersFor(play.Headers, base, c)
+		if sameOrigin(base, c) {
+			next.Headers["Referer"] = base
+		}
 		out, e := inspect(ctx, client, next, seen, depth+1)
 		if e == nil {
 			return out, nil

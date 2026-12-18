@@ -2,10 +2,16 @@ package com.github.catvod.crawler;
 
 import android.content.Context;
 
+import com.github.catvod.net.OkHttp;
+
 import java.io.ByteArrayInputStream;
+import java.net.UnknownHostException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+
+import okhttp3.Dns;
+import okhttp3.OkHttpClient;
 
 /**
  * Xiaomu's own compatibility base class for TVBox/CatVod jar spiders.
@@ -19,6 +25,23 @@ import java.util.Map;
 public abstract class Spider {
 
     public String siteKey;
+
+    // Only the host HTTPS broker resolves names. Never expose a resolver to the jar.
+    public static Dns safeDns() {
+        return hostname -> { throw new UnknownHostException(); };
+    }
+
+    public static OkHttpClient client() {
+        return OkHttp.client();
+    }
+
+    public void setSiteKey(String key) {
+        siteKey = key;
+    }
+
+    public String getSiteKey() {
+        return siteKey;
+    }
 
     public void init(Context context) throws Exception {
     }
@@ -69,6 +92,12 @@ public abstract class Spider {
 
     public Object[] proxy(Map<String, String> params) throws Exception {
         return new Object[]{404, "text/plain", new ByteArrayInputStream(new byte[0])};
+    }
+
+    public Object[] proxy(Map<String, String> params, Map<String, String> headers) throws Exception {
+        // Older spiders receive a single map. Headers win over query parameters.
+        params.putAll(headers);
+        return proxy(params);
     }
 
     public String action(String action) throws Exception {

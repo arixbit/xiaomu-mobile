@@ -187,12 +187,15 @@ func (s *Store) SetMediaServerEnabled(id int64, enabled bool) error {
 // (ASSRT token, netdisk cookies, media tokens) must never be stored
 // here — they belong in Secrets.
 func (s *Store) SetSetting(key string, value any) error {
+	return setSetting(s.db, s.nowUnix(), key, value)
+}
+
+func setSetting(db sqlExecer, now int64, key string, value any) error {
 	raw, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	now := s.nowUnix()
-	_, err = s.db.Exec(`INSERT INTO settings(key, value, created_at, updated_at)
+	_, err = db.Exec(`INSERT INTO settings(key, value, created_at, updated_at)
 		VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
 		key, string(raw), now, now)
 	return err

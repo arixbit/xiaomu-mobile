@@ -14,6 +14,7 @@ import (
 	"golang.org/x/net/html"
 
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
+	"github.com/arixbit/xiaomu-mobile/internal/config"
 	"github.com/arixbit/xiaomu-mobile/internal/importer"
 	"github.com/arixbit/xiaomu-mobile/internal/library"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
@@ -27,7 +28,7 @@ func (s *Service) Detail(ctx context.Context, configID int64, entry library.Entr
 	if detailFn == nil {
 		detailFn = library.DetailSite
 	}
-	detail, err := detailFn(ctx, configID, s.platform, entry, videoID, "")
+	detail, err := detailFn(ctx, configID, s.platform, entry, videoID, s.JarAssets())
 	if err == nil {
 		detail.Content = detailSynopsis(detail.Content)
 	}
@@ -82,6 +83,10 @@ func (s *Service) EntryByKey(configID int64, entryKey string) (library.Entry, er
 		return library.Entry{}, err
 	}
 	for _, entry := range entries {
+		// Older CSP history used the raw initialization string as its suffix.
+		if entry.Site.Kind == config.KindCSP && entry.Config.URL+"\x00"+entry.Site.Key+"\x00"+entry.Site.API+"\x00"+entry.Site.Ext == entryKey {
+			return entry, nil
+		}
 		if entry.Key() == entryKey {
 			return entry, nil
 		}

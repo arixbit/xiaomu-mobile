@@ -15,6 +15,7 @@ func escapeLike(s string) string {
 
 // Config is one imported user configuration (schema-v1 §2.1).
 type Config struct {
+	Playback     *PlaybackConfig // only populated for ImportConfig and ConfigSites
 	ID           int64
 	Name         string
 	URL          string
@@ -141,6 +142,10 @@ func (s *Store) ImportConfig(c Config, sites []Site) (int64, error) {
 		if err != nil {
 			return err
 		}
+		sites, err = s.savePlayback(tx, now, id, c.Playback, sites)
+		if err != nil {
+			return err
+		}
 		if err := replaceSitesTx(tx, now, id, sites); err != nil {
 			return err
 		}
@@ -157,6 +162,9 @@ func (s *Store) ImportConfig(c Config, sites []Site) (int64, error) {
 func (s *Store) DeleteConfig(id int64) error {
 	return s.withTx(func(tx *sql.Tx) error {
 		now := s.nowUnix()
+		if _, err := tx.Exec("DELETE FROM settings WHERE key = ?", playbackKey(id)); err != nil {
+			return err
+		}
 		if _, err := tx.Exec("DELETE FROM sites WHERE config_id = ?", id); err != nil {
 			return err
 		}
@@ -279,11 +287,11 @@ func replaceSitesTx(tx *sql.Tx, now int64, configID int64, sites []Site) error {
 // ListSites returns a config's sites in display order. Missing sites
 // are included only when includeMissing is true.
 func (s *Store) ListSites(configID int64, includeMissing bool) ([]Site, error) {
-	q := "SELECT " + siteCols + " FROM sites WHERE config_id = ?"
-	if !includeMissing {
-		q += " AND missing = 0"
+	_, sites, err := s.ConfigSites(configID, includeMissing)
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
 	}
-	return queryAll(s.db, scanSite, q+" ORDER BY sort_order, id", configID)
+	return sites, err
 }
 
 // SetSiteEnabled toggles a site's user enabled flag.

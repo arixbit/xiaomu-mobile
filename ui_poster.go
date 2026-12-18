@@ -25,6 +25,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/arixbit/xiaomu-mobile/internal/httpx"
 	"github.com/arixbit/xiaomu-mobile/internal/logging"
 )
 
@@ -404,9 +405,32 @@ const (
 
 var errPosterTooLarge = errors.New("poster response exceeds size limit")
 
+// No cookie jar or shared credentials. Rebuild headers on every hop so
+// even an automatically generated Referer cannot carry a signed query.
+var jarPosterClient = func() *http.Client {
+	c := httpx.NewPublicClient(30 * time.Second)
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 || !httpx.PublicHTTPS(req.URL.String()) {
+			return httpx.ErrPublicHTTPS
+		}
+		req.Header = http.Header{}
+		req.Header.Set("User-Agent", posterUA)
+		req.Header.Set("Referer", "https://"+req.URL.Host+"/")
+		return nil
+	}
+	return c
+}()
+
 func (p *posterCache) fetchPosterBytes(rawURL string, limit int) ([]byte, time.Time, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	client := p.client
+	if target, marked := strings.CutPrefix(rawURL, "jar+"); marked {
+		if !httpx.PublicHTTPS(target) || strings.ContainsAny(target, "|#") {
+			return nil, time.Time{}, httpx.ErrPublicHTTPS
+		}
+		rawURL, client = target, jarPosterClient
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, time.Time{}, err
@@ -415,7 +439,7 @@ func (p *posterCache) fetchPosterBytes(rawURL string, limit int) ([]byte, time.T
 	if u, err := url.Parse(rawURL); err == nil && u.Host != "" {
 		req.Header.Set("Referer", u.Scheme+"://"+u.Host+"/")
 	}
-	resp, err := p.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, time.Time{}, err
 	}

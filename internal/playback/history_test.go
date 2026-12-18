@@ -132,3 +132,14 @@ func TestRecorderNilStore(t *testing.T) {
 		t.Fatal("Finished() at 30/100, want false")
 	}
 }
+
+func TestJarPosterHistory(t *testing.T) {
+	svc, st, id := testService(t)
+	ref := testRef(id)
+	ref.Entry.Site.Kind = config.KindCSP
+	ref.Pic = "jar+https://example.com/p.jpg?w=128"
+	svc.RecordStart(ref, 15).Finish(30, 300, false)
+	if onlyHistory(t, st).Pic != ref.Pic {
+		t.Fatal("lost poster origin in history")
+	}
+}

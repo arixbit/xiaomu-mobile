@@ -15,6 +15,8 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/arixbit/xiaomu-mobile/internal/secrets"
 )
 
 // SchemaVersion is the current schema version this build migrates to.
@@ -22,8 +24,9 @@ const SchemaVersion = 4
 
 // Store is a handle to the local database.
 type Store struct {
-	db  *sql.DB
-	now func() time.Time
+	db            *sql.DB
+	configSecrets secrets.Store
+	now           func() time.Time
 }
 
 // Open opens (creating if needed) the database at path and runs any
@@ -31,6 +34,14 @@ type Store struct {
 // old version and returns an error; the database is never deleted or
 // recreated automatically.
 func Open(path string) (*Store, error) {
+	if path == ":memory:" {
+		return OpenWithSecrets(path, secrets.NewMemory())
+	}
+	return OpenWithSecrets(path, secrets.Platform())
+}
+
+// OpenWithSecrets uses the app credential store for the playback snapshot key.
+func OpenWithSecrets(path string, keys secrets.Store) (*Store, error) {
 	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -39,7 +50,7 @@ func Open(path string) (*Store, error) {
 	// One connection: SQLite serializes writers anyway, and this keeps
 	// PRAGMA settings (foreign_keys) in force for every statement.
 	db.SetMaxOpenConns(1)
-	s := &Store{db: db, now: time.Now}
+	s := &Store{db: db, now: time.Now, configSecrets: keys}
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, err
@@ -169,7 +180,11 @@ func execOne(ex sqlExecer, query string, args ...any) error {
 	return nil
 }
 
-func queryAll[T any](db *sql.DB, scan func(sqlScanner) (T, error), query string, args ...any) ([]T, error) {
+type sqlQueryer interface {
+	Query(string, ...any) (*sql.Rows, error)
+}
+
+func queryAll[T any](db sqlQueryer, scan func(sqlScanner) (T, error), query string, args ...any) ([]T, error) {
 	rows, err := db.Query(query, args...)
 	if err != nil {
 		return nil, err
