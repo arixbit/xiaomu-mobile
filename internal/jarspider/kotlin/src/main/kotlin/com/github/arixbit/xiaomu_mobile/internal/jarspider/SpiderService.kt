@@ -73,7 +73,9 @@ open class SpiderService : Service() {
                     })
                     System.setOut(sink)
                     System.setErr(sink)
+                    Thread.setDefaultUncaughtExceptionHandler { _, _ -> }
                     OkHttp.attach(http)
+                    installUrlStreamHandler(OkHttp::client, OkHttp::noRedirect)
                     serve(rpc)
                 } catch (_: Throwable) {
                     // Never send plugin stack traces to Android's uncaught exception logger.
@@ -147,6 +149,7 @@ open class SpiderService : Service() {
             throw InvalidDex()
         }
         Thread.currentThread().contextClassLoader = loader
+        val appContext = SpiderApplication(applicationContext)
         val prefix = "com.github.catvod.spider."
         val init = try {
             loader.loadClass(prefix + "Init")
@@ -156,13 +159,13 @@ open class SpiderService : Service() {
         init?.methods?.firstOrNull {
             it.name == "init" && java.lang.reflect.Modifier.isStatic(it.modifiers) &&
                 it.parameterTypes.contentEquals(arrayOf(Context::class.java))
-        }?.invoke(null, applicationContext)
+        }?.invoke(null, appContext)
 
         val spider = loader.loadClass(prefix + api).asSubclass(Spider::class.java)
             .getDeclaredConstructor().newInstance()
         spider.siteKey = spec.get("key").asString
         try {
-            spider.init(applicationContext, ext)
+            spider.init(appContext, ext)
         } catch (e: Throwable) {
             runCatching { spider.destroy() }
             throw e

@@ -90,8 +90,12 @@ public abstract class Spider {
         return false;
     }
 
-    public Object[] proxy(Map<String, String> params) throws Exception {
+    public Object[] proxyLocal(Map<String, String> params) throws Exception {
         return new Object[]{404, "text/plain", new ByteArrayInputStream(new byte[0])};
+    }
+
+    public Object[] proxy(Map<String, String> params) throws Exception {
+        return proxyLocal(params);
     }
 
     public Object[] proxy(Map<String, String> params, Map<String, String> headers) throws Exception {

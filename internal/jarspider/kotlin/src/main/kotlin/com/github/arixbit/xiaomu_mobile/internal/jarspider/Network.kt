@@ -24,7 +24,7 @@ import java.net.NetworkInterface
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
-private const val POST_LIMIT = 2 * MIB
+internal const val POST_LIMIT = 2 * MIB
 
 private fun encode(headers: Headers): String = buildString {
     for ((key, value) in headers) append(key).append(':').append(value).append('\n')
@@ -40,12 +40,16 @@ private fun decode(raw: String): Headers = Headers.Builder().apply {
 }.build()
 
 // Isolated side: a complete application interceptor. Never chain.proceed().
-internal fun forward(channel: Channel, request: Request): Response = synchronized(channel) {
-    exchange(channel.input, channel.output, channel, request)
+internal fun forward(
+    channel: Channel, request: Request, followRedirects: Boolean = true
+): Response = synchronized(channel) {
+    exchange(channel.input, channel.output, channel, request, followRedirects)
 }
 
+@JvmOverloads
 internal fun exchange(
-    input: DataInputStream, output: DataOutputStream, channel: Closeable, request: Request
+    input: DataInputStream, output: DataOutputStream, channel: Closeable, request: Request,
+    followRedirects: Boolean = true
 ): Response {
     val buffer = Buffer()
     val headers = request.headers.newBuilder()
@@ -68,6 +72,7 @@ internal fun exchange(
             text(url, HEADER_LIMIT)
             text(fields, HEADER_LIMIT)
             frame(buffer.readByteArray(), POST_LIMIT)
+            writeBoolean(followRedirects)
         }
         code = input.readInt()
         // Error replies consist of the status alone.
@@ -149,7 +154,7 @@ internal fun DataOutputStream.writeReply(target: String, reply: Reply) {
 }
 
 // Main process. All input is hostile, even if the SDK helper normally validates it.
-internal class NetworkBroker {
+internal class NetworkBroker(private val transport: ((Request) -> Reply)? = null) {
     private val client = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).dns(PublicDns)
         .protocols(listOf(Protocol.HTTP_1_1)).connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
         .followRedirects(false).followSslRedirects(false)
@@ -164,31 +169,38 @@ internal class NetworkBroker {
     }
 
     fun serve(channel: Channel) {
+        serve(channel.input, channel.output)
+    }
+
+    fun serve(input: DataInputStream, output: DataOutputStream) {
         try {
             while (!closed) {
-                val method = channel.input.text(16)
+                val method = input.text(16)
                 if (!enabled) return
-                val raw = channel.input.text(HEADER_LIMIT)
-                val fields = channel.input.text(HEADER_LIMIT)
-                val bytes = channel.input.frame(POST_LIMIT)
+                val raw = input.text(HEADER_LIMIT)
+                val fields = input.text(HEADER_LIMIT)
+                val bytes = input.frame(POST_LIMIT)
+                val followRedirects = input.readBoolean()
                 val result = try {
-                    fetch(method, raw.toHttpUrl(), decode(fields), bytes)
+                    fetch(method, raw.toHttpUrl(), decode(fields), bytes, followRedirects)
                 } catch (_: TooLarge) {
-                    channel.output.writeInt(-1)
+                    output.writeInt(-1)
                     continue
                 } catch (_: Exception) {
-                    channel.output.writeInt(0)
+                    output.writeInt(0)
                     continue
                 }
                 val (target, reply) = result
-                channel.output.writeReply(target, reply)
+                output.writeReply(target, reply)
             }
         } catch (_: Exception) {
             // Invalid frames and EOF end this session only.
         }
     }
 
-    private fun fetch(method: String, url: HttpUrl, headers: Headers, bytes: ByteArray): Pair<String, Reply> {
+    private fun fetch(
+        method: String, url: HttpUrl, headers: Headers, bytes: ByteArray, followRedirects: Boolean
+    ): Pair<String, Reply> {
         require(method in setOf("GET", "HEAD", "POST"))
         val safe = Headers.Builder()
         for ((name, value) in headers) {
@@ -199,6 +211,11 @@ internal class NetworkBroker {
         }
         var request = Request.Builder().url(url).headers(safe.build())
             .method(method, if (method == "POST") bytes.toRequestBody() else null).build()
+        if (!followRedirects) {
+            checkTarget(request.url)
+            check(!closed && enabled)
+            return request.url.toString() to https(request)
+        }
         repeat(6) {
             checkTarget(request.url)
             check(!closed && enabled)
@@ -224,6 +241,10 @@ internal class NetworkBroker {
     }
 
     private fun https(request: Request): Reply {
+        transport?.let {
+            check(!closed && enabled)
+            return it(request)
+        }
         val call = client.newCall(request)
         active = call
         try {
