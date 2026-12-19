@@ -41,11 +41,11 @@
  func writeAndroidNetworkSecurity(res string, hosts []string) error {
  	var b strings.Builder
 -	b.WriteString("<network-security-config>\n    <domain-config cleartextTrafficPermitted=\"true\">\n")
-+	b.WriteString("<network-security-config>\n    <base-config cleartextTrafficPermitted=\"false\" />\n    <domain-config cleartextTrafficPermitted=\"true\">\n")
++	b.WriteString("<network-security-config>\n    <base-config cleartextTrafficPermitted=\"true\" />\n    <domain-config cleartextTrafficPermitted=\"true\">\n")
  	for _, h := range hosts {
  		fmt.Fprintf(&b, "        <domain includeSubdomains=\"false\">%s</domain>\n", html.EscapeString(h))
  	}
-@@ -682,10 +686,9 @@
+@@ -682,10 +686,11 @@
  			return err
  		}
  	}
@@ -53,7 +53,9 @@
 -		if err := writeAndroidNetworkSecurity(res, hosts); err != nil {
 -			return err
 -		}
-+	// Only the on-device playback proxy needs plain HTTP.
++	// Cleartext is app-wide: Android cannot express "public hosts only".
++	// JAR and playback clients still reject private, loopback and link-local targets.
++	// 127.0.0.1 stays listed for the on-device playback proxy.
 +	if err := writeAndroidNetworkSecurity(res, []string{"127.0.0.1"}); err != nil {
 +		return err
  	}

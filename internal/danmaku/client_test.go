@@ -164,8 +164,11 @@ func TestClientBoundsResponse(t *testing.T) {
 func TestJarSourceIsRestricted(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("reached loopback") }))
 	defer srv.Close()
-	if JarSource(srv.URL) != "" || JarSource("https://[::1]/d") != "" {
+	if JarSource(srv.URL) != "" || JarSource("https://[::1]/d") != "" || JarSource("http://10.0.0.1/d") != "" {
 		t.Fatal("unsafe comment URL")
+	}
+	if JarSource("http://example.com/d.xml") != "jar+http://example.com/d.xml" {
+		t.Fatal("public http comment URL")
 	}
 	if _, err := Load(t.Context(), "jar+"+srv.URL); err == nil {
 		t.Fatal("unrestricted comment download")

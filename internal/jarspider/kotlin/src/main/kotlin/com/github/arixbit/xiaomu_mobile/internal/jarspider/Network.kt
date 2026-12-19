@@ -112,7 +112,7 @@ internal fun isPublic(address: InetAddress): Boolean {
 }
 
 internal fun checkTarget(url: HttpUrl) {
-    require(url.isHttps)
+    require(url.scheme == "http" || url.scheme == "https")
     val host = url.host.trimEnd('.')
     require(url.username.isEmpty() && url.password.isEmpty())
     require('.' in host || ':' in host)
@@ -214,12 +214,12 @@ internal class NetworkBroker(private val transport: ((Request) -> Reply)? = null
         if (!followRedirects) {
             checkTarget(request.url)
             check(!closed && enabled)
-            return request.url.toString() to https(request)
+            return request.url.toString() to execute(request)
         }
         repeat(6) {
             checkTarget(request.url)
             check(!closed && enabled)
-            val reply = https(request)
+            val reply = execute(request)
             val location = reply.headers["Location"]
             if (reply.code !in listOf(301, 302, 303, 307, 308) || location == null)
                 return request.url.toString() to reply
@@ -240,7 +240,7 @@ internal class NetworkBroker(private val transport: ((Request) -> Reply)? = null
         throw IOException()
     }
 
-    private fun https(request: Request): Reply {
+    private fun execute(request: Request): Reply {
         transport?.let {
             check(!closed && enabled)
             return it(request)

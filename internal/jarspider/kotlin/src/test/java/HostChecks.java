@@ -153,13 +153,17 @@ public final class HostChecks {
             check(!NetworkKt.isPublic(InetAddress.getByName(ip)));
         }
         NetworkKt.checkTarget(HttpUrl.get("https://example.com/"));
+        NetworkKt.checkTarget(HttpUrl.get("http://example.com/"));
+        NetworkKt.checkTarget(HttpUrl.get("http://1.1.1.1/"));
         for (var host : new String[]{"localhost", "device.local", "127.0.0.1", "[::1]", "user@example.com"}) {
             rejects(IllegalArgumentException.class, () -> NetworkKt.checkTarget(HttpUrl.get("https://" + host)));
+            rejects(IllegalArgumentException.class, () -> NetworkKt.checkTarget(HttpUrl.get("http://" + host)));
         }
         var origin = HttpUrl.get("https://example.com/");
-        rejects(IllegalArgumentException.class, () -> NetworkKt.checkTarget(HttpUrl.get("http://example.com/")));
-        rejects(IllegalArgumentException.class, () -> NetworkKt.checkTarget(origin.resolve("http://example.com/next")));
+        NetworkKt.checkTarget(origin.resolve("http://example.com/next"));
         rejects(IllegalArgumentException.class, () -> NetworkKt.checkTarget(origin.resolve("//127.0.0.1/next")));
+        rejects(IllegalArgumentException.class, () -> NetworkKt.checkTarget(HttpUrl.get("http://10.1.2.3/")));
+        rejects(IllegalArgumentException.class, () -> NetworkKt.checkTarget(HttpUrl.get("http://169.254.169.254/")));
     }
 
     static void consecutiveRequests() throws Exception {
@@ -307,6 +311,14 @@ public final class HostChecks {
                 return new Reply(302, new Headers.Builder()
                         .add("Location", "https://cdn.example.com/final").build(), new byte[0]);
             }
+            if ("https://example.com/down".equals(req.url().toString())) {
+                return new Reply(302, new Headers.Builder()
+                        .add("Location", "http://cdn.example.com/final").build(), new byte[0]);
+            }
+            if ("https://example.com/keepost".equals(req.url().toString())) {
+                return new Reply(307, new Headers.Builder()
+                        .add("Location", "http://cdn.example.com/final").build(), new byte[0]);
+            }
             return new Reply(200, new Headers.Builder().add("Content-Type", "text/plain").build(),
                     "arrived".getBytes(StandardCharsets.UTF_8));
         });
@@ -338,9 +350,37 @@ public final class HostChecks {
                 check(calls.get(1).header("Authorization") == null);
                 check("TestUA".equals(calls.get(1).header("User-Agent")));
             }
-            // Cleartext HTTP and disallowed methods are still rejected even with followRedirects=false.
+            calls.clear();
+            var down = new Request.Builder().url("https://example.com/down")
+                    .header("Authorization", "Bearer secret")
+                    .header("Cookie", "sid=1")
+                    .header("Referer", "https://example.com/watch")
+                    .header("User-Agent", "TestUA").build();
+            try (var r = NetworkKt.exchange(clientIn, clientOut, noop, down, true)) {
+                check(r.code() == 200);
+                check("http://cdn.example.com/final".equals(r.request().url().toString()));
+                check(calls.size() == 2);
+                check(calls.get(1).header("Authorization") == null);
+                check(calls.get(1).header("Cookie") == null);
+                check(calls.get(1).header("Referer") == null);
+                check("TestUA".equals(calls.get(1).header("User-Agent")));
+            }
+            calls.clear();
+            var post = new Request.Builder().url("https://example.com/keepost")
+                    .post(okhttp3.RequestBody.create("secret", MediaType.get("text/plain"))).build();
+            rejects(IOException.class, () -> NetworkKt.exchange(clientIn, clientOut, noop, post, true));
+            check(calls.size() == 1);
+
+            // Public cleartext is allowed. Private cleartext and other methods stay rejected.
+            calls.clear();
             var httpReq = new Request.Builder().url("http://example.com/plain").build();
-            rejects(IOException.class, () -> NetworkKt.exchange(clientIn, clientOut, noop, httpReq, false));
+            try (var r = NetworkKt.exchange(clientIn, clientOut, noop, httpReq, false)) {
+                check(r.code() == 200);
+                check("http://example.com/plain".equals(r.request().url().toString()));
+                check(calls.size() == 1);
+            }
+            var privateReq = new Request.Builder().url("http://127.0.0.1/secret").build();
+            rejects(IOException.class, () -> NetworkKt.exchange(clientIn, clientOut, noop, privateReq, false));
             var putReq = new Request.Builder().url("https://example.com/put")
                     .put(okhttp3.RequestBody.create("x", MediaType.get("text/plain"))).build();
             rejects(IOException.class, () -> NetworkKt.exchange(clientIn, clientOut, noop, putReq, false));

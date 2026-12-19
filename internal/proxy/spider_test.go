@@ -35,11 +35,11 @@ func TestSpiderScopedPlaylist(t *testing.T) {
 		body := "media"
 		switch r.URL.String() {
 		case site + "/list.m3u8":
-			body = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://127.0.0.1/key\"\n" + cdn + "/part.ts\nredirect\nhttp://example.com/no.ts\nhttps://10.0.0.1/no.ts\nproxy://do=foreign\n"
+			body = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://127.0.0.1/key\"\n" + cdn + "/part.ts\nredirect\nhttp://cdn.example.com/plain.ts\nhttp://10.0.0.1/no.ts\nhttps://10.0.0.1/no.ts\nproxy://do=foreign\n"
 		case site + "/redirect":
 			code = 302
 			h.Set("Location", cdn+"/target")
-		case cdn + "/part.ts", cdn + "/target":
+		case cdn + "/part.ts", cdn + "/target", "http://cdn.example.com/plain.ts":
 		default:
 			t.Error("unregistered upstream")
 		}
@@ -57,21 +57,21 @@ func TestSpiderScopedPlaylist(t *testing.T) {
 	}
 	body := fetch(root, 200)
 	lines := strings.Split(body, "\n")
-	if len(lines) != 8 || strings.Contains(body, "https://") || strings.Contains(body, "proxy://") {
+	if len(lines) != 9 || strings.Contains(body, "https://") || strings.Contains(body, "proxy://") {
 		t.Fatal(body)
 	}
 	fetch(strings.Split(lines[1], "\"")[1], 404)
-	for _, line := range lines[2:4] {
+	for _, line := range lines[2:5] {
 		if fetch(line, 200) != "media" {
 			t.Fatal("missing media")
 		}
 	}
-	for _, line := range lines[4:7] {
+	for _, line := range lines[5:8] {
 		fetch(line, 404)
 	}
 	fetch(p.Base()+"/s/"+id+"/sub?url=https://example.com/forged", 404)
 	fetch(p.Base()+"/u?url=https://example.com/forged", 404)
-	if calls != 4 {
+	if calls != 5 {
 		t.Fatal("unexpected upstream calls", calls)
 	}
 }

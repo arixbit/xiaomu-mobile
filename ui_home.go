@@ -213,9 +213,13 @@ func (s *shell) cwCardView(card cwCard) {
 }
 
 func (s *shell) resumeArtwork(card cwCard) *ui.ImageElement {
+	// A saved exit frame is the still. Covers and server artwork fill cards that have none.
+	if card.Frame != nil {
+		return posterImageFit("", "", 450, ui.Contain, card.Frame, nil)
+	}
 	if card.Kind == store.HistoryKindMedia && s.svc != nil {
-		key := fmt.Sprintf("resume:%s:%s:%s:%t", card.SiteKey, card.MediaUser, card.VideoID, card.Frame != nil)
-		return posterImageFit(key, key, 450, ui.Contain, card.Frame, func() (ui.ImageSource, error) {
+		key := fmt.Sprintf("resume:%s:%s:%s", card.SiteKey, card.MediaUser, card.VideoID)
+		return posterImageFit(key, key, 450, ui.Contain, nil, func() (ui.ImageSource, error) {
 			if session, err := s.svc.MediaSessionForHistory(card.SiteKey, card.MediaUser); err == nil {
 				ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 				defer cancel()
@@ -223,14 +227,12 @@ func (s *shell) resumeArtwork(card cwCard) *ui.ImageElement {
 				if card.EntryKey != "" && card.EntryKey != card.VideoID {
 					targets = append(targets, [2]string{card.EntryKey, "Thumb"}, [2]string{card.EntryKey, "Backdrop/0"})
 				}
-				if card.Frame == nil {
-					targets = append(targets, [2]string{card.VideoID, "Primary"})
-				}
+				targets = append(targets, [2]string{card.VideoID, "Primary"})
 				for _, target := range targets {
 					rawURL := strings.TrimRight(session.BaseURL, "/") + "/Items/" + url.PathEscape(target[0]) + "/Images/" + target[1] + "?maxWidth=450&quality=80"
 					data, err := mediaserver.Artwork(ctx, session, rawURL, posterBodyLimit)
 					if err == nil {
-						if image, err := decodePoster(data, 450); err == nil && (card.Frame == nil || landscapeArtwork(image)) {
+						if image, err := decodePoster(data, 450); err == nil {
 							return image, nil
 						}
 					}
@@ -239,24 +241,7 @@ func (s *shell) resumeArtwork(card cwCard) *ui.ImageElement {
 			return nil, nil
 		})
 	}
-	if card.Frame != nil {
-		return posterImageFit(card.Pic, "resume-cover:"+card.Pic, 450, ui.Contain, card.Frame, func() (ui.ImageSource, error) {
-			cover, err := posters.download(card.Pic, 450)
-			if err == nil && landscapeArtwork(cover) {
-				return cover, nil
-			}
-			return nil, err
-		})
-	}
 	return posterImageFit(card.Pic, card.Pic, 450, ui.Contain, nil, nil)
-}
-
-func landscapeArtwork(src ui.ImageSource) bool {
-	if bitmap, ok := src.(*ui.Bitmap); ok {
-		width, height := bitmap.Size()
-		return width > height
-	}
-	return false
 }
 
 func (s *shell) resumeMediaSource(card cwCard) string {

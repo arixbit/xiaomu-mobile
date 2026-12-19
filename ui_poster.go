@@ -415,7 +415,7 @@ var jarPosterClient = func() *http.Client {
 		}
 		req.Header = http.Header{}
 		req.Header.Set("User-Agent", posterUA)
-		req.Header.Set("Referer", "https://"+req.URL.Host+"/")
+		req.Header.Set("Referer", req.URL.Scheme+"://"+req.URL.Host+"/")
 		return nil
 	}
 	return c

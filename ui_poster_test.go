@@ -803,7 +803,7 @@ func TestJarPosterRejectsUnsafeTargets(t *testing.T) {
 		t.Fatal("ordinary transport used for marked poster")
 		return nil, nil
 	})}}
-	for _, raw := range []string{"http://example.com/a", "https://127.0.0.1/p", "https://[::1]/p", "https://192.168.1.1/a", "https://user@example.com/a", "jar+https://example.com/p", "file:///tmp/p", "proxy://do=image", "https://example.com/a|Cookie=fixture"} {
+	for _, raw := range []string{"http://127.0.0.1/a", "http://10.0.0.1/a", "https://127.0.0.1/p", "https://[::1]/p", "https://192.168.1.1/a", "https://user@example.com/a", "jar+https://example.com/p", "file:///tmp/p", "proxy://do=image", "https://example.com/a|Cookie=fixture"} {
 		if _, _, err := cache.fetchPosterBytes("jar+"+raw, 128); err == nil {
 			t.Fatal("unsafe poster accepted")
 		}
@@ -811,5 +811,12 @@ func TestJarPosterRejectsUnsafeTargets(t *testing.T) {
 		if err == nil && !strings.Contains(raw, "|") && jarPosterClient.CheckRedirect(req, nil) == nil {
 			t.Fatal("unsafe redirect accepted")
 		}
+	}
+	req, err := http.NewRequest(http.MethodGet, "http://example.com/a", nil)
+	if err != nil || jarPosterClient.CheckRedirect(req, nil) != nil {
+		t.Fatal("public http poster rejected", err)
+	}
+	if req.Header.Get("Referer") != "http://example.com/" {
+		t.Fatal(req.Header.Get("Referer"))
 	}
 }

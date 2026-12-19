@@ -365,10 +365,10 @@ func TestSessionPosterSources(t *testing.T) {
 	defer s.Close()
 	const want = "jar+https://example.com/p.jpg?w=128"
 	page, err := s.Search(t.Context(), "片", 1)
-	if err != nil || len(page.Videos) != 6 || page.Videos[0].Pic != want {
-		t.Fatalf("search poster missing: %v", err)
+	if err != nil || len(page.Videos) != 6 || page.Videos[0].Pic != want || page.Videos[1].Pic != "jar+http://example.com/p.jpg" {
+		t.Fatalf("search poster missing: %+v %v", page, err)
 	}
-	for _, v := range page.Videos[1:] {
+	for _, v := range page.Videos[2:] {
 		if v.Pic != "" {
 			t.Errorf("unsafe poster accepted for %s", v.ID)
 		}

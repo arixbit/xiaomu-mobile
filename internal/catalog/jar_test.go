@@ -37,10 +37,18 @@ func TestJarPlayback(t *testing.T) {
 }
 
 func TestJarRejectsUnsafeMedia(t *testing.T) {
-	for _, raw := range []string{`{"url":"proxy://do=play&url=https%3A%2F%2F127.0.0.1%2Fm"}`, `{"url":"http://example.com/m"}`, `{"url":"https://127.0.0.1/m"}`, `{"url":"id","playUrl":"https://192.168.1.1/"}`, `{"url":"pan://x?sid=1&fid=2"}`} {
+	for _, raw := range []string{`{"url":"proxy://do=play&url=https%3A%2F%2F127.0.0.1%2Fm"}`, `{"url":"http://127.0.0.1/m"}`, `{"url":"http://10.0.0.1/m"}`, `{"url":"https://127.0.0.1/m"}`, `{"url":"id","playUrl":"https://192.168.1.1/"}`, `{"url":"pan://x?sid=1&fid=2"}`} {
 		if _, err := ReadJarPlayback(raw); err == nil {
 			t.Error("accepted", raw)
 		}
+	}
+	play, err := ReadJarPlayback(`{"url":"http://example.com/m"}`)
+	if err != nil || play.URL != "http://example.com/m" {
+		t.Fatal(play, err)
+	}
+	play, err = ReadJarPlayback(`{"url":"proxy://do=play&url=http%3A%2F%2Fexample.com%2Fm.mp4"}`)
+	if err != nil || !strings.HasPrefix(play.URL, "proxy://do=play") {
+		t.Fatal(play, err)
 	}
 }
 

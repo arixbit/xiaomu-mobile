@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-var ErrPublicHTTPS = errors.New("JAR 请求仅允许公网 HTTPS")
+var ErrPublicHTTPS = errors.New("JAR 请求仅允许公网 HTTP 或 HTTPS")
 
 // Match the isolated Android broker, including transition, documentation,
 // carrier-grade NAT and benchmark address space.
@@ -39,11 +39,12 @@ func publicIP(ip netip.Addr) bool {
 	return true
 }
 
-// PublicHTTPS rejects unsafe literals early. Hostnames are checked again
-// after DNS resolution by the socket control hook below.
+// PublicHTTPS allows public http and https URLs. The name is historical.
+// It rejects unsafe literals early. Hostnames are checked again after DNS
+// resolution by the socket control hook below.
 func PublicHTTPS(raw string) bool {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Opaque != "" {
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.Opaque != "" {
 		return false
 	}
 	host := strings.ToLower(strings.TrimRight(u.Hostname(), "."))
@@ -74,10 +75,50 @@ func checkPublicPeer(_ context.Context, _, address string, _ syscall.RawConn) er
 type publicTransport struct{ *http.Transport }
 
 func (t publicTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if !PublicHTTPS(r.URL.String()) {
+	if r.URL == nil || !PublicHTTPS(r.URL.String()) {
 		return nil, ErrPublicHTTPS
 	}
+	if err := guardRedirect(r); err != nil {
+		return nil, err
+	}
 	return t.Transport.RoundTrip(r)
+}
+
+// guardRedirect strips credentials when a hop leaves the origin or
+// downgrades HTTPS to HTTP, and refuses to replay a POST body on those hops.
+func guardRedirect(r *http.Request) error {
+	if r.Response == nil || r.Response.Request == nil || r.Response.Request.URL == nil || r.URL == nil {
+		return nil
+	}
+	from, to := r.Response.Request.URL, r.URL
+	cross := !strings.EqualFold(from.Hostname(), to.Hostname()) || from.Port() != to.Port()
+	schemeChange := !strings.EqualFold(from.Scheme, to.Scheme)
+	downgrade := strings.EqualFold(from.Scheme, "https") && strings.EqualFold(to.Scheme, "http")
+	if !cross && !schemeChange {
+		return nil
+	}
+	if r.Method == http.MethodPost && (r.Response.StatusCode == http.StatusTemporaryRedirect ||
+		r.Response.StatusCode == http.StatusPermanentRedirect) {
+		return ErrPublicHTTPS
+	}
+	if !cross && !downgrade {
+		return nil
+	}
+	for _, name := range []string{
+		"Authorization", "Www-Authenticate", "Cookie", "Cookie2",
+		"Proxy-Authorization", "Proxy-Authenticate",
+	} {
+		r.Header.Del(name)
+	}
+	if ref := r.Header.Get("Referer"); ref != "" {
+		u, err := url.Parse(ref)
+		foreign := err != nil || !strings.EqualFold(u.Hostname(), to.Hostname()) || u.Port() != to.Port()
+		refDowngrade := err == nil && strings.EqualFold(u.Scheme, "https") && strings.EqualFold(to.Scheme, "http")
+		if foreign || refDowngrade {
+			r.Header.Del("Referer")
+		}
+	}
+	return nil
 }
 
 // NewPublicClient has a separate pool so ordinary LAN connections cannot
