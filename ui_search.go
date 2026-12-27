@@ -106,6 +106,24 @@ func (s *shell) cancelSearch() {
 	s.search.searching = false
 }
 
+// resetSearchResults drops any in-flight or retained search results after
+// the active config or its sites change.
+func (s *shell) resetSearchResults() {
+	s.cancelSearch()
+	s.search.searchDone = false
+	s.search.submitted = ""
+	s.search.groups = nil
+	s.search.resultGroupCount = -1
+	s.search.resultGroups = nil
+	s.search.resultTitles = nil
+	s.search.resultRows = [2][]searchResultRow{}
+	s.search.scroll = [2]*ui.ScrollState{}
+	s.search.health = nil
+	s.search.memory = nil
+	s.search.total, s.search.searchCfgID = 0, 0
+	s.search.searchErr = ""
+}
+
 func (s *shell) loadSearchHistory() {
 	go logging.Guard("loadSearchHistory", func() {
 		history, err := s.svc.SearchHistory(20)

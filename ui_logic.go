@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -509,13 +510,28 @@ func liveChannelCount(groups []liveGroupVM) int {
 
 // --- 设置 ---
 
-// configRow is one 源管理 line: name, current mark, last failure.
+// configRow is one 源管理 line: name, safe URL summary, current mark, last failure.
 type configRow struct {
 	Local     bool
 	ID        int64
 	Name      string
+	Address   string
 	IsCurrent bool
 	LastError string
+}
+
+// configURLSummary returns host + escaped path for remote configs, stripping
+// userinfo, query strings and fragments so credentials never appear in the UI.
+func configURLSummary(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.HasPrefix(raw, config.LocalPrefix) {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return u.Host + u.EscapedPath()
 }
 
 func configRowsOf(configs []store.Config) []configRow {
@@ -525,7 +541,14 @@ func configRowsOf(configs []store.Config) []configRow {
 		if name == "" {
 			name = "未命名配置"
 		}
-		rows = append(rows, configRow{Local: strings.HasPrefix(cfg.URL, config.LocalPrefix), ID: cfg.ID, Name: name, IsCurrent: cfg.IsCurrent, LastError: cfg.LastError})
+		rows = append(rows, configRow{
+			Local:     strings.HasPrefix(cfg.URL, config.LocalPrefix),
+			ID:        cfg.ID,
+			Name:      name,
+			Address:   configURLSummary(cfg.URL),
+			IsCurrent: cfg.IsCurrent,
+			LastError: cfg.LastError,
+		})
 	}
 	return rows
 }
