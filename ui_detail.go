@@ -305,7 +305,7 @@ func (s *shell) detailView() {
 		// The poster runs under the status icons. The fade keeps them
 		// readable without a separate bar.
 		ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Right(0), style.Left(0), style.Height(max(top+44, 88)), ui.GradientFill(topBarGradient)).PassThrough(true)
-		ui.Row().Style(style.Position(style.Absolute), style.Top(top+8), style.Left(left+14), style.Right(right+14), style.Align(style.Center)).PassThrough(true).Children(func() {
+		ui.Row().Style(style.Position(style.Absolute), style.Top(top+6), style.Left(left+12), style.Right(right+12), style.Align(style.Center)).PassThrough(true).Children(func() {
 			backControl("返回").OnClick(s.action(func() {
 				s.closeDetail()
 			}))
@@ -435,7 +435,7 @@ func (s *shell) detailBody(d *detailState) {
 		// words on the top line and leaves the rest of the button empty.
 		play := ui.Row().Style(style.Width(style.Fill), style.Height(detailPlayH), style.Align(style.Center), style.Background(colAccent), style.Radius(999)).Role(ui.RoleButton).Disabled(!hasEp || d.loading)
 		play.Children(func() {
-			ui.Text("▶ "+label).Style(style.FontSize(16), style.FontWeight(style.Bold), style.TextColor(style.RGB(255, 255, 255)), style.TextAlign(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0), style.SingleLine(true), style.MaxLines(1))
+			ui.Text("▶ "+label).Style(style.FontSize(16), style.FontWeight(style.Bold), style.TextColor(colAccentText), style.TextAlign(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0), style.SingleLine(true), style.MaxLines(1))
 		})
 		play.OnClick(s.action(func() {
 			d.epTappedAt = time.Time{}
@@ -500,7 +500,7 @@ func (s *shell) detailFavStar(d *detailState) {
 	if d.fav {
 		colr = colAccent
 	}
-	btn := ui.Column().Style(style.Width(32), style.Height(32), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).
+	btn := ui.Column().Style(style.Width(44), style.Height(44), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).
 		Role(ui.RoleButton).Label("追剧").Disabled(!d.favLoaded || d.loading || d.detail.Name == "" || len(d.sources) == 0)
 	btn.Children(func() {
 		if d.fav {
@@ -688,8 +688,8 @@ func (s *shell) detailNavStrip(d *detailState, active int) {
 		}
 	}
 
-	ui.Box().Style(style.Width(style.Fill), style.Height(42), style.Margin(detailGap, 0, 8, 0)).Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Height(42), style.Padding(0, navPadX-tabPadX), style.Align(style.Center)).Children(func() {
+	ui.Box().Style(style.Width(style.Fill), style.Height(44), style.Margin(detailGap, 0, 8, 0)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(44), style.Padding(0, navPadX-tabPadX), style.Align(style.Center)).Children(func() {
 			for _, tab := range tabs {
 				tab := tab
 				on := tab == active
@@ -703,7 +703,7 @@ func (s *shell) detailNavStrip(d *detailState, active int) {
 					fg = colText
 					size = 15
 				}
-				item := ui.Row().Style(style.Height(42), style.Padding(0, tabPadX), style.Align(style.Center), style.NoShrink(true)).
+				item := ui.Row().Style(style.Height(44), style.Padding(0, tabPadX), style.Align(style.Center), style.NoShrink(true)).
 					Role(ui.RoleButton).Label(label)
 				item.Children(func() {
 					txt := ui.Text(label).Style(style.FontSize(size), style.TextColor(fg), style.SingleLine(true))

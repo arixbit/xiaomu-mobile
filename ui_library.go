@@ -146,7 +146,7 @@ func (s *shell) favCardView(card favCard) {
 		} else {
 			ui.Box().Style(style.Width(w), style.AspectRatio(3.0/4.2)).Children(func() {
 				posterImage(card.Pic, 300).Style(style.Width(style.Fill), style.Height(style.Fill), style.Radius(9))
-				ui.Text(card.Badge).Style(style.FontSize(10), style.FontWeight(style.Bold), style.TextColor(colText), style.Background(colAccent), style.Radius(6), style.Padding(2, 6), style.Margin(6))
+				ui.Text(card.Badge).Style(style.FontSize(10), style.FontWeight(style.Bold), style.TextColor(colAccentText), style.Background(colAccent), style.Radius(6), style.Padding(2, 6), style.Margin(6))
 			})
 		}
 		ui.Text(card.Title).Style(style.FontSize(12), style.TextColor(colText), style.SingleLine(true), style.MaxLines(1))

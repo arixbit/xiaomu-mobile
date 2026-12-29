@@ -20,8 +20,9 @@ var (
 	colBG          = s.Hex(appBackground)
 	colText        = s.Hex("#f4f6fb")
 	colMuted       = s.RGBA(206, 212, 228, 0.74)
-	colFaint       = s.RGBA(168, 176, 198, 0.56)
+	colFaint       = s.RGBA(168, 176, 198, 0.89)
 	colAccent      = s.Hex("#FF5A40") // rgb(255,90,64)
+	colAccentText  = s.Hex("#2a0e08")
 	colAccentLt    = s.RGB(255, 174, 154)
 	colAccentSft   = s.RGBA(255, 90, 64, 0.18)
 	colAccentBrd   = s.RGBA(255, 90, 64, 0.45) // .chip.on / .ep.on border
@@ -154,7 +155,7 @@ func appTheme() *ui.Theme {
 	th.Accent = colAccent
 	th.AccentHover = s.RGB(255, 106, 80)
 	th.AccentPressed = colAccent
-	th.AccentText = s.RGB(255, 255, 255)
+	th.AccentText = colAccentText
 	th.InactiveAccent = colAccent
 	th.Success = colOK
 	return th

@@ -142,17 +142,36 @@ func detailShareEpisodeLabel(d *detailState) string {
 }
 
 func shareCircleControl(size float32, label string) ui.Element {
-	btn := ui.Column().Style(
-		style.Width(size), style.Height(size), style.NoShrink(true),
+	hitSize := max(size, 44)
+	pressed := ui.NewSignal(false)
+	hit := ui.Column().Style(
+		style.Width(hitSize), style.Height(hitSize), style.NoShrink(true),
 		style.Align(style.Center), style.Justify(style.Center),
-		style.Background(colBackBtnBG), style.BorderWidth(1), style.BorderColor(colBackBtnBd),
-		style.Radius(size/2),
 	).Role(ui.RoleButton).Label(label)
-	btn.Style(style.Pressed(style.Background(colAccentBrd), style.BorderColor(colAccent)))
-	btn.Children(func() {
-		ui.Icon(iconShareSVG).Style(style.Width(17), style.Height(17), style.TextColor(colText)).PassThrough(true)
+	hit.OnPress(func(down bool) { pressed.Set(down) })
+	hit.Children(func() {
+		ui.Column().Style(
+			style.Width(size), style.Height(size), style.NoShrink(true),
+			style.Align(style.Center), style.Justify(style.Center),
+			style.Background(func() style.Color {
+				if pressed.Get() {
+					return colAccentBrd
+				}
+				return colBackBtnBG
+			}),
+			style.BorderWidth(1),
+			style.BorderColor(func() style.Color {
+				if pressed.Get() {
+					return colAccent
+				}
+				return colBackBtnBd
+			}),
+			style.Radius(size/2),
+		).PassThrough(true).Children(func() {
+			ui.Icon(iconShareSVG).Style(style.Width(17), style.Height(17), style.TextColor(colText)).PassThrough(true)
+		})
 	})
-	return btn
+	return hit
 }
 
 func (s *shell) openDetailShare() {
@@ -705,7 +724,7 @@ func (s *shell) shareModal() {
 					style.Background(colAccent), style.Radius(999),
 				).Role(ui.RoleButton).Label("分享图片").Disabled(!ready)
 				shareBtn.Children(func() {
-					ui.Text("分享图片").Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(style.RGB(255, 255, 255)), style.SingleLine(true))
+					ui.Text("分享图片").Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(colAccentText), style.SingleLine(true))
 				})
 				shareBtn.OnClick(s.action(func() { s.shareCardFile() }))
 			})
