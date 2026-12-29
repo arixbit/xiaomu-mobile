@@ -186,7 +186,7 @@ func TestAutoFailoverOnceAndRevertRestoresHealth(t *testing.T) {
 		}
 	}
 
-	s, st := testShellWithStore(t)
+	s, _ := testShellWithStore(t)
 	eSlow := makeEntry("slow-src", "慢速源")
 	eFast := makeEntry("fast-src", "备用源")
 	p := &playerState{
@@ -210,6 +210,10 @@ func TestAutoFailoverOnceAndRevertRestoresHealth(t *testing.T) {
 		opening:        true,
 	}
 	s.player = p
+	// Mount before starting either request so even cancelled completions
+	// use the UI queue rather than accessing the player on their worker.
+	lineView := ui.NewTester(s.view, 390, 844)
+	defer lineView.Close()
 
 	// First failure triggers one automatic failover to 线路2.
 	switched := s.handlePlaybackFailure(p, "起播超时", true, nil)
@@ -257,6 +261,8 @@ func TestAutoFailoverOnceAndRevertRestoresHealth(t *testing.T) {
 		opening:        true,
 	}
 	s2.player = p2
+	tt := ui.NewTester(s2.view, 390, 844)
+	defer tt.Close()
 	if !s2.handlePlaybackFailure(p2, "起播超时", true, nil) {
 		t.Fatal("expected cross-source failover to 备用源")
 	}
@@ -273,7 +279,8 @@ func TestAutoFailoverOnceAndRevertRestoresHealth(t *testing.T) {
 	p2.vp = videoplayer.State{Ready: true, Playing: true, Duration: time.Hour}
 	p2.player = &testVideoEngine{}
 	p2.failoverUndo.expiresAt = time.Now().Add(time.Minute)
-	tt := ui.NewTester(s2.view, 390, 844)
+	s2.refresh()
+	tt.Frame()
 	if !tt.HasText("切回原源") {
 		t.Fatal("expected stage toast to display 切回原源 undo button")
 	}
@@ -286,19 +293,24 @@ func TestAutoFailoverOnceAndRevertRestoresHealth(t *testing.T) {
 	if p2.srcIdx != 0 || p2.failoverUndo != nil || !p2.failoverUsed {
 		t.Fatalf("after revert: srcIdx=%d undo=%+v used=%v", p2.srcIdx, p2.failoverUndo, p2.failoverUsed)
 	}
-	time.Sleep(80 * time.Millisecond)
-	h, found, _ := st2.GetSourceHealth(eSlow.Key())
-	if !found || h.ConsecutiveFailures != 0 || app.IsSourceDegraded(h, time.Now()) {
-		t.Fatalf("reverted slow source should have 0 consecutive failures: found=%v health=%+v", found, h)
-	}
-	_ = st
+	// The revert worker waits for the initial failure write before undoing it.
+	waitUI(t, tt, func() bool {
+		h, found, err := st2.GetSourceHealth(eSlow.Key())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found && h.ConsecutiveFailures == 0 && h.TotalFailures == 0 && !app.IsSourceDegraded(h, time.Now())
+	})
 }
 
 func TestPlaybackReadyRecordsSuccessAndPreferredSource(t *testing.T) {
 	s, st := testShellWithStore(t)
 	e1 := testSiteEntry("src-ok", "稳定源")
-	_ = st.RecordSourceFailure(e1.Key())
-	_ = st.RecordSourceFailure(e1.Key())
+	for range 2 {
+		if err := st.RecordSourceFailure(e1.Key()); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	p := &playerState{
 		title:   "示例剧",
@@ -313,14 +325,19 @@ func TestPlaybackReadyRecordsSuccessAndPreferredSource(t *testing.T) {
 	if p.sources[0].degraded || p.sources[0].consecutiveFailures != 0 {
 		t.Fatalf("local source state should reset on success: %+v", p.sources[0])
 	}
-	time.Sleep(50 * time.Millisecond)
+	// The preferred source is saved after the health counters.
+	deadline := time.Now().Add(2 * time.Second)
 	entryKey, line, ok := s.svc.PreferredSource("示例剧")
+	for !ok && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+		entryKey, line, ok = s.svc.PreferredSource("示例剧")
+	}
 	if !ok || entryKey != e1.Key() || line != "高速线路" {
 		t.Fatalf("PreferredSource = (%q, %q, %v), want (%q, 高速线路, true)", entryKey, line, ok, e1.Key())
 	}
-	h, found, _ := st.GetSourceHealth(e1.Key())
-	if !found || h.ConsecutiveFailures != 0 || h.TotalSuccesses != 1 {
-		t.Fatalf("expected consecutive failures reset to 0: %+v", h)
+	h, found, err := st.GetSourceHealth(e1.Key())
+	if err != nil || !found || h.ConsecutiveFailures != 0 || h.TotalSuccesses != 1 {
+		t.Fatalf("expected consecutive failures reset to 0: %+v, found=%v err=%v", h, found, err)
 	}
 }
 
@@ -353,6 +370,7 @@ func TestPlaybackSettingsAutoFailoverAndSkipControls(t *testing.T) {
 	s.settingsOver = ui.NewSignal(true)
 
 	tt := ui.NewTester(s.view, 390, 844)
+	defer tt.Close()
 	for _, want := range []string{"播放失败自动换源", "起播超时阈值", "10秒", "15秒", "20秒", "30秒", "自动跳过片头片尾"} {
 		if !tt.HasText(want) {
 			t.Errorf("playback settings sheet missing %q", want)
@@ -364,9 +382,12 @@ func TestPlaybackSettingsAutoFailoverAndSkipControls(t *testing.T) {
 	if s.settings.startupTimeoutSec != 20 {
 		t.Fatalf("startupTimeoutSec = %d, want 20", s.settings.startupTimeoutSec)
 	}
-	time.Sleep(50 * time.Millisecond)
-	var saved int
-	if found, err := st.GetSetting(app.SettingStartupTimeoutSec, &saved); err != nil || !found || saved != 20 {
-		t.Fatalf("saved startupTimeoutSec = %d found=%v err=%v", saved, found, err)
-	}
+	waitUI(t, tt, func() bool {
+		var saved int
+		found, err := st.GetSetting(app.SettingStartupTimeoutSec, &saved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found && saved == 20
+	})
 }
