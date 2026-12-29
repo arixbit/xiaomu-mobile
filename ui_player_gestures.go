@@ -59,6 +59,10 @@ type picturePlayback interface {
 	Pause()
 }
 
+type fastSeeker interface {
+	SeekFast(time.Duration)
+}
+
 func (p *playerState) pictureGesturesAvailable() bool {
 	return p.vp.Ready && !p.locked && p.panel == panelNone
 }
@@ -236,7 +240,7 @@ func (p *playerState) movePictureGesture(now time.Time, width, height float32, e
 	case pictureRewind:
 		if g.target > 0 && !now.Before(g.next) {
 			g.target = p.playbackTarget(g.from - pictureHoldRate*now.Sub(g.started))
-			p.seekPlayback(engine, g.target)
+			p.seekPlaybackWith(engine, g.target, true)
 			g.next = now.Add(pictureRewindTick)
 		}
 		if g.target > 0 {
@@ -255,9 +259,14 @@ func (p *playerState) finishPictureGesture(now time.Time, engine picturePlayback
 	case pictureFastForward, pictureRewind:
 		p.reanchorPlayback(now)
 		if !p.vp.Ended && p.vp.Error == "" {
-			// Setting a positive rate also resumes the player after rewind.
-			if p.pictureInput.mode == pictureRewind && p.playRequested() {
-				p.bufferAfter = now.Add(playerStartBufferDelay)
+			if p.pictureInput.mode == pictureRewind {
+				if _, ok := engine.(fastSeeker); ok && p.pictureInput.target != p.pictureInput.from {
+					p.seekPlayback(engine, p.pictureInput.target)
+				}
+				// Setting a positive rate also resumes the player after rewind.
+				if p.playRequested() {
+					p.bufferAfter = now.Add(playerStartBufferDelay)
+				}
 			}
 			engine.SetRate(p.rate)
 		}
@@ -273,6 +282,10 @@ func (p *playerState) playbackTarget(pos time.Duration) time.Duration {
 }
 
 func (p *playerState) seekPlayback(engine picturePlayback, pos time.Duration) {
+	p.seekPlaybackWith(engine, pos, false)
+}
+
+func (p *playerState) seekPlaybackWith(engine picturePlayback, pos time.Duration, fast bool) {
 	pos = p.playbackTarget(pos)
 	if p.backgroundPaused {
 		p.startPos = pos.Seconds()
@@ -287,6 +300,12 @@ func (p *playerState) seekPlayback(engine picturePlayback, pos time.Duration) {
 	p.clockRateAdjust = 1
 	p.seeked = true
 	p.resumeTarget = 0
+	if fast {
+		if fs, ok := engine.(fastSeeker); ok {
+			fs.SeekFast(pos)
+			return
+		}
+	}
 	engine.Seek(pos)
 }
 
