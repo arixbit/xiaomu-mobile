@@ -1,6 +1,20 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+if [ -e .git ] && [ -z "${CI:-}" ] && [ -z "${XIAOMU_WORKSPACE_LOCKED:-}" ]; then
+    exec python3 -B scripts/build_lock.py scripts/mygo-ios.sh "$@"
+fi
+
+mode=device
+if [ "${1:-}" = simulator ]; then
+    mode=simulator
+    shift
+fi
+out=dist
+if [ "$#" -ne 0 ]; then
+    [ "$#" = 2 ] && [ "$1" = -o ] && [ -n "$2" ] || exit 2
+    out=$2
+fi
 
 # The CLI embeds the Swift host. Patch a disposable copy before compiling it
 # so the root view matches the launch screen even before Go creates a window.
@@ -26,16 +40,17 @@ PATCH
     GOTOOLCHAIN="$toolchain" go build -o "$work/mygo" ./cmd/mygo
 )
 
-if [ "${1:-}" = simulator ]; then
-    "$work/mygo" doctor || true
-    "$work/mygo" build -platform ios/simulator
+if [ -n "${XIAOMU_LOCAL_TMP:-}" ]; then export TMPDIR="$XIAOMU_LOCAL_TMP"; fi
+if [ "$mode" = simulator ]; then
+    if [ "$out" = dist ]; then "$work/mygo" doctor || true; fi
+    "$work/mygo" build -platform ios/simulator -o "$out"
     exit 0
 fi
-XCODE_XCCONFIG_FILE="$PWD/scripts/ios-device.xcconfig" "$work/mygo" build -platform ios
+XCODE_XCCONFIG_FILE="$PWD/scripts/ios-device.xcconfig" "$work/mygo" build -platform ios -o "$out"
 
 version=$(plutil -extract version raw mygo.json)
 display_name=$(plutil -extract displayName raw mygo.json)
-cd dist/ios-arm64
+cd "$out/ios-arm64"
 ipa="xiaomu-$version.ipa"
 unzip -q "$ipa" -d "$work"
 app="$work/Payload/Xiaomu.app"

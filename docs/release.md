@@ -44,6 +44,13 @@ bash scripts/release-draft.sh --devices-tested "$run" "$sha" "$version" "$tested
 
 脚本只创建指向指定提交的 `v<版本>` 草稿。上传中断时先检查现有草稿，勿覆盖附件。公开前由维护者再次检查目标提交、标签、三份附件、校验值和真机记录，补充说明后另行手动发布。预发布也会被应用更新检查发现。
 
+## 可选的本地长期归档
+
+只在上述同一次组合的来源、证书和两端实测都确认后，用
+`sh scripts/build-test.sh --archive "$tested"` 保存三份原件。见[本地构建规范](local-build.md)。
+归档按目标分目录，原始校验文件保持平铺文件名。创建草稿仍传入原平铺实测目录。
+归档不代替运行来源复核、真机测试或发布授权。
+
 ## CNB 镜像同步
 
 CNB 仓库为 `https://cnb.cool/arixbit/xiaomu-releases`。GitHub 保留移动端权威代码和正式 Release，CNB 保存同一批已验证文件的公开下载副本。移动端 Release 使用 `mobile-vX.Y.Z` 标签，桌面端副本使用 `desktop-vX.Y.Z` 标签。

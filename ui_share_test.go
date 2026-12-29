@@ -9,7 +9,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -136,20 +135,10 @@ func TestDetailAndPlayerShareModalFlow(t *testing.T) {
 		t.Fatalf("expected share modal open with 第 3 集, got open=%v ep=%q", s.share.open, s.share.episode)
 	}
 	close(allowFetch)
-
-	// Wait for card render + PNG encode to finish (outside the active click frame).
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if len(s.share.png) > 0 && !s.share.busy {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitUI(t, tt, func() bool { return !s.share.busy })
 	if len(s.share.png) == 0 {
-		t.Fatal("share card PNG was not generated in time")
+		t.Fatalf("share card PNG was not generated: %s", s.share.err)
 	}
-	s.refresh()
-	tt.Frame()
 
 	if err := tt.Click("复制图片"); err != nil {
 		t.Fatalf("Click 复制图片: %v", err)

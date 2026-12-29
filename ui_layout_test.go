@@ -1174,10 +1174,12 @@ func TestLiveSourceDeleteViaSettings(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s.deleteLiveSource(sources[0].ID)
 		synctest.Wait()
+		if !s.settings.liveBusy || len(s.settings.liveSources) != 1 {
+			t.Fatal("delete result changed the mounted view before the UI processed it")
+		}
 	})
-	s.refresh()
 	tt.Frame()
-	if tt.HasText("测试频道表") || !tt.HasText("已删除直播源") {
+	if s.settings.liveBusy || tt.HasText("测试频道表") || !tt.HasText("已删除直播源") {
 		t.Fatal("deleting should immediately update the management sheet")
 	}
 	if sources, err = a.Service.LiveSources(); err != nil || len(sources) != 0 {

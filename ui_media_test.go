@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/videoplayer"
 	"github.com/egoist/mygo/ui"
 
@@ -18,6 +19,53 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/secrets"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
+
+func TestMediaResultUsesCapturedContextEvenWithWindow(t *testing.T) {
+	s := &shell{win: &mygo.Window{}}
+	var want, got *ui.Context
+	tt := ui.NewTester(func() {
+		want = ui.Current()
+		s.runMedia(&s.private, func(context.Context) (func(), error) {
+			return func() { got = ui.Current() }, nil
+		})
+	}, 320, 700)
+	defer tt.Close()
+	waitUI(t, tt, func() bool { return got != nil })
+	if got != want {
+		t.Fatal("media result did not run on the originating view")
+	}
+}
+
+func TestMediaServerLoadRefreshesDock(t *testing.T) {
+	services, st := testShellWithStore(t)
+	s := fakeShell()
+	s.svc = services.svc
+	id, err := st.AddMediaServer(store.MediaServer{
+		BaseURL: "https://example.com", Product: "jellyfin", Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c *ui.Context
+	tt := ui.NewTester(func() {
+		c = ui.Current()
+		s.view()
+	}, 390, 844)
+	defer tt.Close()
+	waitUI(t, tt, func() bool { return !s.private.busy })
+	if s.dockIndex(tabPrivate) < 0 || s.dockIndex(tabSettings) >= 0 {
+		t.Fatal("library did not replace settings in the dock")
+	}
+	s.tab = tabPrivate
+	if err := st.DeleteMediaServer(id); err != nil {
+		t.Fatal(err)
+	}
+	c.Post(func() { s.loadMediaServers(&s.private) })
+	waitUI(t, tt, func() bool { return !s.private.busy })
+	if s.tab != tabLibrary || s.dockIndex(tabPrivate) >= 0 || s.dockIndex(tabSettings) < 0 {
+		t.Fatal("dock did not reset after removing the last account")
+	}
+}
 
 func TestLoginNoticeWhenPlatformSecretsUnavailable(t *testing.T) {
 	t.Cleanup(func() { secrets.RegisterPlatform(nil) })

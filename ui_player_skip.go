@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/plugins/videoplayer"
@@ -75,7 +77,15 @@ func (s *shell) reloadPlayerSkipMarker(p *playerState) {
 	if scopeKey == "" || s.svc == nil {
 		return
 	}
-	if m, found, err := s.svc.GetSkipMarker(scopeKey); err == nil && found {
+	// Switching sources can race a save. A pending clear keeps the defaults.
+	s.skipWrites.mu.Lock()
+	pending, writing := s.skipWrites.latest[scopeKey]
+	s.skipWrites.mu.Unlock()
+	if writing {
+		if pending != nil {
+			p.skipMarker = *pending
+		}
+	} else if m, found, err := s.svc.GetSkipMarker(scopeKey); err == nil && found {
 		p.skipMarker = m
 	}
 	p.syncSkipDrafts()
@@ -228,11 +238,7 @@ func (s *shell) applySkipDraft(p *playerState, outro bool) {
 }
 
 func (s *shell) deleteSkipMarkerStore(scopeKey string) {
-	if s.svc != nil && scopeKey != "" {
-		go logging.Guard("deleteSkipMarker", func() {
-			_ = s.svc.DeleteSkipMarker(scopeKey)
-		})
-	}
+	s.queueSkipMarker(scopeKey, nil)
 }
 
 func (p *playerState) hasSkipMarkers() bool {
@@ -244,11 +250,52 @@ func (p *playerState) skipActive() bool {
 }
 
 func (s *shell) persistSkipMarker(m store.SkipMarker) {
-	if s.svc == nil || m.ScopeKey == "" {
+	s.queueSkipMarker(m.ScopeKey, &m)
+}
+
+// One writer per scope. Each edit replaces the pending snapshot (nil clears
+// it), so an older save cannot overtake a newer save or resurrect a deletion.
+type skipMarkerWrites struct {
+	mu     sync.Mutex
+	latest map[string]*store.SkipMarker
+}
+
+func (s *shell) queueSkipMarker(key string, m *store.SkipMarker) {
+	if s.svc == nil || key == "" {
+		return
+	}
+	w := &s.skipWrites
+	w.mu.Lock()
+	if w.latest == nil {
+		w.latest = make(map[string]*store.SkipMarker)
+	}
+	_, writing := w.latest[key]
+	w.latest[key] = m
+	w.mu.Unlock()
+	if writing {
 		return
 	}
 	go logging.Guard("saveSkipMarker", func() {
-		_ = s.svc.SaveSkipMarker(m)
+		for {
+			var err error
+			if m == nil {
+				err = s.svc.DeleteSkipMarker(key)
+			} else {
+				err = s.svc.SaveSkipMarker(*m)
+			}
+			if err != nil {
+				logging.Warn(context.Background(), "skip marker write failed")
+			}
+			w.mu.Lock()
+			next := w.latest[key]
+			if next == m {
+				delete(w.latest, key)
+				w.mu.Unlock()
+				return
+			}
+			w.mu.Unlock()
+			m = next
+		}
 	})
 }
 

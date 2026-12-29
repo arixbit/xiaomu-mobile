@@ -6,6 +6,7 @@ import (
 	"context"
 	"image"
 	"runtime"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -30,6 +31,7 @@ const tabPageBottomPadding = 96
 
 type shell struct {
 	win                                   *mygo.Window
+	viewCtx                               atomic.Pointer[ui.Context]
 	svc                                   *app.Service
 	playback                              *playback.Service
 	tab                                   int
@@ -66,6 +68,7 @@ type shell struct {
 	playbackInactive bool
 	pip              pictureInPicture
 	favoriteWrites   map[string]*detailFavoriteWrite
+	skipWrites       skipMarkerWrites
 
 	share            shareState
 	fetchSharePoster func(context.Context, string) (image.Image, error)
@@ -101,11 +104,26 @@ func (s *shell) action(fn func()) func() {
 }
 
 func (s *shell) update(fn func()) {
-	if s.win == nil {
-		fn()
+	s.postUI(nil, fn)
+}
+
+func (s *shell) postUI(c *ui.Context, fn func()) {
+	// Context.Post drops callbacks when the native window closes. Window.Update
+	// can still run them without a current view while draining the quit queue.
+	if c == nil && s.win != nil {
+		s.win.Update(s.action(fn))
 		return
 	}
-	s.win.Update(s.action(fn))
+	// A mounted view (e.g. ui.Tester) still owns the model even without
+	// a native window. Only a shell with no UI can apply results inline.
+	if c == nil {
+		c = s.viewCtx.Load()
+	}
+	if c != nil {
+		c.Post(s.action(fn))
+		return
+	}
+	fn()
 }
 
 func keepScroll(state **ui.ScrollState) *ui.ScrollState {
@@ -117,6 +135,9 @@ func keepScroll(state **ui.ScrollState) *ui.ScrollState {
 
 func (s *shell) view() {
 	c := ui.Current()
+	if s.win == nil {
+		s.viewCtx.Store(c)
+	}
 	if !s.serversRead && s.svc != nil {
 		s.serversRead = true
 		s.loadMediaServers(&s.private)

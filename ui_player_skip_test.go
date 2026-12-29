@@ -2,6 +2,7 @@ package main
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/egoist/mygo/plugins/videoplayer"
@@ -28,7 +29,7 @@ func (e *spySkipEngine) Destroy()                        { e.closed = true }
 func (e *spySkipEngine) OnState(func(videoplayer.State)) {}
 
 func TestMarkIntroOutroAndSourceIsolation(t *testing.T) {
-	s, _ := testShellWithStore(t)
+	s, st := testShellWithStore(t)
 	eA := testSiteEntry("src-a", "源A")
 	eB := testSiteEntry("src-b", "源B")
 	eng := &spySkipEngine{}
@@ -45,6 +46,7 @@ func TestMarkIntroOutroAndSourceIsolation(t *testing.T) {
 	s.reloadPlayerSkipMarker(p)
 
 	tt := ui.NewTester(s.view, 390, 844)
+	defer tt.Close()
 	if err := tt.Click("播放设置"); err != nil {
 		t.Fatalf("Click 播放设置: %v", err)
 	}
@@ -75,21 +77,55 @@ func TestMarkIntroOutroAndSourceIsolation(t *testing.T) {
 		t.Fatal("outro meta should display marked remaining duration 片尾 -2:00")
 	}
 
-	time.Sleep(50 * time.Millisecond)
-
-	// Source B must NOT inherit Source A's skip marker.
+	// Switch immediately, even if source A's last write is still pending.
 	p.srcIdx = 1
 	s.reloadPlayerSkipMarker(p)
 	if p.skipMarker.IntroSec != 0 || p.skipMarker.OutroSec != 0 {
 		t.Fatalf("source B should start without source A's markers: %+v", p.skipMarker)
 	}
 
-	// Switching back to Source A restores the persisted markers.
 	p.srcIdx = 0
 	s.reloadPlayerSkipMarker(p)
 	if p.skipMarker.IntroSec != 95 || p.skipMarker.OutroSec != 120 || !p.skipMarker.Enabled {
-		t.Fatalf("source A markers did not persist: %+v", p.skipMarker)
+		t.Fatalf("source A lost the latest markers: %+v", p.skipMarker)
 	}
+	waitUI(t, tt, func() bool {
+		m, found, err := st.GetSkipMarker(p.skipScopeKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found && m.IntroSec == 95 && m.OutroSec == 120 && m.Enabled
+	})
+}
+
+func TestSkipMarkerRapidEditsAndClear(t *testing.T) {
+	s, st := testShellWithStore(t)
+	p := &playerState{title: "长剧", skipGlobalEnabled: true}
+	s.reloadPlayerSkipMarker(p)
+	key := p.skipScopeKey
+	synctest.Test(t, func(t *testing.T) {
+		s.setIntroSeconds(p, 90)
+		s.setOutroSeconds(p, 120)
+		s.clearSkipMarker(p)
+		s.setIntroSeconds(p, 45)
+		s.toggleShowSkipEnabled(p)
+		synctest.Wait()
+		m, found, err := st.GetSkipMarker(key)
+		if err != nil || !found || m.IntroSec != 45 || m.OutroSec != 0 || m.Enabled {
+			t.Fatalf("latest marker not saved: %+v, found=%v err=%v", m, found, err)
+		}
+
+		s.setOutroSeconds(p, 60)
+		s.clearSkipMarker(p)
+		s.reloadPlayerSkipMarker(p)
+		if p.hasSkipMarkers() || !p.skipMarker.Enabled {
+			t.Fatal("reloading after clear restored an older marker")
+		}
+		synctest.Wait()
+		if _, found, err := st.GetSkipMarker(key); err != nil || found {
+			t.Fatalf("an earlier save survived clear: found=%v err=%v", found, err)
+		}
+	})
 }
 
 func TestAutoSkipIntroAndOneTapUndo(t *testing.T) {
@@ -179,29 +215,35 @@ func TestAutoSkipOutroAdvancesAndUndoes(t *testing.T) {
 
 	st := videoplayer.State{Ready: true, Playing: true, Position: 2582 * time.Second, Duration: 2700 * time.Second}
 	p.vp = st
-	if !s.maybeApplyAutoSkip(p, st, time.Now()) {
-		t.Fatal("expected outro auto-skip to advance to next episode")
-	}
-	if p.epIdx != 1 {
-		t.Fatalf("epIdx = %d, want 1", p.epIdx)
-	}
-	if p.skipNotice == nil || p.skipNotice.undoKind != skipUndoOutro || p.skipNotice.prevEpIdx != 0 {
-		t.Fatalf("expected outro undo notice for ep 0, got %+v", p.skipNotice)
-	}
+	// Without a window the episode completion runs on its worker. Let it
+	// finish before inspecting the player or starting another request.
+	synctest.Test(t, func(t *testing.T) {
+		if !s.maybeApplyAutoSkip(p, st, time.Now()) {
+			t.Fatal("expected outro auto-skip to advance to next episode")
+		}
+		synctest.Wait()
+		if p.epIdx != 1 {
+			t.Fatalf("epIdx = %d, want 1", p.epIdx)
+		}
+		if p.skipNotice == nil || p.skipNotice.undoKind != skipUndoOutro || p.skipNotice.prevEpIdx != 0 {
+			t.Fatalf("expected outro undo notice for ep 0, got %+v", p.skipNotice)
+		}
 
-	// Undo returns to episode 0 at 2582s with both skip flags suppressed.
-	s.undoLastSkip(p)
-	if p.epIdx != 0 || p.startPos != 2582 || !p.skipIntroDone || !p.skipOutroDone {
-		t.Fatalf("after outro undo: epIdx=%d startPos=%v introDone=%v outroDone=%v",
-			p.epIdx, p.startPos, p.skipIntroDone, p.skipOutroDone)
-	}
+		// Undo returns to episode 0 at 2582s with both skip flags suppressed.
+		s.undoLastSkip(p)
+		synctest.Wait()
+		if p.epIdx != 0 || p.startPos != 2582 || !p.skipIntroDone || !p.skipOutroDone {
+			t.Fatalf("after outro undo: epIdx=%d startPos=%v introDone=%v outroDone=%v",
+				p.epIdx, p.startPos, p.skipIntroDone, p.skipOutroDone)
+		}
 
-	// On the last episode, outro skip does nothing (never cuts off finale).
-	p.epIdx = 1
-	p.skipOutroDone = false
-	if s.maybeApplyAutoSkip(p, st, time.Now()) {
-		t.Fatal("outro skip must not fire on the last episode")
-	}
+		// On the last episode, outro skip does nothing (never cuts off finale).
+		p.epIdx = 1
+		p.skipOutroDone = false
+		if s.maybeApplyAutoSkip(p, st, time.Now()) {
+			t.Fatal("outro skip must not fire on the last episode")
+		}
+	})
 }
 
 func TestSkipToggleClearAndFullscreenUI(t *testing.T) {
