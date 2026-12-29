@@ -28,6 +28,7 @@ import (
 
 	"github.com/arixbit/xiaomu-mobile/internal/app"
 	"github.com/arixbit/xiaomu-mobile/internal/config"
+	"github.com/arixbit/xiaomu-mobile/internal/importer"
 	"github.com/arixbit/xiaomu-mobile/internal/jarspider"
 	"github.com/arixbit/xiaomu-mobile/internal/library"
 	"github.com/arixbit/xiaomu-mobile/internal/logging"
@@ -73,10 +74,15 @@ type settingsState struct {
 	panCancel     context.CancelFunc
 
 	configs           []configRow
+	configsSeq        int
+	switchingConfig   bool
+	pendingSwitchID   int64
 	siteCounts        map[int64]int
 	liveSources       []store.LiveSource
 	importURL         string
 	importing         bool
+	importSeq         int
+	importCancel      context.CancelFunc
 	localImport       *localImportState
 	jarGuide          *importJarGuide
 	importLiveURL     string
@@ -119,11 +125,20 @@ type settingsState struct {
 }
 
 func (s *shell) fetchConfigsWithCounts(inspect func(int64, []store.Site)) ([]store.Config, map[int64]int, error) {
+	if s.svc == nil {
+		return nil, map[int64]int{}, nil
+	}
 	configs, err := s.svc.Configs()
 	counts := map[int64]int{}
 	for _, cfg := range configs {
 		if sites, serr := s.svc.Sites(cfg.ID); serr == nil {
-			counts[cfg.ID] = len(sites)
+			active := 0
+			for _, site := range sites {
+				if !site.Missing {
+					active++
+				}
+			}
+			counts[cfg.ID] = active
 			if inspect != nil && cfg.Enabled {
 				inspect(cfg.ID, sites)
 			}
@@ -133,10 +148,17 @@ func (s *shell) fetchConfigsWithCounts(inspect func(int64, []store.Site)) ([]sto
 }
 
 func (s *shell) loadSettings() {
+	if s.svc == nil {
+		s.settings.loading = false
+		return
+	}
 	s.settings.loading = true
 	s.settings.err = ""
+	s.settings.configsSeq++
+	seq := s.settings.configsSeq
+	fetchFn := fetchConfigsWithCountsCall
 	go logging.Guard("loadSettings", func() {
-		configs, counts, err := s.fetchConfigsWithCounts(nil)
+		configs, counts, err := fetchFn(s, nil)
 		liveSources, _ := s.svc.LiveSources()
 		protect, autoNext := false, true
 		autoFailover, skipIntroOutro := true, true
@@ -156,12 +178,14 @@ func (s *shell) loadSettings() {
 		startupTimeoutSec = app.NormalizeStartupTimeoutSec(startupTimeoutSec)
 		s.update(func() {
 			s.settings.loading = false
-			if err != nil {
-				s.settings.err = "配置列表没读出来，稍后再试"
-			} else {
-				s.settings.configs = configRowsOf(configs)
+			if s.settings.configsSeq == seq {
+				if err != nil {
+					s.settings.err = "配置列表没读出来，稍后再试"
+				} else {
+					s.settings.configs = configRowsOf(configs)
+					s.settings.siteCounts = counts
+				}
 			}
-			s.settings.siteCounts = counts
 			s.settings.liveSources = liveSources
 			s.settings.pan = s.svc.PanProviders()
 			s.settings.danmakuProtect = protect
@@ -181,16 +205,26 @@ func (s *shell) reloadConfigs() {
 }
 
 func (s *shell) reloadConfigsWithCtx(c *ui.Context, guide *importJarGuide) {
+	if s.svc == nil {
+		return
+	}
+	s.settings.configsSeq++
+	seq := s.settings.configsSeq
 	previous := s.settings.configs
+	fetchFn := fetchConfigsWithCountsCall
 	go logging.Guard("reloadConfigs", func() {
 		var inspect func(int64, []store.Site)
 		pending := map[int64]bool{}
 		if guide != nil {
 			inspect = s.pendingJarCheck(previous, pending)
 		}
-		configs, counts, err := s.fetchConfigsWithCounts(inspect)
+		configs, counts, err := fetchFn(s, inspect)
 		s.postUI(c, func() {
+			if s.settings.configsSeq != seq {
+				return
+			}
 			if err == nil {
+				s.settings.err = ""
 				if guide != nil && s.settings.jarGuide == guide {
 					if len(pending) == 0 {
 						s.settings.jarGuide = nil
@@ -352,6 +386,7 @@ func (s *shell) settingsMenus() {
 		menuRow(iconLayers, "影视源", right).OnClick(s.action(func() {
 			s.settings.notice = ""
 			s.settings.sheet = setSheetSources
+			s.reloadConfigsWithCtx(ui.Current(), nil)
 		}))
 		divider(colLineSoft)
 		enabled := 0
@@ -535,16 +570,17 @@ func (s *shell) changeLiveSources(change func() error, notice string) {
 // row); refresh/delete/sites stay as a compact secondary line —
 // the prototype sheet does not draw them, real use needs them.
 func (s *shell) configOptRow(row configRow) {
-	ui.Column().Style(style.Width(style.Fill)).Children(func() {
-		right := fmt.Sprintf("%d 个源", s.settings.siteCounts[row.ID])
+	ui.Column().Key(row.ID).Style(style.Width(style.Fill)).Children(func() {
+		right := fmt.Sprintf("%d 个源 · 点击启用", s.settings.siteCounts[row.ID])
 		if row.IsCurrent {
-			right += " · 已启用"
+			right = fmt.Sprintf("%d 个源 · 已启用", s.settings.siteCounts[row.ID])
 		}
 		optRow(row.Name, right, row.IsCurrent).OnClick(s.action(func() {
-			if !row.IsCurrent {
-				s.switchConfig(row.ID)
-			}
+			s.switchConfigWithCtx(ui.Current(), row.ID)
 		}))
+		if row.Address != "" {
+			ui.Text(row.Address).Style(style.FontSize(11), style.TextColor(colMuted), style.SingleLine(true), style.MaxLines(1), style.Padding(2, 4))
+		}
 		if row.LastError != "" {
 			ui.Text("上次刷新失败："+row.LastError).Style(style.FontSize(12), style.TextColor(colAccentLt), style.MaxLines(2), style.Padding(2, 4))
 		}
@@ -587,7 +623,7 @@ func (s *shell) importSheet() {
 		dst: &s.settings.importURL, busy: s.settings.importing, showScan: true,
 		errText: s.settings.notice,
 		hint:    "小幕不内置、不推荐任何配置。导入谁的配置就运行谁的代码（JS/jar 蜘蛛同理），只用你信得过的。",
-		onClose: s.closeImport, onSubmit: s.startImport, onFile: s.pickLocalConfig,
+		onClose: s.closeImport, onSubmit: func() { s.startImportWithCtx(ui.Current()) }, onFile: s.pickLocalConfig,
 	})
 }
 
@@ -629,21 +665,43 @@ func (s *shell) startSettingsLiveImport() {
 }
 
 func (s *shell) startImport() {
+	s.startImportWithCtx(nil)
+}
+
+func (s *shell) startImportWithCtx(c *ui.Context) {
 	raw := strings.TrimSpace(s.settings.importURL)
 	if raw == "" || s.settings.importing || s.settings.localImport != nil {
 		return
 	}
 	s.cancelJarAuth()
+	ctx, cancel := context.WithCancel(context.Background())
+	s.settings.importSeq++
+	seq := s.settings.importSeq
+	s.settings.importCancel = cancel
 	s.settings.importing = true
 	s.settings.notice = ""
+	importFn := importConfigCall
 	go logging.Guard("startImport", func() {
-		_, err := s.svc.ImportConfig(context.Background(), raw, true)
-		s.update(func() { s.finishImport(nil, err) })
+		defer cancel()
+		_, err := importFn(s.svc, ctx, raw, true)
+		s.postUI(c, func() {
+			if s.settings.importSeq != seq {
+				return
+			}
+			s.settings.importCancel = nil
+			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				s.settings.importing = false
+				s.reloadConfigsWithCtx(c, nil)
+				return
+			}
+			s.finishImport(c, err)
+		})
 	})
 }
 
 func (s *shell) reloadAfterImport(c *ui.Context) {
 	s.cancelJarAuth()
+	s.resetSearchResults()
 	if s.settings.sitesFor != 0 {
 		s.loadSitesWithCtx(c, s.settings.sitesFor)
 	} else {
@@ -652,10 +710,11 @@ func (s *shell) reloadAfterImport(c *ui.Context) {
 		s.settings.jarTrusted = nil
 	}
 	s.reloadConfigsWithCtx(c, s.settings.jarGuide)
-	s.loadContinueWatching()
+	s.loadContinueWatchingWithCtx(c)
 }
 
 func (s *shell) finishImport(c *ui.Context, err error) {
+	s.settings.importCancel = nil
 	s.settings.importing = false
 	s.reloadAfterImport(c)
 	if err != nil {
@@ -668,22 +727,46 @@ func (s *shell) finishImport(c *ui.Context, err error) {
 }
 
 func (s *shell) switchConfig(id int64) {
+	s.switchConfigWithCtx(nil, id)
+}
+
+func (s *shell) switchConfigWithCtx(c *ui.Context, id int64) {
 	s.cancelJarAuth()
+	s.settings.configsSeq++
+	if s.settings.switchingConfig {
+		s.settings.pendingSwitchID = id
+		return
+	}
+	s.settings.switchingConfig = true
+	s.settings.pendingSwitchID = 0
+	switchFn := switchConfigCall
 	go logging.Guard("switchConfig", func() {
-		err := s.svc.SwitchConfig(id)
-		s.update(func() {
+		err := switchFn(s.svc, id)
+		s.postUI(c, func() {
+			s.settings.switchingConfig = false
+			if s.settings.pendingSwitchID != 0 {
+				next := s.settings.pendingSwitchID
+				s.settings.pendingSwitchID = 0
+				s.switchConfigWithCtx(c, next)
+				return
+			}
 			if err != nil {
 				s.settings.notice = "切换没成功，稍后再试"
+				s.reloadConfigsWithCtx(c, nil)
 				return
 			}
 			s.settings.notice = "已切换当前配置"
-			s.reloadConfigs()
-			s.loadContinueWatching()
+			s.resetSearchResults()
+			s.reloadConfigsWithCtx(c, nil)
+			s.loadContinueWatchingWithCtx(c)
 		})
 	})
 }
 
 func (s *shell) refreshConfig(id int64) {
+	if s.svc == nil {
+		return
+	}
 	s.cancelJarAuth()
 	s.settings.notice = "正在刷新…"
 	go logging.Guard("refreshConfig", func() {
@@ -693,6 +776,7 @@ func (s *shell) refreshConfig(id int64) {
 				s.settings.notice = "刷新没成功：" + importErrorText(err)
 			} else {
 				s.settings.notice = "刷新成功"
+				s.resetSearchResults()
 			}
 			s.reloadConfigs()
 			s.loadContinueWatching()
@@ -709,7 +793,14 @@ func (s *shell) deleteConfig(id int64) {
 		return
 	}
 	s.settings.confirmDelete = 0
+	if s.svc == nil {
+		return
+	}
 	s.cancelJarAuth()
+	s.settings.configsSeq++
+	if s.settings.pendingSwitchID == id {
+		s.settings.pendingSwitchID = 0
+	}
 	go logging.Guard("deleteConfig", func() {
 		err := s.svc.DeleteConfig(id)
 		s.update(func() {
@@ -718,6 +809,7 @@ func (s *shell) deleteConfig(id int64) {
 				return
 			}
 			s.settings.notice = "已删除配置（重新导入同一地址可恢复）"
+			s.resetSearchResults()
 			if g := s.settings.jarGuide; g != nil {
 				delete(g.pending, id)
 			}
@@ -838,6 +930,21 @@ var (
 			return nil
 		}
 		return svc.SetSiteEnabled(id, enabled)
+	}
+	fetchConfigsWithCountsCall = func(s *shell, inspect func(int64, []store.Site)) ([]store.Config, map[int64]int, error) {
+		return s.fetchConfigsWithCounts(inspect)
+	}
+	switchConfigCall = func(svc *app.Service, id int64) error {
+		if svc == nil {
+			return app.ErrNoStore
+		}
+		return svc.SwitchConfig(id)
+	}
+	importConfigCall = func(svc *app.Service, ctx context.Context, raw string, setCurrent bool) ([]importer.Result, error) {
+		if svc == nil {
+			return nil, app.ErrNoStore
+		}
+		return svc.ImportConfig(ctx, raw, setCurrent)
 	}
 )
 
@@ -1199,6 +1306,8 @@ func (s *shell) toggleSiteEnabled(c *ui.Context, configID, siteID int64) {
 				if s.settings.sheet == setSheetSources {
 					s.settings.notice = "更新站点状态失败，请稍后重试"
 				}
+			} else {
+				s.resetSearchResults()
 			}
 			if s.settings.sitesFor == configID && s.settings.sitesSeq != seq {
 				s.loadSitesWithCtx(c, configID)

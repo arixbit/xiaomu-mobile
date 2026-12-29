@@ -30,6 +30,12 @@ func (s *shell) closeImport() {
 		}
 		s.settings.localImport = nil
 	}
+	if s.settings.importCancel != nil {
+		s.settings.importSeq++
+		s.settings.importCancel()
+		s.settings.importCancel = nil
+		s.settings.importing = false
+	}
 	s.settings.sheet = setSheetNone
 }
 

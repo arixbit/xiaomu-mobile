@@ -51,12 +51,19 @@ func (s *shell) loadHome() {
 // loadContinueWatching (re)loads the resume strip. Also called after
 // config changes in settings so the strip never shows stale rows.
 func (s *shell) loadContinueWatching() {
+	s.loadContinueWatchingWithCtx(nil)
+}
+
+func (s *shell) loadContinueWatchingWithCtx(c *ui.Context) {
+	if s.svc == nil {
+		return
+	}
 	s.home.cwRead++
 	read := s.home.cwRead
 	go logging.Guard("loadContinueWatching", func() {
 		items, err := s.svc.ContinueWatching(0)
 		cards := cwCards(items)
-		s.update(func() {
+		s.postUI(c, func() {
 			if s.home.cwRead != read {
 				return
 			}
