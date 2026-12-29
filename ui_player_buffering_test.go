@@ -70,7 +70,7 @@ func TestPlayerBuffering(t *testing.T) {
 			}
 			if layout.fullscreen {
 				pause, ok := tt.Find("暂停")
-				if !ok || pause.W != 36 || pause.Y < bounds.Y+bounds.H {
+				if !ok || pause.W != 44 || pause.Y < bounds.Y+bounds.H {
 					t.Fatalf("pause should be reachable in the bottom bar without overlapping the ring: ring %+v, pause %+v", bounds, pause)
 				}
 			}

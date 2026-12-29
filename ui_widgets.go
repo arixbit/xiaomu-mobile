@@ -43,7 +43,18 @@ func pageScroll() ui.Element {
 }
 
 func backControl(label string) ui.Element {
-	return ui.Text("‹").Style(style.FontSize(24), style.TextColor(colText), style.TextAlign(style.Center), style.Width(40), style.Height(40), style.Padding(4, 0), style.NoShrink(true), style.Background(colBackBtnBG), style.BorderWidth(1), style.BorderColor(colBackBtnBd), style.Radius(20)).Role(ui.RoleButton).Label(label)
+	hit := ui.Row().Style(
+		style.Width(44), style.Height(44), style.NoShrink(true),
+		style.Align(style.Center), style.Justify(style.Center),
+	).Role(ui.RoleButton).Label(label)
+	hit.Children(func() {
+		ui.Text("‹").Style(
+			style.FontSize(24), style.TextColor(colText), style.TextAlign(style.Center),
+			style.Width(40), style.Height(40), style.Padding(4, 0), style.NoShrink(true),
+			style.Background(colBackBtnBG), style.BorderWidth(1), style.BorderColor(colBackBtnBd), style.Radius(20),
+		).PassThrough(true)
+	})
+	return hit
 }
 
 // optRow is the prototype .opt: a full-width option line with a
@@ -148,7 +159,7 @@ func fieldInput(value *string, placeholder string) *ui.TextInputElement {
 
 // accentButton is the prototype .btn (full-width accent pill).
 func accentButton(label string) ui.Element {
-	return ui.Text(label).Style(style.FontSize(15), style.FontWeight(style.Bold), style.TextColor(style.RGB(255, 255, 255)), style.Background(colAccent), style.Radius(999), style.Padding(13, 16), style.Width(style.Fill), style.TextAlign(style.Center))
+	return ui.Text(label).Style(style.FontSize(15), style.FontWeight(style.Bold), style.TextColor(colAccentText), style.Background(colAccent), style.Radius(999), style.Padding(13, 16), style.Width(style.Fill), style.TextAlign(style.Center))
 }
 
 // ghostButton is the prototype .btn.ghost (flat2 pill with border).

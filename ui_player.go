@@ -1264,7 +1264,7 @@ const (
 	landscapeHeaderSize = 34
 	landscapeHeaderBand = landscapeHeaderTop + landscapeHeaderSize
 	// landscapeTransportBar matches the fullscreen transport row:
-	// 10px top padding, 36px controls, 12px bottom padding.
+	// 6px top padding, 44px controls, 8px bottom padding.
 	landscapeTransportBar = 58
 )
 
@@ -1272,7 +1272,7 @@ func (s *shell) playerTitleRow(p *playerState, fullscreen bool, right float32) {
 	c := ui.Current()
 	left := c.SafeArea().Get().Left
 	// The page handles the top inset. Keep the notch clear on the sides.
-	row := ui.Row().Style(style.Position(style.Absolute), style.Left(left), style.Right(right), style.Top(0), style.Padding(8, 14, 8, 14), style.Gap(10), style.Align(style.Center)).PassThrough(true)
+	row := ui.Row().Style(style.Position(style.Absolute), style.Left(left), style.Right(right), style.Top(0), style.Padding(6, 12, 6, 12), style.Gap(10), style.Align(style.Center)).PassThrough(true)
 	if fullscreen {
 		row.Style(style.Top(landscapeHeaderTop), style.Padding(0, 14))
 	}
@@ -1454,11 +1454,11 @@ func (s *shell) playerBottomBar(p *playerState, fullscreen bool) {
 	c := ui.Current()
 	insets := c.SafeArea().Get()
 	right, bottom, left := insets.Right, insets.Bottom, insets.Left
-	bar := ui.Row().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Padding(10, 16, 12, 16), style.Gap(14), style.Align(style.Center)).PassThrough(true)
+	bar := ui.Row().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Padding(6, 12, 8, 12), style.Gap(6), style.Align(style.Center)).PassThrough(true)
 	if fullscreen {
-		bar.Style(style.Left(left+14), style.Right(right+14), style.Bottom(bottom+12), style.Gap(12))
+		bar.Style(style.Left(left+14), style.Right(right+14), style.Bottom(bottom+12), style.Gap(4))
 	} else if !p.live {
-		bar.Style(style.Left(left), style.Right(right), style.Padding(10, 8, 12, 8), style.Gap(8))
+		bar.Style(style.Left(left), style.Right(right), style.Padding(6, 4, 8, 4), style.Gap(4))
 	}
 	bar.Children(func() {
 		if fullscreen && !p.live {
@@ -1658,7 +1658,7 @@ func (s *shell) playerDanmakuButton(p *playerState) {
 	if on {
 		color = colAccent
 	}
-	btn := ui.Box().Style(style.Width(36), style.Height(36), style.NoShrink(true)).Role(ui.RoleButton).Label("弹幕")
+	btn := ui.Box().Style(style.Width(44), style.Height(44), style.NoShrink(true)).Role(ui.RoleButton).Label("弹幕")
 	if !ready {
 		btn.Style(ui.LiveOpacity(0.45))
 	}
@@ -1675,7 +1675,7 @@ func (s *shell) playerDanmakuButton(p *playerState) {
 }
 
 func playerGlyphButton(label string, draw iconDraw, filled bool) ui.Element {
-	btn := ui.Column().Style(style.Width(36), style.Height(36), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).
+	btn := ui.Column().Style(style.Width(44), style.Height(44), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).
 		Role(ui.RoleButton).Label(label)
 	btn.Children(func() {
 		if filled {
@@ -1885,8 +1885,8 @@ func (s *shell) portraitHeader(p *playerState, tabs []int, active int) {
 				}
 			}
 
-			ui.Box().Style(style.Width(style.Fill), style.Height(40)).Children(func() {
-				ui.Row().Style(style.Width(style.Fill), style.Height(40), style.Padding(0, navPadX-tabPadX), style.Align(style.Center)).Children(func() {
+			ui.Box().Style(style.Width(style.Fill), style.Height(44)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Height(44), style.Padding(0, navPadX-tabPadX), style.Align(style.Center)).Children(func() {
 					for _, tab := range tabs {
 						tab := tab
 						on := tab == active
@@ -1897,7 +1897,7 @@ func (s *shell) portraitHeader(p *playerState, tabs []int, active int) {
 							fg = colText
 							size = 15
 						}
-						item := ui.Row().Style(style.Height(40), style.Padding(0, tabPadX), style.Align(style.Center), style.Gap(4), style.NoShrink(true)).
+						item := ui.Row().Style(style.Height(44), style.Padding(0, tabPadX), style.Align(style.Center), style.Gap(4), style.NoShrink(true)).
 							Role(ui.RoleButton).Label(portraitTabAccessLabel(tab))
 						item.Children(func() {
 							txt := ui.Text(label).Style(style.FontSize(size), style.TextColor(fg), style.SingleLine(true))
@@ -2416,7 +2416,7 @@ func (s *shell) danmakuMatchBody(p *playerState, landscape bool) {
 
 func danmakuUseButton(label string, used, busy bool) ui.Element {
 	text := "使用"
-	bg, fg := colAccent, style.RGB(255, 255, 255)
+	bg, fg := colAccent, colAccentText
 	if used {
 		text = "使用中"
 		bg, fg = style.RGBA(255, 255, 255, 0.11), colMuted
