@@ -215,12 +215,13 @@ https://ai.arixbit.me/xiaomu/altstore.json
 go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.14
 mygo doctor
 sh scripts/mygo-android.sh dev -platform android
-sh scripts/mygo-android.sh build -platform android
-sh scripts/mygo-ios.sh simulator
-sh scripts/mygo-ios.sh
-go test ./...
-go vet ./...
+sh scripts/build-test.sh android-arm64
+sh scripts/build-test.sh ios-simulator
+sh scripts/build-test.sh ios-arm64
+sh scripts/check-local.sh
 ```
+
+日常测试包、设备安装、外置卷与归档见[本地构建规范](docs/local-build.md)。三个测试目标均需 Git 和 Python 3，成功后按返回的 JSON 取本次路径。打包不会自动安装。Android 的 dev 命令会操作设备，只在授权调试时运行。
 
 Android 构建需要 SDK、NDK 和 JDK。仓库脚本会应用针对当前 MyGo 版本的 Android 补丁。
 
