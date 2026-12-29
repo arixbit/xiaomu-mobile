@@ -68,6 +68,7 @@ type shell struct {
 	playbackInactive bool
 	pip              pictureInPicture
 	favoriteWrites   map[string]*detailFavoriteWrite
+	skipWrites       skipMarkerWrites
 
 	share            shareState
 	fetchSharePoster func(context.Context, string) (image.Image, error)
