@@ -8,6 +8,7 @@ import (
 	"image/draw"
 	"image/jpeg"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -514,5 +515,251 @@ func TestPlayerEngineResumeAndLateCallbacks(t *testing.T) {
 	first.notify(mpvState(mpv.Snapshot{State: mpv.StateEnded}))
 	if p.vp.Ended || p.player != next {
 		t.Fatal("an old EOF reached the new episode")
+	}
+}
+
+type fakeMPVController struct {
+	mu           sync.Mutex
+	ops          []string
+	seeks        []time.Duration
+	closes       int
+	snap         mpv.Snapshot
+	stats        mpv.PlaybackStats
+	seekEntered  chan time.Duration
+	seekRelease  chan struct{}
+	statsEntered chan struct{}
+	statsRelease chan struct{}
+}
+
+func (f *fakeMPVController) record(op string) {
+	f.mu.Lock()
+	f.ops = append(f.ops, op)
+	f.mu.Unlock()
+}
+
+func (f *fakeMPVController) Play() error {
+	f.record("play")
+	return nil
+}
+
+func (f *fakeMPVController) Pause() error {
+	f.record("pause")
+	return nil
+}
+
+func (f *fakeMPVController) Seek(pos time.Duration) error {
+	f.mu.Lock()
+	f.seeks = append(f.seeks, pos)
+	f.ops = append(f.ops, "seek="+pos.String())
+	entered, release := f.seekEntered, f.seekRelease
+	f.mu.Unlock()
+	if entered != nil {
+		select {
+		case entered <- pos:
+		default:
+		}
+	}
+	if release != nil {
+		<-release
+	}
+	return nil
+}
+
+func (f *fakeMPVController) SeekFast(pos time.Duration) error {
+	f.record("seek-fast=" + pos.String())
+	return nil
+}
+
+func (f *fakeMPVController) SetVolume(v float64) error {
+	f.record("volume=" + strings.TrimSuffix(strings.TrimSuffix(time.Duration(v*float64(time.Millisecond)).String(), "ms"), ".0"))
+	return nil
+}
+
+func (f *fakeMPVController) SetSpeed(rate float64) error {
+	f.record("speed=" + strings.TrimSuffix(time.Duration(rate*float64(time.Second)).String(), "s"))
+	return nil
+}
+
+func (f *fakeMPVController) Stats() (mpv.PlaybackStats, error) {
+	f.record("stats")
+	f.mu.Lock()
+	entered, release, st := f.statsEntered, f.statsRelease, f.stats
+	f.mu.Unlock()
+	if entered != nil {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+	}
+	if release != nil {
+		<-release
+	}
+	return st, nil
+}
+
+func (f *fakeMPVController) SetPropertyString(name, value string) error {
+	f.record("setprop:" + name + "=" + value)
+	return nil
+}
+
+func (f *fakeMPVController) Snapshot() mpv.Snapshot {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.snap
+}
+
+func (f *fakeMPVController) Close() error {
+	f.mu.Lock()
+	f.closes++
+	f.ops = append(f.ops, "close")
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeMPVController) snapshotOps() ([]string, []time.Duration, int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.ops...), append([]time.Duration(nil), f.seeks...), f.closes
+}
+
+func TestMPVCommandQueueDoesNotBlockAndCoalescesSeeks(t *testing.T) {
+	ctrl := &fakeMPVController{
+		seekEntered: make(chan time.Duration, 4),
+		seekRelease: make(chan struct{}),
+	}
+	buf := rebufferPolicy{extended: true}
+	q := newMPVCommandQueue(ctrl, &buf)
+	q.Seek(10 * time.Second)
+	if got := <-ctrl.seekEntered; got != 10*time.Second {
+		t.Fatalf("first seek = %v, want 10s", got)
+	}
+	done := make(chan struct{})
+	go func() {
+		q.Seek(20 * time.Second)
+		q.Rebuffer(mpv.Snapshot{State: mpv.StatePlaying, Speed: 1, Position: 20 * time.Second, Duration: time.Minute, DownloadSpeed: 1000}, time.Unix(100, 0))
+		q.Seek(30 * time.Second)
+		q.SetVolume(40)
+		q.SetVolume(60)
+		q.Pause()
+		q.Play()
+		q.Pause()
+		q.SetRate(1.5)
+		q.Seek(40 * time.Second)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("command queue blocked caller while Seek was stalled")
+	}
+	close(ctrl.seekRelease)
+	// Wait for the queued tail seek to run before Close drops pending commands.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if _, seeks, _ := ctrl.snapshotOps(); len(seeks) >= 2 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	q.Close()
+	select {
+	case <-q.done:
+	case <-time.After(time.Second):
+		t.Fatal("command queue did not stop after Close")
+	}
+	ops, seeks, closes := ctrl.snapshotOps()
+	if closes != 1 {
+		t.Fatalf("closes = %d, want 1", closes)
+	}
+	if len(seeks) != 2 || seeks[0] != 10*time.Second || seeks[1] != 40*time.Second {
+		t.Fatalf("seeks = %v, want [10s 40s]", seeks)
+	}
+	joined := strings.Join(ops, ",")
+	for _, want := range []string{"setprop:cache-pause-wait=1", "volume=60", "pause", "speed=1.5", "play", "seek=40s", "close"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("ops %v missing %q", ops, want)
+		}
+	}
+	for _, unwanted := range []string{"volume=40", "seek=20s", "seek=30s", "stats"} {
+		if strings.Contains(joined, unwanted) {
+			t.Fatalf("ops %v unexpectedly contained %q", ops, unwanted)
+		}
+	}
+}
+
+func TestMPVCommandQueueCloseDropsPendingAndDoesNotBlock(t *testing.T) {
+	ctrl := &fakeMPVController{
+		seekEntered: make(chan time.Duration, 2),
+		seekRelease: make(chan struct{}),
+	}
+	q := newMPVCommandQueue(ctrl, &rebufferPolicy{})
+	q.Seek(10 * time.Second)
+	<-ctrl.seekEntered
+	done := make(chan struct{})
+	go func() {
+		q.Seek(20 * time.Second)
+		q.Rebuffer(mpv.Snapshot{State: mpv.StatePlaying, Speed: 1, Position: 20 * time.Second, Duration: time.Minute, DownloadSpeed: 1000}, time.Unix(100, 0))
+		q.Seek(30 * time.Second)
+		q.Close()
+		q.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("Close blocked while Seek was stalled")
+	}
+	close(ctrl.seekRelease)
+	<-q.done
+	ops, seeks, closes := ctrl.snapshotOps()
+	if closes != 1 || len(seeks) != 1 || seeks[0] != 10*time.Second || strings.Contains(strings.Join(ops, ","), "stats") {
+		t.Fatalf("after close: closes=%d seeks=%v ops=%v", closes, seeks, ops)
+	}
+}
+
+func TestMPVCommandQueueRebufferRunsOffUIThread(t *testing.T) {
+	ctrl := &fakeMPVController{
+		stats:        mpv.PlaybackStats{VideoBitrate: 720000, AudioBitrate: 80000},
+		statsEntered: make(chan struct{}, 2),
+		statsRelease: make(chan struct{}),
+	}
+	q := newMPVCommandQueue(ctrl, &rebufferPolicy{})
+	snap := mpv.Snapshot{State: mpv.StatePlaying, Speed: 1, Position: 10 * time.Second, Duration: time.Minute, DownloadSpeed: 50000}
+	t0 := time.Unix(100, 0)
+	done := make(chan struct{})
+	go func() {
+		q.Rebuffer(snap, t0)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("Rebuffer blocked caller while Stats was stalled")
+	}
+	<-ctrl.statsEntered
+	close(ctrl.statsRelease)
+	// Wait for the first sample to finish before enqueueing the second so it is not coalesced away.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if ops, _, _ := ctrl.snapshotOps(); len(ops) >= 1 {
+			// Ensure the worker is idle before enqueueing the second Rebuffer.
+			time.Sleep(15 * time.Millisecond)
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	q.Rebuffer(snap, t0.Add(time.Second))
+	deadline = time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if ops, _, _ := ctrl.snapshotOps(); strings.Contains(strings.Join(ops, ","), "setprop:cache-pause-wait=2") {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	q.Close()
+	<-q.done
+	ops, _, _ := ctrl.snapshotOps()
+	if !strings.Contains(strings.Join(ops, ","), "setprop:cache-pause-wait=2") {
+		t.Fatalf("expected cache-pause-wait=2 after two slow samples, got %v", ops)
 	}
 }

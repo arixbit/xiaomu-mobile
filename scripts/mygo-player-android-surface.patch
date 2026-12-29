@@ -1,0 +1,348 @@
+--- a/android_surface.go
++++ b/android_surface.go
+@@ -8,7 +8,9 @@
+ )
+ 
+ // androidSurface serializes native callbacks and deferred resizes with VO
+-// teardown. Keep the JNI view outside this state so it can be tested on host.
++// teardown off the Android main thread so synchronous libmpv property writes
++// cannot stall SurfaceHolder callbacks or trigger ANRs during slow seeks.
++// Keep the JNI view outside this state so it can be tested on host.
+ type androidSurface struct {
+ 	client interface {
+ 		SetPropertyString(string, string) error
+@@ -16,17 +18,90 @@
+ 	}
+ 	onFrame func()
+ 
+-	mu         sync.Mutex
+-	closed     bool
+-	surfaceRef int64
+-	size       string
+-	redraw     *time.Timer
++	mu          sync.Mutex
++	closed      bool
++	surfaceRef  int64
++	appliedRef  int64
++	size        string
++	appliedSize string
++	wantRedraw  bool
++	rearmRedraw bool
++	redraw      *time.Timer
++	workerOn    bool
++	syncWait    []chan struct{}
+ 
+ 	frameW atomic.Int32
+ 	frameH atomic.Int32
+ 	frames atomic.Uint64
+ }
+ 
++func (r *androidSurface) ensureWorkerLocked() {
++	if !r.workerOn {
++		r.workerOn = true
++		go r.run()
++	}
++}
++
++func (r *androidSurface) run() {
++	for {
++		r.mu.Lock()
++		targetRef := r.surfaceRef
++		appliedRef := r.appliedRef
++		targetSize := r.size
++		appliedSize := r.appliedSize
++		wantRedraw := r.wantRedraw
++		rearm := r.rearmRedraw
++
++		switch {
++		case targetRef == 0 && appliedRef != 0:
++			r.appliedRef = 0
++			r.appliedSize = ""
++			r.wantRedraw = false
++			r.rearmRedraw = false
++			r.mu.Unlock()
++			_ = r.client.SetPropertyString("vo", "null")
++			_ = r.client.SetPropertyInt64("wid", 0)
++		case targetRef != 0 && targetRef != appliedRef:
++			r.appliedRef = targetRef
++			r.appliedSize = targetSize
++			r.wantRedraw = false
++			r.rearmRedraw = false
++			r.mu.Unlock()
++			if targetSize != "" {
++				_ = r.client.SetPropertyString("android-surface-size", targetSize)
++			}
++			_ = r.client.SetPropertyInt64("wid", targetRef)
++			_ = r.client.SetPropertyString("vo", "gpu")
++		case targetRef != 0 && targetSize != appliedSize:
++			r.appliedSize = targetSize
++			r.mu.Unlock()
++			if targetSize != "" {
++				_ = r.client.SetPropertyString("android-surface-size", targetSize)
++			}
++		case targetRef != 0 && wantRedraw && targetSize != "":
++			r.wantRedraw = false
++			r.rearmRedraw = false
++			r.mu.Unlock()
++			if rearm {
++				// mpv may ignore another 0x0 after the previous refresh.
++				_ = r.client.SetPropertyString("android-surface-size", targetSize)
++			}
++			_ = r.client.SetPropertyString("android-surface-size", "0x0")
++		default:
++			r.wantRedraw = false
++			r.rearmRedraw = false
++			waiters := r.syncWait
++			r.syncWait = nil
++			r.workerOn = false
++			r.mu.Unlock()
++			for _, ch := range waiters {
++				close(ch)
++			}
++			return
++		}
++	}
++}
++
+ func (r *androidSurface) OnAvailable(surfaceRef int64, width, height int) {
+ 	r.mu.Lock()
+ 	if r.closed || surfaceRef == 0 {
+@@ -35,9 +110,8 @@
+ 	}
+ 	r.surfaceRef = surfaceRef
+ 	r.resizeLocked(width, height)
+-	_ = r.client.SetPropertyInt64("wid", surfaceRef)
+-	_ = r.client.SetPropertyString("vo", "gpu")
+ 	r.frames.Add(1)
++	r.ensureWorkerLocked()
+ 	r.mu.Unlock()
+ 
+ 	if r.onFrame != nil {
+@@ -50,6 +124,7 @@
+ 	defer r.mu.Unlock()
+ 	if !r.closed && r.surfaceRef != 0 {
+ 		r.resizeLocked(width, height)
++		r.ensureWorkerLocked()
+ 	}
+ }
+ 
+@@ -61,14 +136,13 @@
+ 		return
+ 	}
+ 	r.size = fmt.Sprintf("%dx%d", width, height)
+-	_ = r.client.SetPropertyString("android-surface-size", r.size)
+ 	r.scheduleLocked(false)
+ }
+ 
+ func (r *androidSurface) RequestRedraw() {
+ 	r.mu.Lock()
+ 	defer r.mu.Unlock()
+-	if r.size != "" && r.redraw == nil {
++	if !r.closed && r.surfaceRef != 0 && r.size != "" && r.redraw == nil {
+ 		r.scheduleLocked(true)
+ 	}
+ }
+@@ -81,15 +155,13 @@
+ 		r.mu.Lock()
+ 		defer r.mu.Unlock()
+ 		// Stop cannot retract a callback already waiting for the lock.
+-		if r.redraw != timer {
++		if r.redraw != timer || r.closed || r.surfaceRef == 0 || r.size == "" {
+ 			return
+ 		}
+ 		r.redraw = nil
+-		if rearm {
+-			// mpv may ignore another 0x0 after the previous refresh.
+-			_ = r.client.SetPropertyString("android-surface-size", r.size)
+-		}
+-		_ = r.client.SetPropertyString("android-surface-size", "0x0")
++		r.wantRedraw = true
++		r.rearmRedraw = rearm
++		r.ensureWorkerLocked()
+ 	})
+ 	r.redraw = timer
+ }
+@@ -100,31 +172,43 @@
+ 		r.redraw = nil
+ 	}
+ 	r.size = ""
++	r.wantRedraw = false
++	r.rearmRedraw = false
+ }
+ 
+ // OnDestroyed must finish detaching mpv before Kotlin releases the JNI ref.
+ func (r *androidSurface) OnDestroyed() {
+ 	r.mu.Lock()
+-	defer r.mu.Unlock()
+-	r.detachLocked()
+-}
+-
+-func (r *androidSurface) detachLocked() {
+ 	r.cancelLocked()
+-	if r.surfaceRef != 0 {
+-		r.surfaceRef = 0
+-		_ = r.client.SetPropertyString("vo", "null")
+-		_ = r.client.SetPropertyInt64("wid", 0)
+-	}
++	r.surfaceRef = 0
++	if r.appliedRef == 0 && !r.workerOn {
++		r.mu.Unlock()
++		return
++	}
++	done := make(chan struct{})
++	r.syncWait = append(r.syncWait, done)
++	r.ensureWorkerLocked()
++	r.mu.Unlock()
++	<-done
+ }
+ 
+ func (r *androidSurface) close() bool {
+ 	r.mu.Lock()
+-	defer r.mu.Unlock()
+ 	if r.closed {
++		r.mu.Unlock()
+ 		return false
+ 	}
+ 	r.closed = true
+-	r.detachLocked()
++	r.cancelLocked()
++	r.surfaceRef = 0
++	if r.appliedRef == 0 && !r.workerOn {
++		r.mu.Unlock()
++		return true
++	}
++	done := make(chan struct{})
++	r.syncWait = append(r.syncWait, done)
++	r.ensureWorkerLocked()
++	r.mu.Unlock()
++	<-done
+ 	return true
+ }
+--- a/android_surface_test.go
++++ b/android_surface_test.go
+@@ -3,15 +3,21 @@
+ import (
+ 	"fmt"
+ 	"slices"
++	"sync"
+ 	"testing"
+ 	"testing/synctest"
+ 	"time"
+ )
+ 
+-type androidSurfaceLog []string
++type androidSurfaceLog struct {
++	mu     sync.Mutex
++	writes []string
++}
+ 
+ func (l *androidSurfaceLog) SetPropertyString(name, value string) error {
+-	*l = append(*l, name+"="+value)
++	l.mu.Lock()
++	l.writes = append(l.writes, name+"="+value)
++	l.mu.Unlock()
+ 	return nil
+ }
+ 
+@@ -22,9 +28,9 @@
+ // Virtual time alone does not synchronize reads with future timer writes.
+ func (l *androidSurfaceLog) snapshot(r *androidSurface) []string {
+ 	synctest.Wait()
+-	r.mu.Lock()
+-	defer r.mu.Unlock()
+-	return slices.Clone(*l)
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	return slices.Clone(l.writes)
+ }
+ 
+ func TestAndroidSurfaceResize(t *testing.T) {
+@@ -93,12 +99,13 @@
+ 				}
+ 				time.Sleep(time.Second)
+ 				synctest.Wait()
++				got := log.snapshot(&r)
+ 				if event == "replace" {
+-					if !slices.Equal(log[n:], []string{"android-surface-size=0x0"}) {
+-						t.Fatalf("replacement writes: %v", log[n:])
++					if !slices.Equal(got[n:], []string{"android-surface-size=0x0"}) {
++						t.Fatalf("replacement writes: %v", got[n:])
+ 					}
+-				} else if len(log) != n {
+-					t.Fatalf("inactive writes: %v", log[n:])
++				} else if len(got) != n {
++					t.Fatalf("inactive writes: %v", got[n:])
+ 				}
+ 			})
+ 		})
+@@ -118,8 +125,68 @@
+ 		time.AfterFunc(50*time.Millisecond, func() { r.close() })
+ 		time.Sleep(time.Second)
+ 		synctest.Wait()
+-		if r.close() || !slices.Equal(log[len(log)-2:], []string{"vo=null", "wid=0"}) {
+-			t.Fatalf("teardown writes: %v", log)
++		got := log.snapshot(&r)
++		if r.close() || !slices.Equal(got[len(got)-2:], []string{"vo=null", "wid=0"}) {
++			t.Fatalf("teardown writes: %v", got)
+ 		}
+ 	})
+ }
++
++type blockingSurfaceClient struct {
++	entered chan string
++	release chan struct{}
++	mu      sync.Mutex
++	writes  []string
++}
++
++func (c *blockingSurfaceClient) SetPropertyString(name, value string) error {
++	entry := name + "=" + value
++	select {
++	case c.entered <- entry:
++	default:
++	}
++	<-c.release
++	c.mu.Lock()
++	c.writes = append(c.writes, entry)
++	c.mu.Unlock()
++	return nil
++}
++
++func (c *blockingSurfaceClient) SetPropertyInt64(name string, value int64) error {
++	return c.SetPropertyString(name, fmt.Sprint(value))
++}
++
++func TestAndroidSurfaceCallbacksDoNotBlockOnSlowClient(t *testing.T) {
++	c := &blockingSurfaceClient{
++		entered: make(chan string, 4),
++		release: make(chan struct{}),
++	}
++	r := androidSurface{client: c}
++	done := make(chan struct{})
++	go func() {
++		r.OnAvailable(1, 1920, 1080)
++		r.OnSizeChanged(1280, 720)
++		r.OnSizeChanged(640, 360)
++		close(done)
++	}()
++	select {
++	case <-done:
++	case <-time.After(100 * time.Millisecond):
++		t.Fatal("Surface callbacks blocked on slow libmpv property write")
++	}
++	select {
++	case <-c.entered:
++	case <-time.After(time.Second):
++		t.Fatal("worker never started applying surface properties")
++	}
++	close(c.release)
++	if !r.close() {
++		t.Fatal("close returned false")
++	}
++	c.mu.Lock()
++	writes := slices.Clone(c.writes)
++	c.mu.Unlock()
++	if len(writes) < 4 || writes[len(writes)-2] != "vo=null" || writes[len(writes)-1] != "wid=0" {
++		t.Fatalf("unexpected writes after close: %v", writes)
++	}
++}

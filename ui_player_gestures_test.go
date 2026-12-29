@@ -253,3 +253,50 @@ func TestPlayerPictureGestures(t *testing.T) {
 		}
 	})
 }
+
+type fastPicturePlaybackLog struct {
+	*picturePlaybackLog
+	fastSeeks []time.Duration
+	events    []string
+}
+
+func (l *fastPicturePlaybackLog) Seek(pos time.Duration) {
+	l.events = append(l.events, "seek="+pos.String())
+	l.picturePlaybackLog.Seek(pos)
+}
+
+func (l *fastPicturePlaybackLog) SeekFast(pos time.Duration) {
+	l.events = append(l.events, "fast="+pos.String())
+	l.fastSeeks = append(l.fastSeeks, pos)
+}
+
+func (l *fastPicturePlaybackLog) SetRate(rate float64) {
+	l.events = append(l.events, "rate")
+	l.picturePlaybackLog.SetRate(rate)
+}
+
+func TestPictureRewindUsesFastSeekAndCommitsExact(t *testing.T) {
+	p := &playerState{rate: 1.25, vp: videoplayer.State{
+		Ready: true, Playing: true, Position: 10 * time.Second, Duration: time.Minute,
+	}}
+	log := &fastPicturePlaybackLog{picturePlaybackLog: &picturePlaybackLog{}}
+	tt := ui.NewTester(func() {
+		area := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill))
+		p.bindPictureGesture(area, 400, 220, log, nil, func() {}, nil)
+	}, 400, 220)
+	tt.FingerDown(ui.Point{X: 80, Y: 120})
+	tt.Advance(pictureHoldDelay)
+	p.vp.Playing = false
+	tt.Advance(pictureRewindTick)
+	tt.Advance(pictureRewindTick)
+	if len(log.fastSeeks) != 2 || len(log.seeks) != 0 {
+		t.Fatalf("rewind ticks should use SeekFast only: fast=%v exact=%v", log.fastSeeks, log.seeks)
+	}
+	tt.FingerUp(ui.Point{X: 80, Y: 120})
+	if len(log.seeks) != 1 || log.seeks[0] != log.fastSeeks[len(log.fastSeeks)-1] {
+		t.Fatalf("release should commit exact seek to %v, got %v", log.fastSeeks[len(log.fastSeeks)-1], log.seeks)
+	}
+	if got := log.events[len(log.events)-2:]; !slices.Equal(got, []string{"seek=" + log.seeks[0].String(), "rate"}) {
+		t.Fatalf("exact seek must precede rate resume: %v", log.events)
+	}
+}

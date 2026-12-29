@@ -1,0 +1,321 @@
+--- a/plugins/videoplayer/android/VideoPlayerPlugin.kt
++++ b/plugins/videoplayer/android/VideoPlayerPlugin.kt
+@@ -6,72 +6,110 @@
+ import android.media.PlaybackParams
+ import android.net.Uri
+ import android.os.Handler
+-import android.os.Looper
++import android.os.HandlerThread
+ import android.view.Surface
+ import android.view.TextureView
+ import org.json.JSONObject
+ 
+ private class PlayerView(context: Context, val id: Long, args: JSONObject) : TextureView(context), TextureView.SurfaceTextureListener {
+-    val player = MediaPlayer()
+-    var ready = false
+-    var ended = false
+-    var error = ""
++    private val worker = HandlerThread("mygo-videoplayer-$id").apply { start() }
++    private val handler = Handler(worker.looper)
++    private var player: MediaPlayer? = null
++    private var activeSurface: Surface? = null
++    private var disposed = false
++    private var ready = false
++    private var ended = false
++    private var error = ""
+     private var preparing = false
+     // What was asked of it, which waits until it is ready.
+     private var playing = args.optBoolean("autoPlay")
+     private var rate = 1f
+     private var playerRate = 1f
+     private var seekTo = -1L
+-    private val ticks = Handler(Looper.getMainLooper())
++    @Volatile private var pendingSeekMs = Long.MIN_VALUE
++    @Volatile private var videoW = 0
++    @Volatile private var videoH = 0
++    private val appContext = context.applicationContext
++    private val source = args.optString("source")
++    private val loop = args.optBoolean("loop")
++    private val muted = args.optBoolean("muted")
+     private val tick = object : Runnable {
+         override fun run() {
+-            if (ready && player.isPlaying) send()
+-            ticks.postDelayed(this, 250)
+-        }
++            if (disposed) return
++            if (ready && runCatching { player?.isPlaying == true }.getOrDefault(false)) send()
++            handler.postDelayed(this, 250)
++        }
++    }
++    private val seekRunnable = Runnable {
++        val ms = pendingSeekMs
++        if (disposed || ms == Long.MIN_VALUE) return@Runnable
++        pendingSeekMs = Long.MIN_VALUE
++        ended = false
++        val p = player ?: return@Runnable
++        if (ready) runCatching { p.seekTo(ms, MediaPlayer.SEEK_CLOSEST) } else seekTo = ms
+     }
+ 
+     init {
+         surfaceTextureListener = this
+-        player.isLooping = args.optBoolean("loop")
+-        if (args.optBoolean("muted")) player.setVolume(0f, 0f)
+-        val source = args.optString("source")
+-        try {
+-            if (source.contains("://")) player.setDataSource(context, Uri.parse(source)) else player.setDataSource(source)
+-        } catch (e: Exception) {
+-            error = e.toString()
+-        }
+-        player.setOnPreparedListener {
+-            ready = true
+-            if (seekTo >= 0) it.seekTo(seekTo, MediaPlayer.SEEK_CLOSEST)
+-            // A rate it cannot play at fails here with no call to answer.
+-            runCatching { update() }
+-            send()
+-        }
+-        player.setOnCompletionListener {
+-            ended = true
+-            playing = false
+-            send()
+-        }
+-        player.setOnSeekCompleteListener { send() }
+-        player.setOnVideoSizeChangedListener { _, _, _ ->
+-            fit()
+-            send()
+-        }
+         addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fit() }
+-        player.setOnErrorListener { _, what, extra ->
+-            // Asking a failed player how long its video is fails again, here.
+-            ready = false
+-            error = "MediaPlayer error $what/$extra"
+-            send()
+-            true
+-        }
+-        ticks.post(tick)
++        handler.post {
++            if (disposed) return@post
++            val p = MediaPlayer()
++            player = p
++            p.isLooping = loop
++            if (muted) p.setVolume(0f, 0f)
++            try {
++                if (source.contains("://")) p.setDataSource(appContext, Uri.parse(source)) else p.setDataSource(source)
++            } catch (e: Exception) {
++                error = e.toString()
++            }
++            p.setOnPreparedListener { mp ->
++                if (disposed) return@setOnPreparedListener
++                ready = true
++                videoW = mp.videoWidth
++                videoH = mp.videoHeight
++                post { fit() }
++                if (seekTo >= 0) {
++                    val target = seekTo
++                    seekTo = -1L
++                    runCatching { mp.seekTo(target, MediaPlayer.SEEK_CLOSEST) }
++                }
++                // A rate it cannot play at fails here with no call to answer.
++                runCatching { update() }
++                send()
++            }
++            p.setOnCompletionListener {
++                if (disposed) return@setOnCompletionListener
++                ended = true
++                playing = false
++                send()
++            }
++            p.setOnSeekCompleteListener {
++                if (!disposed) send()
++            }
++            p.setOnVideoSizeChangedListener { _, w, h ->
++                if (disposed) return@setOnVideoSizeChangedListener
++                videoW = w
++                videoH = h
++                post { fit() }
++                send()
++            }
++            p.setOnErrorListener { _, what, extra ->
++                if (disposed) return@setOnErrorListener true
++                // Asking a failed player how long its video is fails again, here.
++                ready = false
++                error = "MediaPlayer error $what/$extra"
++                send()
++                true
++            }
++            handler.post(tick)
++        }
+     }
+ 
+     /** Shows the video whole in the view, keeping its shape: a texture fills the view. */
+     private fun fit() {
+-        val vw = player.videoWidth.toFloat()
+-        val vh = player.videoHeight.toFloat()
++        val vw = videoW.toFloat()
++        val vh = videoH.toFloat()
+         if (vw <= 0 || vh <= 0 || width == 0 || height == 0) return
+         val k = minOf(width / vw, height / vh)
+         val sx = vw * k / width
+@@ -82,60 +120,114 @@
+     }
+ 
+     fun play(on: Boolean) {
+-        playing = on
+-        if (on) ended = false
+-        update()
++        handler.post {
++            if (disposed) return@post
++            playing = on
++            if (on) ended = false
++            update()
++            send()
++        }
+     }
+ 
+     fun rate(r: Float) {
+-        rate = r
+-        update()
++        handler.post {
++            if (disposed) return@post
++            rate = r
++            update()
++        }
++    }
++
++    fun volume(v: Float) {
++        handler.post {
++            if (disposed) return@post
++            runCatching { player?.setVolume(v, v) }
++        }
+     }
+ 
+     fun seek(ms: Long) {
+-        ended = false
+-        if (ready) player.seekTo(ms, MediaPlayer.SEEK_CLOSEST) else seekTo = ms
++        pendingSeekMs = ms
++        handler.removeCallbacks(seekRunnable)
++        handler.post(seekRunnable)
+     }
+ 
+     /** Has the player do what was asked of it, once it can. */
+     private fun update() {
++        val p = player ?: return
+         if (!ready) return
+         if (!playing || rate == 0f) {
+-            if (player.isPlaying) player.pause()
++            if (p.isPlaying) p.pause()
+             return
+         }
+-        if (!player.isPlaying) player.start()
++        if (!p.isPlaying) p.start()
+         // Setting the rate of a player that stands still would start it.
+         if (rate != playerRate) {
+-            player.playbackParams = PlaybackParams().setSpeed(rate)
++            p.playbackParams = PlaybackParams().setSpeed(rate)
+             playerRate = rate
+         }
+     }
+ 
+-    fun send() {
++    private fun send() {
++        if (disposed) return
++        val p = player
++        val isPlaying = ready && p != null && runCatching { p.isPlaying }.getOrDefault(false)
++        val posMs = if (ready && p != null) runCatching { p.currentPosition }.getOrDefault(0) else 0
++        val durMs = if (ready && p != null) runCatching { p.duration }.getOrDefault(0) else 0
+         PluginHost.emit("videoplayer", "state", JSONObject().put("id", id).put("ready", ready).put("ended", ended)
+-            .put("playing", ready && player.isPlaying)
+-            .put("positionMs", if (ready) player.currentPosition else 0).put("durationMs", if (ready) player.duration else 0)
+-            .put("width", player.videoWidth).put("height", player.videoHeight).put("error", error))
++            .put("playing", isPlaying)
++            .put("positionMs", posMs).put("durationMs", durMs)
++            .put("width", videoW).put("height", videoH).put("error", error))
+     }
+ 
+     fun dispose() {
+-        ticks.removeCallbacks(tick)
+-        player.release()
++        handler.post {
++            if (disposed) return@post
++            disposed = true
++            handler.removeCallbacks(tick)
++            handler.removeCallbacks(seekRunnable)
++            runCatching { player?.release() }
++            player = null
++            runCatching { activeSurface?.release() }
++            activeSurface = null
++            worker.quitSafely()
++        }
+     }
+ 
+     override fun onSurfaceTextureAvailable(t: SurfaceTexture, w: Int, h: Int) {
+-        player.setSurface(Surface(t))
+-        if (error.isEmpty() && !preparing) {
+-            preparing = true
+-            runCatching { player.prepareAsync() }.onFailure { error = it.toString() }
+-        }
+-        // A source it could not open failed before the app could hear of it.
+-        if (error.isNotEmpty()) send()
++        val s = Surface(t)
++        handler.post {
++            if (disposed) {
++                runCatching { s.release() }
++                return@post
++            }
++            val prev = activeSurface
++            activeSurface = s
++            val p = player
++            if (p != null) {
++                runCatching { p.setSurface(s) }
++                if (error.isEmpty() && !preparing) {
++                    preparing = true
++                    runCatching { p.prepareAsync() }.onFailure { error = it.toString() }
++                }
++            }
++            runCatching { prev?.release() }
++            // A source it could not open failed before the app could hear of it.
++            if (error.isNotEmpty()) send()
++        }
+     }
+ 
+     override fun onSurfaceTextureSizeChanged(t: SurfaceTexture, w: Int, h: Int) {}
+-    override fun onSurfaceTextureDestroyed(t: SurfaceTexture) = true
++
++    override fun onSurfaceTextureDestroyed(t: SurfaceTexture): Boolean {
++        handler.post {
++            if (!disposed) {
++                runCatching { player?.setSurface(null) }
++            }
++            runCatching { activeSurface?.release() }
++            activeSurface = null
++        }
++        return true
++    }
++
+     override fun onSurfaceTextureUpdated(t: SurfaceTexture) {}
+ }
+ 
+@@ -155,20 +247,14 @@
+             return
+         }
+         when (method) {
+-            "play" -> {
+-                v.play(true)
+-                v.send()
+-            }
+-            "pause" -> {
+-                v.play(false)
+-                v.send()
+-            }
++            "play" -> v.play(true)
++            "pause" -> v.play(false)
+             "seek" -> v.seek(args.optLong("ms"))
+-            "volume" -> v.player.setVolume(args.optDouble("volume", 1.0).toFloat(), args.optDouble("volume", 1.0).toFloat())
++            "volume" -> v.volume(args.optDouble("volume", 1.0).toFloat())
+             "rate" -> v.rate(args.optDouble("rate", 1.0).toFloat())
+             "dispose" -> {
++                views.remove(args.optLong("id"))
+                 v.dispose()
+-                views.remove(args.optLong("id"))
+             }
+             else -> {
+                 reply.failure(PluginFailure("NoMethod", method))
