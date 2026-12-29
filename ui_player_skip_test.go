@@ -2,6 +2,7 @@ package main
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/egoist/mygo/plugins/videoplayer"
@@ -179,29 +180,35 @@ func TestAutoSkipOutroAdvancesAndUndoes(t *testing.T) {
 
 	st := videoplayer.State{Ready: true, Playing: true, Position: 2582 * time.Second, Duration: 2700 * time.Second}
 	p.vp = st
-	if !s.maybeApplyAutoSkip(p, st, time.Now()) {
-		t.Fatal("expected outro auto-skip to advance to next episode")
-	}
-	if p.epIdx != 1 {
-		t.Fatalf("epIdx = %d, want 1", p.epIdx)
-	}
-	if p.skipNotice == nil || p.skipNotice.undoKind != skipUndoOutro || p.skipNotice.prevEpIdx != 0 {
-		t.Fatalf("expected outro undo notice for ep 0, got %+v", p.skipNotice)
-	}
+	// Without a window the episode completion runs on its worker. Let it
+	// finish before inspecting the player or starting another request.
+	synctest.Test(t, func(t *testing.T) {
+		if !s.maybeApplyAutoSkip(p, st, time.Now()) {
+			t.Fatal("expected outro auto-skip to advance to next episode")
+		}
+		synctest.Wait()
+		if p.epIdx != 1 {
+			t.Fatalf("epIdx = %d, want 1", p.epIdx)
+		}
+		if p.skipNotice == nil || p.skipNotice.undoKind != skipUndoOutro || p.skipNotice.prevEpIdx != 0 {
+			t.Fatalf("expected outro undo notice for ep 0, got %+v", p.skipNotice)
+		}
 
-	// Undo returns to episode 0 at 2582s with both skip flags suppressed.
-	s.undoLastSkip(p)
-	if p.epIdx != 0 || p.startPos != 2582 || !p.skipIntroDone || !p.skipOutroDone {
-		t.Fatalf("after outro undo: epIdx=%d startPos=%v introDone=%v outroDone=%v",
-			p.epIdx, p.startPos, p.skipIntroDone, p.skipOutroDone)
-	}
+		// Undo returns to episode 0 at 2582s with both skip flags suppressed.
+		s.undoLastSkip(p)
+		synctest.Wait()
+		if p.epIdx != 0 || p.startPos != 2582 || !p.skipIntroDone || !p.skipOutroDone {
+			t.Fatalf("after outro undo: epIdx=%d startPos=%v introDone=%v outroDone=%v",
+				p.epIdx, p.startPos, p.skipIntroDone, p.skipOutroDone)
+		}
 
-	// On the last episode, outro skip does nothing (never cuts off finale).
-	p.epIdx = 1
-	p.skipOutroDone = false
-	if s.maybeApplyAutoSkip(p, st, time.Now()) {
-		t.Fatal("outro skip must not fire on the last episode")
-	}
+		// On the last episode, outro skip does nothing (never cuts off finale).
+		p.epIdx = 1
+		p.skipOutroDone = false
+		if s.maybeApplyAutoSkip(p, st, time.Now()) {
+			t.Fatal("outro skip must not fire on the last episode")
+		}
+	})
 }
 
 func TestSkipToggleClearAndFullscreenUI(t *testing.T) {

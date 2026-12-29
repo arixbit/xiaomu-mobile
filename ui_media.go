@@ -49,10 +49,11 @@ func (s *shell) openMediaSettings() {
 }
 
 func (s *shell) loadMediaServers(m *mediaState) {
+	c := ui.Current()
 	m.busy, m.err = true, ""
 	go logging.Guard("loadMediaServers", func() {
 		rows, err := s.svc.MediaServers()
-		s.update(func() {
+		s.postUI(c, func() {
 			if !s.activeMedia(m) {
 				return
 			}
@@ -266,10 +267,11 @@ func (s *shell) mediaLoginSheet(m *mediaState) {
 }
 
 func (s *shell) runMedia(m *mediaState, fn func(context.Context) (func(), error)) {
+	c := ui.Current()
 	ctx := m.begin()
 	go logging.Guard("runMedia", func() {
 		apply, err := fn(ctx)
-		s.update(func() {
+		s.postUI(c, func() {
 			if !s.activeMedia(m) || ctx.Err() != nil {
 				return
 			}

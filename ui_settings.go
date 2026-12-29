@@ -841,18 +841,6 @@ var (
 	}
 )
 
-func (s *shell) postUI(c *ui.Context, fn func()) {
-	if s.win != nil {
-		s.win.Update(s.action(fn))
-		return
-	}
-	if c != nil {
-		c.Post(s.action(fn))
-		return
-	}
-	fn()
-}
-
 func isJarSite(site store.Site) bool {
 	return site.Kind == string(config.KindCSP)
 }
