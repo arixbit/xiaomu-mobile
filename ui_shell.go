@@ -107,7 +107,9 @@ func (s *shell) update(fn func()) {
 }
 
 func (s *shell) postUI(c *ui.Context, fn func()) {
-	if s.win != nil {
+	// Context.Post drops callbacks when the native window closes. Window.Update
+	// can still run them without a current view while draining the quit queue.
+	if c == nil && s.win != nil {
 		s.win.Update(s.action(fn))
 		return
 	}
