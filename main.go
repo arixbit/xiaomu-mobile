@@ -98,6 +98,9 @@ func main() {
 			Content:         ui.View(sh.view),
 		})
 		sh.win.OnClosed(func() {
+			if sh.settings.importCancel != nil {
+				sh.settings.importCancel()
+			}
 			if local := sh.settings.localImport; local != nil && local.cancel != nil {
 				local.cancel()
 			}
