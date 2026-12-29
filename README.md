@@ -5,7 +5,7 @@
 <h1 align="center">小幕移动版 Xiaomu&nbsp;Mobile</h1>
 
 <p align="center">
-  Android、iPhone 和 iPad 上的免费开源播放器<br>
+  Android、iPhone 和 iPad 上的开源播放器<br>
   搜片 · 追剧 · 多平台弹幕 · 直播 · 媒体库
 </p>
 
@@ -18,10 +18,10 @@
 </p>
 
 <p align="center">
-  <a href="#功能预览">功能预览</a> ·
   <a href="#下载与安装">下载与安装</a> ·
   <a href="#快速上手">快速上手</a> ·
-  <a href="#常见问题">常见问题</a>
+  <a href="#更多截图">更多截图</a> ·
+  <a href="https://github.com/arixbit/xiaomu-desktop">桌面版</a>
 </p>
 
 <table>
@@ -33,100 +33,50 @@
   </tr>
 </table>
 
-**小幕不内置片源或默认配置。** 你可以导入自己的 TVBox 配置或 IPTV 频道表，也可以连接 Emby 或 Jellyfin 服务器。
+**小幕不内置片源或默认配置。** 导入自己的 TVBox 配置、IPTV 频道表，或连接 Emby / Jellyfin 媒体库，即可开始播放。
 
-## 功能预览
+> **小幕桌面版** · macOS / Windows / Linux
+>
+> 和移动版一样，桌面版也能跨站搜片、选集和看弹幕。在电脑上还可以播放本地视频、加载外挂字幕、切换音轨，或直接浏览 SMB 和 WebDAV 共享目录。
+>
+> [桌面版仓库](https://github.com/arixbit/xiaomu-desktop) · [下载桌面版](https://github.com/arixbit/xiaomu-desktop/releases/latest)
 
-[搜片追剧](#搜片与追剧) · [播放](#横竖屏播放) · [弹幕](#多平台弹幕) · [直播与媒体库](#直播与媒体库)
+## 核心功能
 
-截图来自 Android 测试版 v0.1.16，点图可放大。[截图与素材说明](docs/screenshots/credits.md)
+- **跨站搜索**　输入一次片名就能搜索多个站点。可以合并同名结果，也可以按来源分组查看。
+- **追剧与续播**　从首页热门和片库榜单挑片，点星标加入「我的追剧」。下次点首页「继续观看」就能接着看。
+- **播放中换源**　不退出播放器就能切换线路和来源。可设置起播超时时间，播放失败时自动尝试其他线路或来源。
+- **多平台弹幕**　按片名和集数匹配，比较不同来源的弹幕数量。选定来源后，换集时自动查找对应分集。
+- **IPTV 直播**　按分组浏览频道、搜台名、收藏常看的频道。多份频道表可以分别启用或停用。
+- **私人媒体库（开发版）**　按 Emby 或 Jellyfin 的分类浏览电影和剧集。支持直接播放，暂不支持服务端转码。
 
-### 搜片与追剧
+## 横竖屏播放
 
-点底栏右侧的放大镜，输入一次片名就能搜索多个站点。「按片聚合」把同名结果放在一起，方便比较来源和线路。「按源分组」可以单独看每个站点的结果。
-
-点影片详情页的星标，把剧集加入「片库 → 我的追剧」。想接着看，点首页「继续观看」里的剧照，就能回到上次的播放位置。
-
-<table>
-  <tr><th>按片聚合</th><th>分集进度</th><th>切换片源</th></tr>
-  <tr>
-    <td width="33%"><a href="docs/screenshots/search.webp?raw=true"><img src="docs/screenshots/search.webp" alt="跨站搜索合并同名结果，标出上次可用的来源和响应时间"></a></td>
-    <td width="33%"><a href="docs/screenshots/search-detail.webp?raw=true"><img src="docs/screenshots/search-detail.webp" alt="详情页高亮上次看到的第 11 集，可从该集继续播放"></a></td>
-    <td width="33%"><a href="docs/screenshots/detail-sources.webp?raw=true"><img src="docs/screenshots/detail-sources.webp" alt="详情页的片源列表和当前来源可选的两条线路"></a></td>
-  </tr>
-</table>
-
-片库里的豆瓣榜单可以按 [电影](docs/screenshots/library-movie.webp?raw=true) · [电视](docs/screenshots/library-tv.webp?raw=true) · [综艺](docs/screenshots/library-variety.webp?raw=true) · [动画](docs/screenshots/library-animation.webp?raw=true) · [纪录片](docs/screenshots/library-documentary.webp?raw=true) 浏览。
-
-### 横竖屏播放
-
-横屏时，视频和侧栏并排显示。点「选集」换集、换源，点「⋯」调倍速或弹幕，操作时也能继续看。
+竖屏时，在画面下方选集、换源或调倍速。横屏时，点「选集」打开右侧面板，视频在左侧继续播放。每部剧都可以单独设置片头和片尾时长，连播时自动跳过。
 
 [![横屏播放时左侧保留画面和进度条，右侧选集面板高亮第 8 集](docs/screenshots/episodes-landscape.webp)](docs/screenshots/episodes-landscape.webp?raw=true)
 
-竖屏时，选集、片源、设置和弹幕都在画面下方。可以为每部剧单独设置片头和片尾时长，连播时自动跳过。
-
-<table>
-  <tr><th>选集</th><th>播放设置</th><th>弹幕匹配</th></tr>
-  <tr>
-    <td width="33%"><a href="docs/screenshots/episodes-portrait.webp?raw=true"><img src="docs/screenshots/episodes-portrait.webp" alt="竖屏画面下方的分集列表，当前播放第 8 集"></a></td>
-    <td width="33%"><a href="docs/screenshots/settings-portrait.webp?raw=true"><img src="docs/screenshots/settings-portrait.webp" alt="竖屏播放设置中的倍速、片头片尾时长和本剧自动跳过开关"></a></td>
-    <td width="33%"><a href="docs/screenshots/danmaku-portrait.webp?raw=true"><img src="docs/screenshots/danmaku-portrait.webp" alt="按片名和集数搜索弹幕，下方可调密度、字号、不透明度和延迟"></a></td>
-  </tr>
-</table>
-
 <details>
-<summary>查看更多播放界面和手势</summary>
+<summary>播放手势与画中画</summary>
 
 - **调整进度**　左右拖动预览目标时间，松手跳转。长按右侧临时以 2 倍速播放，长按左侧连续回退。
 - **亮度和音量**　在画面左侧上下滑动调亮度，右侧上下滑动调音量。
 - **横屏控制**　可快进或快退 10 秒，也可以锁定控件，避免误触。
 - **画中画**　播放时切到桌面或其他应用，系统允许时会自动进入小窗。关闭小窗或无法进入时，后台播放会暂停。点返回退出播放页会停止播放。
 
-[![横屏播放时的快进、快退、锁定、倍速和选集控件](docs/screenshots/player-landscape.webp)](docs/screenshots/player-landscape.webp?raw=true)
-
-<table>
-  <tr><th>横屏换源</th><th>横屏设置</th></tr>
-  <tr>
-    <td width="50%"><a href="docs/screenshots/sources-landscape.webp?raw=true"><img src="docs/screenshots/sources-landscape.webp" alt="右侧片源列表显示当前来源和响应时间"></a></td>
-    <td width="50%"><a href="docs/screenshots/settings-landscape.webp?raw=true"><img src="docs/screenshots/settings-landscape.webp" alt="横屏侧栏显示播放倍速和片头片尾设置"></a></td>
-  </tr>
-</table>
-
-[查看竖屏换源界面](docs/screenshots/sources-portrait.webp?raw=true)
-
 </details>
 
-### 多平台弹幕
+## 多平台弹幕
 
-除了片源自带的弹幕，小幕还能按片名和集数匹配其他平台的弹幕。下图中，《三国演义》第 1 集匹配到了腾讯视频、爱奇艺、优酷和哔哩哔哩四个来源。
+片源没有自带弹幕时，小幕会尝试自动匹配。也可以在竖屏画面下方点「弹幕」，或在横屏点「⋯ → 弹幕」手动搜索。下图中，《三国演义》第 1 集匹配到了腾讯视频、爱奇艺、优酷和哔哩哔哩四个来源。
 
 [![《三国演义》第 1 集横屏实拍，左侧弹幕随画面滚动，右侧列出四个平台的弹幕数量和切换按钮](docs/screenshots/danmaku-landscape.webp)](docs/screenshots/danmaku-landscape.webp?raw=true)
 
-- **按数量选来源**　横屏点「⋯ → 弹幕」，竖屏点画面下方的「弹幕」。比较各来源的弹幕数量，点「使用」即可切换。
-- **换集自动匹配**　同一次播放中，手动换集或自动连播时，小幕会优先从选定的平台匹配对应分集。
-- **调整显示与同步**　可以调密度、字号和不透明度，开启「防挡字幕」为字幕留出空间。弹幕与画面不同步时，可以调整「延迟偏移」。
-
-### 直播与媒体库
-
-**IPTV 直播**　按频道分组浏览或输入台名搜索，点星标收藏常看的频道。多份频道表可以在「设置 → 直播源」中分别启用或停用。
-
-**私人媒体库（开发版）**　连接 Emby 或 Jellyfin 后，按服务器上的电影、剧集和自定义分类浏览。设备支持的格式可以直接播放，观看进度会出现在首页「继续观看」。暂不支持服务端转码。[查看早期版本的 Emby 实拍](docs/screenshots/emby-media-library.webp?raw=true)
-
-**播放偏好**　在「设置」里可以切换影视配置、为[网盘账号](docs/screenshots/cloud.webp?raw=true)添加授权，也可以设置自动下一集、起播超时和播放失败自动换源。
-
-<table>
-  <tr><th>直播频道</th><th>设置</th><th>播放偏好</th></tr>
-  <tr>
-    <td width="33%"><a href="docs/screenshots/live.webp?raw=true"><img src="docs/screenshots/live.webp" alt="按卫视频道分组浏览台标、线路数和收藏按钮"></a></td>
-    <td width="33%"><a href="docs/screenshots/settings.webp?raw=true"><img src="docs/screenshots/settings.webp" alt="管理影视源、直播源、媒体库和网盘账号的设置页"></a></td>
-    <td width="33%"><a href="docs/screenshots/playback.webp?raw=true"><img src="docs/screenshots/playback.webp" alt="弹幕密度、自动下一集、起播超时、自动换源和网盘画质偏好"></a></td>
-  </tr>
-</table>
+点「使用」就能切换来源。同一次播放中，手动换集或自动连播都会优先匹配选定的平台。弹幕太密时可以调低密度、缩小字号或降低不透明度。开启「防挡字幕」可以给画面底部留出空间，弹幕快了或慢了则可调整「延迟偏移」。
 
 ## 下载与安装
 
-小幕免费提供 Android 安装包和未签名的 iOS 安装包。使用 macOS、Windows 或 Linux，请前往[小幕桌面版](https://github.com/arixbit/xiaomu-desktop)。
+移动版免费提供 Android APK 和未签名的 iOS IPA，手机和平板都可以安装。
 
 ### Android
 
@@ -150,25 +100,11 @@ https://ai.arixbit.me/xiaomu/altstore.json
 
 ## 快速上手
 
-- **电影和剧集**　在「设置 → 影视源 → 导入配置」粘贴 TVBox 链接、扫码或选择本地 JSON 文件。点底栏右侧的放大镜搜片名。
+- **电影和剧集**　在「设置 → 影视源 → 导入配置」粘贴 TVBox 链接、扫码或选择本地 JSON 文件。可保存多套配置并切换。点底栏右侧的放大镜搜片名。
 - **电视直播**　在「直播 → 导入频道表」粘贴 M3U 或 TXT 地址。导入后，已启用的频道表会一起显示在「直播」页。
 - **私人媒体库**　在「设置 → 媒体库 → 添加账号」登录 Emby 或 Jellyfin。底栏会出现「媒体库」，设置入口移到页面右上角。
 
 只导入你信任的配置。部分点播规则需要运行第三方代码，Android 上的 JAR 还需在「影视源 → 站点」手动校验并授权。iOS 不支持 JAR。
-
-<details>
-<summary>查看配置导入和媒体库登录界面</summary>
-
-<table>
-  <tr><th>影视源</th><th>直播源</th><th>媒体库</th></tr>
-  <tr>
-    <td width="33%"><a href="docs/screenshots/import-config.webp?raw=true"><img src="docs/screenshots/import-config.webp" alt="通过剪贴板、扫码或本地文件导入点播配置"></a></td>
-    <td width="33%"><a href="docs/screenshots/import-live.webp?raw=true"><img src="docs/screenshots/import-live.webp" alt="粘贴频道表地址或扫码导入直播源"></a></td>
-    <td width="33%"><a href="docs/screenshots/media-login.webp?raw=true"><img src="docs/screenshots/media-login.webp" alt="添加服务器账号的空白登录表单"></a></td>
-  </tr>
-</table>
-
-</details>
 
 ## 常见问题
 
@@ -182,9 +118,92 @@ https://ai.arixbit.me/xiaomu/altstore.json
 
 **怎么更新？** 在[「设置 → 关于小幕」](docs/screenshots/about.webp?raw=true)查看当前版本。安卓在「设置 → 检查更新」里直接下载，再按系统提示覆盖安装。第一次可能要允许小幕安装应用。也可从 [GitHub Releases](https://github.com/arixbit/xiaomu-mobile/releases) 手动下载。
 
-**可以播放本地文件吗？** 移动版支持导入本地配置文件，暂不支持播放本地视频、加载外挂字幕或手动切换音轨。测试版暂不提供备份恢复和日志导出入口。
+**可以播放本地文件吗？** 移动版可以导入本地配置文件，暂不支持播放本地视频、加载外挂字幕或手动切换音轨。需要这些功能，可以使用[小幕桌面版](https://github.com/arixbit/xiaomu-desktop)。
 
-**我的数据存在哪？** 配置、历史、收藏和播放偏好保存在本机。搜索、播放和弹幕匹配会访问对应服务。小幕不做遥测。
+**我的数据存在哪？** 配置、历史、收藏和播放偏好保存在本机。搜索、播放和弹幕匹配会访问对应服务。小幕不做遥测。测试版暂不提供备份恢复和日志导出入口。
+
+## 更多截图
+
+以下截图来自 Android 测试版 v0.1.16，点图可放大。[截图与素材说明](docs/screenshots/credits.md)
+
+<details>
+<summary>搜片、选集与切换片源</summary>
+
+<table>
+  <tr><th>按片聚合</th><th>分集进度</th><th>切换片源</th></tr>
+  <tr>
+    <td width="33%"><a href="docs/screenshots/search.webp?raw=true"><img src="docs/screenshots/search.webp" alt="跨站搜索合并同名结果，标出上次可用的来源和响应时间"></a></td>
+    <td width="33%"><a href="docs/screenshots/search-detail.webp?raw=true"><img src="docs/screenshots/search-detail.webp" alt="详情页高亮上次看到的第 11 集，可从该集继续播放"></a></td>
+    <td width="33%"><a href="docs/screenshots/detail-sources.webp?raw=true"><img src="docs/screenshots/detail-sources.webp" alt="详情页的片源列表和当前来源可选的两条线路"></a></td>
+  </tr>
+</table>
+
+片库里的豆瓣榜单可以按 [电影](docs/screenshots/library-movie.webp?raw=true) · [电视](docs/screenshots/library-tv.webp?raw=true) · [综艺](docs/screenshots/library-variety.webp?raw=true) · [动画](docs/screenshots/library-animation.webp?raw=true) · [纪录片](docs/screenshots/library-documentary.webp?raw=true) 浏览。
+
+</details>
+
+<details>
+<summary>竖屏播放与弹幕设置</summary>
+
+<table>
+  <tr><th>选集</th><th>播放设置</th><th>弹幕匹配</th></tr>
+  <tr>
+    <td width="33%"><a href="docs/screenshots/episodes-portrait.webp?raw=true"><img src="docs/screenshots/episodes-portrait.webp" alt="竖屏画面下方的分集列表，当前播放第 8 集"></a></td>
+    <td width="33%"><a href="docs/screenshots/settings-portrait.webp?raw=true"><img src="docs/screenshots/settings-portrait.webp" alt="竖屏播放设置中的倍速、片头片尾时长和本剧自动跳过开关"></a></td>
+    <td width="33%"><a href="docs/screenshots/danmaku-portrait.webp?raw=true"><img src="docs/screenshots/danmaku-portrait.webp" alt="按片名和集数搜索弹幕，下方可调密度、字号、不透明度和延迟"></a></td>
+  </tr>
+</table>
+
+[查看竖屏换源界面](docs/screenshots/sources-portrait.webp?raw=true)
+
+</details>
+
+<details>
+<summary>横屏控制、换源与倍速</summary>
+
+[![横屏播放时的快进、快退、锁定、倍速和选集控件](docs/screenshots/player-landscape.webp)](docs/screenshots/player-landscape.webp?raw=true)
+
+<table>
+  <tr><th>横屏换源</th><th>横屏设置</th></tr>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/sources-landscape.webp?raw=true"><img src="docs/screenshots/sources-landscape.webp" alt="右侧片源列表显示当前来源和响应时间"></a></td>
+    <td width="50%"><a href="docs/screenshots/settings-landscape.webp?raw=true"><img src="docs/screenshots/settings-landscape.webp" alt="横屏侧栏显示播放倍速和片头片尾设置"></a></td>
+  </tr>
+</table>
+
+</details>
+
+<details>
+<summary>直播频道、设置与播放偏好</summary>
+
+<table>
+  <tr><th>直播频道</th><th>设置</th><th>播放偏好</th></tr>
+  <tr>
+    <td width="33%"><a href="docs/screenshots/live.webp?raw=true"><img src="docs/screenshots/live.webp" alt="按卫视频道分组浏览台标、线路数和收藏按钮"></a></td>
+    <td width="33%"><a href="docs/screenshots/settings.webp?raw=true"><img src="docs/screenshots/settings.webp" alt="管理影视源、直播源、媒体库和网盘账号的设置页"></a></td>
+    <td width="33%"><a href="docs/screenshots/playback.webp?raw=true"><img src="docs/screenshots/playback.webp" alt="弹幕密度、自动下一集、起播超时、自动换源和网盘画质偏好"></a></td>
+  </tr>
+</table>
+
+[网盘账号授权](docs/screenshots/cloud.webp?raw=true)
+
+</details>
+
+<details>
+<summary>配置导入与媒体库登录</summary>
+
+<table>
+  <tr><th>影视源</th><th>直播源</th><th>媒体库</th></tr>
+  <tr>
+    <td width="33%"><a href="docs/screenshots/import-config.webp?raw=true"><img src="docs/screenshots/import-config.webp" alt="通过剪贴板、扫码或本地文件导入点播配置"></a></td>
+    <td width="33%"><a href="docs/screenshots/import-live.webp?raw=true"><img src="docs/screenshots/import-live.webp" alt="粘贴频道表地址或扫码导入直播源"></a></td>
+    <td width="33%"><a href="docs/screenshots/media-login.webp?raw=true"><img src="docs/screenshots/media-login.webp" alt="添加服务器账号的空白登录表单"></a></td>
+  </tr>
+</table>
+
+[早期版本连接 Emby 后的媒体库实拍](docs/screenshots/emby-media-library.webp?raw=true)
+
+</details>
 
 ## 参与开发
 
