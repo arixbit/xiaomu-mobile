@@ -99,12 +99,12 @@ func (s *shell) setPlaybackInactive(inactive bool) {
 		s.stopPiPFrames()
 		s.configurePiP(nil)
 		if p.canRecordPosition() {
-			p.startPos = p.vp.Position.Seconds()
+			p.startPos = p.originalPosition()
 			if p.vp.Ended {
 				p.startPos = 0
 			}
 			if p.recorder != nil {
-				p.recorder.Finish(p.vp.Position.Seconds(), p.vp.Duration.Seconds(), p.vp.Ended)
+				p.recorder.Finish(p.originalPosition(), p.originalDuration(), p.vp.Ended)
 			}
 		}
 		p.backgroundPaused = true

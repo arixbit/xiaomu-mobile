@@ -98,6 +98,10 @@ type playerState struct {
 	mediaSession  *mediaserver.Session
 	mediaSeriesID string
 	resumeTarget  float64
+	smartAds      bool
+	ads           adPlayback
+	contentStart  bool // a different source supplied a playable position
+	forceResume   bool
 
 	needsSourceDetail bool // selected source has no loaded detail yet
 
@@ -171,6 +175,7 @@ type playerState struct {
 	// Danmaku.
 	dmPrefs      danmakuPrefs
 	dmRaw        []danmaku.Comment
+	dmSiteTrack  bool
 	dmScreen     danmaku.Screen
 	dmStatus     string
 	dmSource     danmaku.Episode
@@ -205,6 +210,7 @@ type playerState struct {
 
 func (s *shell) launchPlayer(p *playerState) {
 	p.rate = 1
+	p.smartAds = s.svc.SmartAdsEnabled()
 	p.controlsUntil = time.Now().Add(4 * time.Second)
 	s.player = p
 	s.loadDanmakuPrefs(p)
@@ -323,7 +329,7 @@ func (s *shell) episodeRequest(p *playerState, ep catalog.Episode) (playback.Epi
 		assets = s.svc.JarAssets()
 	}
 	req := playback.EpisodeRequest{
-		ConfigID: src.configID, Platform: library.CurrentPlatform(),
+		ConfigID: src.configID, Platform: library.CurrentPlatform(), DisableSmartAds: !p.smartAds,
 		Entry: src.entry, Line: line.Name, Episode: ep, Assets: assets,
 	}
 	if src.entry.Config != nil {
@@ -335,6 +341,11 @@ func (s *shell) episodeRequest(p *playerState, ep catalog.Episode) (playback.Epi
 func (s *shell) openEpisode(p *playerState, keepStartPosition bool) {
 	ctx := p.beginPlayerRequest()
 	generation := p.openGeneration
+	p.ads = adPlayback{startPaused: keepStartPosition && p.ads.startPaused}
+	if p.skipNotice != nil && p.skipNotice.undoKind == skipUndoAd {
+		p.skipNotice = nil
+	}
+	p.forceResume = false
 	p.seeked = false
 	p.resumeTarget = 0
 	p.vp = videoplayer.State{}
@@ -347,6 +358,7 @@ func (s *shell) openEpisode(p *playerState, keepStartPosition bool) {
 		s.armStartupTimeout(p, generation)
 	}
 	startPosition := p.startPos
+	contentStart := p.contentStart
 	go logging.Guard("openEpisode", func() {
 		var opened *playback.Opened
 		var err error
@@ -361,7 +373,7 @@ func (s *shell) openEpisode(p *playerState, keepStartPosition bool) {
 			}
 		default:
 			opened, err = s.playback.OpenEpisode(ctx, req)
-			if err == nil && !keepStartPosition && startPosition <= 0 {
+			if err == nil && !keepStartPosition && !contentStart && startPosition <= 0 {
 				startPosition = s.playback.SiteEpisodePosition(req.ConfigID, req.Entry.Site.Key, siteVideoID, req.Line, req.Episode.Name)
 			}
 		}
@@ -402,11 +414,11 @@ func (s *shell) openEpisode(p *playerState, keepStartPosition bool) {
 				src, _ := p.currentSource()
 				line, _ := p.currentLine()
 				ep, _ := p.currentEpisode()
-				p.recorder = s.playback.RecordStart(playback.HistoryRef{
+				p.recorder = s.playback.NewRecorder(playback.HistoryRef{
 					ConfigID: src.configID, Entry: src.entry, VideoID: src.videoID,
 					Name: p.title, Pic: p.pic, Line: line.Name, Episode: ep.Name,
-				}, p.startPos)
-				s.loadDanmaku(p, opened)
+				})
+				s.loadDanmaku(p, p.opened)
 			}
 		})
 	})
@@ -421,8 +433,13 @@ var (
 
 func (s *shell) applyOpenedEpisode(p *playerState, opened *playback.Opened, startPosition float64) bool {
 	p.opened = opened
+	p.ads.pending = true
 	p.startPos = startPosition
+	p.syncAdPlan()
 	s.startEngine(p, opened)
+	if p.openErr != "" && s.restoreOriginal(p, nil, "去广播放异常，已恢复原版") {
+		return p.player != nil && p.openErr == ""
+	}
 	if p.player == nil || p.openErr != "" {
 		p.openedReady = false
 		p.recoveryRequested = false
@@ -445,7 +462,8 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 		p.openErr = "播放器还没准备好"
 		return
 	}
-	autoplay := !s.playbackInactive && !p.backgroundPaused
+	autoplay := !s.playbackInactive && !p.backgroundPaused && !p.ads.startPaused
+	p.ads.startPaused = false
 	if video, ok := p.player.(*mpvVideo); ok {
 		if err := video.Open(opened.URL, mpvOpenOptions(autoplay, p.live, mygo.Network.Status())); err != nil {
 			p.openErr = playerErrorText(err)
@@ -483,6 +501,7 @@ func isSystemVideo(player videoEngine) bool {
 func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) {
 	p.engineGeneration++
 	engineGeneration := p.engineGeneration
+	p.ads.clock = episodeClock{}
 	p.player = player
 	if autoplay {
 		p.bufferAfter = time.Now().Add(playerStartBufferDelay)
@@ -496,6 +515,18 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 	player.OnState(func(st videoplayer.State) {
 		// OnState is on the UI thread. Position-only updates stay local to the slider and overlay.
 		if s.player != p || p.player != player || p.engineGeneration != engineGeneration || p.closing {
+			return
+		}
+		if p.ads.pending && st.Ready && st.Error == "" {
+			p.opened.ConfirmRangePlayback()
+		}
+		ready := p.syncAdPlan()
+		if !ready && st.Error == "" && st.Ready {
+			return
+		}
+		mismatch := st.Ready && st.Duration > 0 && len(p.ads.plan.Cuts) > 0 && (st.Duration-p.ads.plan.Playable).Abs() > 2*time.Second
+		if (st.Error != "" || mismatch) && !s.playbackInactive && s.restoreOriginal(p, nil, "去广播放异常，已恢复原版") {
+			s.refresh()
 			return
 		}
 		// A loadfile command can succeed before the demuxer opens the stream.
@@ -548,6 +579,9 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 			}
 			player.Pause()
 		}
+		if p.opened != nil && p.opened.SmartAdsEligible && !p.live {
+			p.ads.clock.normalize(p.vp, &st)
+		}
 		if p.vp == st {
 			return
 		}
@@ -577,20 +611,22 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 			p.seekValue.Set(p.seekPos)
 		}
 		if st.Ready && !p.backgroundPaused && p.needsResumeSeek() {
-			p.seekPlayback(player, time.Duration(p.startPos*float64(time.Second)))
-			p.resumeTarget = p.startPos
+			target := p.resumePosition()
+			p.seekPlayback(player, target)
+			p.resumeTarget = target.Seconds()
 		} else if p.resumeTarget > 0 && st.Position.Seconds() >= p.resumeTarget-min(2, p.resumeTarget/2) {
 			p.resumeTarget = 0
 		}
-		skipped := s.maybeApplyAutoSkip(p, st, now)
+		skipped := p.noteAdSkip(now)
+		skipped = s.maybeApplyAutoSkip(p, st, now) || skipped
 		if p.player != player || p.engineGeneration != engineGeneration {
 			s.refresh()
 			return
 		}
 		if p.recorder != nil && p.canRecordPosition() {
-			p.recorder.Progress(st.Position.Seconds(), st.Duration.Seconds(), st.Ended)
+			p.recorder.Progress(p.originalPosition(), p.originalDuration(), st.Ended)
 		}
-		if st.Ended && !p.live && !s.playbackInactive && !p.backgroundPaused {
+		if st.Ended && !p.live && !s.playbackInactive && !p.backgroundPaused && !s.waitForTailReplay(p, now) {
 			s.advanceEpisode(p)
 		}
 		isBuffering := p.playRequested() && !p.bufferAfter.IsZero() && !now.Before(p.bufferAfter)
@@ -639,6 +675,7 @@ func (s *shell) switchPlayerEpisode(idx int) {
 		s.teardownEngine(p)
 	}
 	p.epIdx = idx
+	p.contentStart = false
 	p.startPos = 0
 	p.epRangeSet = false
 	p.failoverUsed = false
@@ -669,10 +706,7 @@ func (s *shell) loadPlayerSource(p *playerState) {
 	if ep, ok := p.currentEpisode(); ok {
 		keepEp = ep.Name
 	}
-	keepPos := p.vp.Position.Seconds()
-	if !p.canRecordPosition() {
-		keepPos = p.startPos
-	}
+	keepPos := p.sourcePosition()
 	s.loadPlayerSourceKeeping(p, "", keepEp, keepPos)
 }
 
@@ -710,9 +744,11 @@ func (s *shell) applyPlayerSourceKeeping(p *playerState, ctx context.Context, de
 	p.needsSourceDetail = false
 	p.detail = detail
 	p.lineIdx, p.epIdx, p.startPos = 0, 0, 0
+	p.contentStart = false
 	if keepLine != "" {
 		if li := lineIndexByName(detail, keepLine); li >= 0 {
 			p.lineIdx = li
+			p.contentStart = true
 			if keepEp != "" {
 				if ei := episodeIndexByName(detail.Sources[li].Episodes, keepEp); ei >= 0 {
 					p.epIdx, p.startPos = ei, keepPos
@@ -729,6 +765,7 @@ func (s *shell) applyPlayerSourceKeeping(p *playerState, ctx context.Context, de
 		for li, line := range detail.Sources {
 			if ei := episodeIndexByName(line.Episodes, keepEp); ei >= 0 {
 				p.lineIdx, p.epIdx, p.startPos = li, ei, keepPos
+				p.contentStart = true
 				break
 			}
 		}
@@ -740,12 +777,11 @@ func (s *shell) applyPlayerSourceKeeping(p *playerState, ctx context.Context, de
 }
 
 func (p *playerState) canRecordPosition() bool {
-	return !p.backgroundPaused && p.vp.Ready && p.resumeTarget == 0 && !p.needsResumeSeek()
+	return !p.ads.pending && !p.backgroundPaused && p.vp.Ready && p.vp.Error == "" && p.resumeTarget == 0 && !p.needsResumeSeek()
 }
 
 func (p *playerState) needsResumeSeek() bool {
-	return !p.seeked && p.startPos > 0 &&
-		(p.vp.Duration <= 0 || p.startPos < p.vp.Duration.Seconds()-store.HistoryEndSlackSeconds)
+	return !p.ads.pending && !p.seeked && p.resumePosition() > 0 && (p.forceResume || p.originalDuration() <= 0 || p.startPos < p.originalDuration()-store.HistoryEndSlackSeconds)
 }
 
 // teardownEngine stops the engine, flushes history and unmounts
@@ -765,6 +801,7 @@ func (s *shell) teardownEngineWithThumbnail(p *playerState, thumbnail []byte) {
 }
 
 func (p *playerState) closeOpened() {
+	p.cancelTailAdvance()
 	if p.opened != nil {
 		p.opened.Close()
 		p.opened = nil
@@ -782,7 +819,7 @@ func (s *shell) finishEpisode(p *playerState, thumbnail []byte, keepEngine bool)
 	p.updateScreenAwake(false, mygo.Power.KeepAwake)
 	if p.recorder != nil {
 		if p.canRecordPosition() {
-			p.recorder.FinishWithThumbnail(p.vp.Position.Seconds(), p.vp.Duration.Seconds(), p.vp.Ended, thumbnail)
+			p.recorder.FinishWithThumbnail(p.originalPosition(), p.originalDuration(), p.vp.Ended, thumbnail)
 		}
 		p.recorder = nil
 	}
@@ -914,6 +951,7 @@ func (s *shell) loadDanmaku(p *playerState, opened *playback.Opened) {
 				s.update(func() {
 					if s.player == p && p.episodeCtx == episodeCtx && p.opened == opened && len(p.dmRaw) == 0 {
 						s.setDanmakuComments(p, comments)
+						p.dmSiteTrack = true
 						p.dmSource, p.dmStatus = danmaku.Episode{Anime: title, Name: epName}, ""
 					}
 				})
@@ -937,6 +975,7 @@ func (s *shell) loadDanmaku(p *playerState, opened *playback.Opened) {
 }
 
 func (s *shell) setDanmakuComments(p *playerState, comments []danmaku.Comment) {
+	p.dmSiteTrack = false
 	p.dmRaw = comments
 	p.dmScreen.Reset(filterDanmaku(comments, p.dmPrefs))
 	p.dmLayouts = nil
@@ -1205,6 +1244,9 @@ func (p *playerState) playbackNeedsRecovery() bool {
 // session is still owned by this episode. Re-resolve the episode if that
 // session is gone or the engine cannot consume its URL.
 func (s *shell) recoverInterruptedPlayback(p *playerState) {
+	if s.restoreOriginal(p, nil, "去广播放异常，已恢复原版") {
+		return
+	}
 	p.recoveryRequested = false
 	p.openErr = ""
 	p.vp = videoplayer.State{}
@@ -1234,9 +1276,10 @@ func (s *shell) resumeInterruptedPlayback(p *playerState) {
 	p.backgroundPaused = false
 	if p.player != nil && p.opened != nil && p.vp.Error == "" {
 		p.bufferAfter = time.Now().Add(playerStartBufferDelay)
-		if p.vp.Ready && p.startPos > 0 &&
-			(p.vp.Position.Seconds()-p.startPos > 1 || p.startPos-p.vp.Position.Seconds() > 1) {
-			p.player.Seek(time.Duration(p.startPos * float64(time.Second)))
+		if target := p.resumePosition(); p.vp.Ready && !p.ads.pending && target > 0 && (p.vp.Position-target).Abs() > time.Second {
+			p.ads.clock.seek(target)
+			p.player.Seek(target)
+			p.resumeTarget = target.Seconds()
 			p.seeked = true
 		}
 		p.player.SetVolume(p.playerVolume())
@@ -1575,6 +1618,7 @@ func (s *shell) playerSeek(p *playerState) {
 			if p.seekValue == value {
 				p.seekValue = nil
 				p.seekDragging = false
+				p.resumeTailAdvance()
 			}
 		})
 		seek := ui.SliderBase(value, 0, hi).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(22), style.Padding(0, 7, 0, 7)).Label("播放进度")
@@ -1619,7 +1663,7 @@ func (s *shell) playerSeek(p *playerState) {
 		// SliderBase updates the preview on every move. Only release should
 		// interrupt the current download and seek to the new position.
 		seek.OnPointer(func(e ui.PointerEvent) {
-			if e.Button != 0 {
+			if e.Button != 0 || p.seekValue != value {
 				return
 			}
 			switch e.Kind {
@@ -1634,6 +1678,7 @@ func (s *shell) playerSeek(p *playerState) {
 					commit()
 				} else {
 					value.Set(p.seekPos)
+					p.resumeTailAdvance()
 				}
 				if p.controlsChanged != nil {
 					p.controlsChanged.Notify()
@@ -2093,19 +2138,24 @@ func (s *shell) selectPlayerLine(p *playerState, idx int) {
 	if ep, ok := p.currentEpisode(); ok {
 		keep = ep.Name
 	}
+	pos := p.sourcePosition()
+	// Flush the old recorder before installing the destination resume point.
+	s.teardownEngine(p)
+	p.startPos = 0
+	p.contentStart = false
 	p.lineIdx = idx
 	p.epIdx = 0
 	if line, ok := p.currentLine(); ok {
 		if ei := episodeIndexByName(line.Episodes, keep); ei >= 0 {
 			p.epIdx = ei
+			p.startPos = pos
+			p.contentStart = true
 		}
 	}
 	p.epRevealed = -1
 	p.epRangeSet = false
-	p.startPos = 0
 	p.failoverUsed = false
 	p.failoverUndo = nil
-	s.teardownEngine(p)
 	s.openCurrentEpisode(p)
 }
 
@@ -2677,7 +2727,13 @@ func (p *playerState) danmakuOverlay() {
 			if area.W <= 0 || area.H < size*1.4 {
 				return
 			}
-			position := p.estimatedMediaPosition(paint.Now()) + clampDanmakuOffset(time.Duration(p.dmOffset*float64(time.Second)))
+			position, visible := p.danmakuTime(p.estimatedMediaPosition(paint.Now()))
+			if !visible {
+				if p.vp.Playing {
+					paint.RepaintAfter(200 * time.Millisecond)
+				}
+				return
+			}
 			opacity := float32(prefs.Opacity)
 			p.dmMeasureSize = size
 			p.dmMeasureOp = danmakuOpacityByte(opacity)

@@ -102,3 +102,21 @@ func TestSkipMarkerScopedByTitleAndSource(t *testing.T) {
 		t.Fatal("deleted marker should not exist")
 	}
 }
+
+func TestSmartAdsDefaultAndRestart(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "prefs.db")
+	for i := range 2 {
+		st, err := store.Open(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := &Service{store: st}
+		if s.SmartAdsEnabled() != (i == 0) {
+			t.Fatal("unexpected setting on launch", i)
+		}
+		if err := s.SetSetting(SettingSmartAds, false); err != nil {
+			t.Fatal(err)
+		}
+		st.Close()
+	}
+}

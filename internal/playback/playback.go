@@ -100,11 +100,12 @@ func (s *Service) ensureProxy() (*proxy.Proxy, error) {
 
 // Opened is one playable stream on the loopback proxy.
 type Opened struct {
-	URL      string           // 127.0.0.1 URL for the player
-	Filename string           // real file name (subtitle lookup, container guess)
-	Danmaku  string           // the site's danmaku hint, may be empty
-	Streams  []catalog.Stream // all renditions when the source offered several
-	Stream   int              // index into Streams, -1 when the source gave one address
+	SmartAdsEligible bool             // ordinary site, independent of the saved preference
+	URL              string           // 127.0.0.1 URL for the player
+	Filename         string           // real file name (subtitle lookup, container guess)
+	Danmaku          string           // the site's danmaku hint, may be empty
+	Streams          []catalog.Stream // all renditions when the source offered several
+	Stream           int              // index into Streams, -1 when the source gave one address
 
 	svc *Service
 	id  string // proxy session id
@@ -127,6 +128,36 @@ func (o *Opened) BytesDownloaded() (int64, bool) {
 	return 0, false
 }
 
+// AdPlan is pending until the proxy has committed the actual media clock.
+func (o *Opened) AdPlan() (proxy.AdPlan, bool) {
+	if px := o.proxy(); px != nil {
+		return px.AdPlan(o.id)
+	}
+	return proxy.AdPlan{}, true
+}
+
+// ConfirmRangePlayback reports decoder readiness for range-only media.
+func (o *Opened) ConfirmRangePlayback() {
+	if px := o.proxy(); px != nil {
+		px.ConfirmRangePlayback(o.id)
+	}
+}
+
+// Original returns an independently owned, unfiltered session, or nil if
+// no cut was made. Original sessions cannot recursively restore themselves.
+func (o *Opened) Original() *Opened {
+	px := o.proxy()
+	if px == nil {
+		return nil
+	}
+	copy := *o
+	copy.id, copy.URL = px.OriginalSession(o.id)
+	if copy.id == "" {
+		return nil
+	}
+	return &copy
+}
+
 // Close unmounts the proxy session. The player must be stopped first.
 func (o *Opened) Close() {
 	if px := o.proxy(); px != nil {
@@ -136,13 +167,14 @@ func (o *Opened) Close() {
 
 // EpisodeRequest identifies one episode to open.
 type EpisodeRequest struct {
-	ConfigID int64
-	Platform string
-	Entry    library.Entry
-	Line     string
-	Episode  catalog.Episode
-	Assets   string
-	Parsers  []config.Parser
+	DisableSmartAds bool
+	ConfigID        int64
+	Platform        string
+	Entry           library.Entry
+	Line            string
+	Episode         catalog.Episode
+	Assets          string
+	Parsers         []config.Parser
 }
 
 // OpenEpisode turns one episode into a playable loopback URL,
@@ -167,7 +199,12 @@ func (s *Service) OpenEpisode(ctx context.Context, req EpisodeRequest) (*Opened,
 			return nil, err
 		}
 	}
-	opened, err := s.Open(ctx, play, req.Parsers)
+	ordinary := false
+	switch req.Entry.Site.Kind {
+	case config.KindJSON, config.KindXML, config.KindDRPY2, config.KindXBPQ:
+		ordinary = !pan.IsPanLink(req.Episode.ID)
+	}
+	opened, err := s.open(ctx, play, req.Parsers, ordinary, !req.DisableSmartAds)
 	if err != nil {
 		return nil, s.fail(ctx, req, err, start)
 	}
@@ -202,6 +239,15 @@ func (s *Service) fail(ctx context.Context, req EpisodeRequest, err error, start
 // only ever sees 127.0.0.1. Errors are raw; OpenEpisode is the
 // classified, logged path.
 func (s *Service) Open(ctx context.Context, play catalog.Playback, parsers []config.Parser) (*Opened, error) {
+	return s.open(ctx, play, parsers, false, false)
+}
+
+func ordinaryMedia(play catalog.Playback) bool {
+	return !play.Jar && play.Spider == nil && play.PanShare == "" && !pan.IsPanLink(play.URL) && !strings.HasPrefix(play.URL, proxy.SpiderPrefix)
+}
+
+func (s *Service) open(ctx context.Context, play catalog.Playback, parsers []config.Parser, ordinary, smartAds bool) (*Opened, error) {
+	ordinary = ordinary && ordinaryMedia(play)
 	// Select a CatVod rendition before resolving it: each choice may be
 	// a parser page, a share, direct media or a callback on the spider.
 	spider := play.Spider
@@ -227,6 +273,7 @@ func (s *Service) Open(ctx context.Context, play catalog.Playback, parsers []con
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	ordinary = ordinary && ordinaryMedia(resolved)
 	resolved.Jar = play.Jar
 	if play.Jar {
 		resolved.Danmaku = danmaku.JarSource(resolved.Danmaku)
@@ -235,7 +282,7 @@ func (s *Service) Open(ctx context.Context, play catalog.Playback, parsers []con
 	if strings.HasPrefix(resolved.URL, proxy.SpiderPrefix) {
 		resolved.Spider = spider
 	}
-	opened, err := s.openResolved(ctx, resolved)
+	opened, err := s.openResolved(ctx, resolved, ordinary, smartAds)
 	if err != nil {
 		return nil, err
 	}
@@ -269,7 +316,7 @@ func (s *Service) OpenMedia(ctx context.Context, session mediaserver.Session, it
 			position = h.Position
 		}
 	}
-	opened, err := s.openResolved(ctx, catalog.Playback{URL: play.URL, Headers: play.Headers})
+	opened, err := s.openResolved(ctx, catalog.Playback{URL: play.URL, Headers: play.Headers}, false, false)
 	return opened, position, err
 }
 
@@ -307,7 +354,7 @@ func (s *Service) resolve(ctx context.Context, play catalog.Playback, parsers []
 	return resolver.Resolve(ctx, play)
 }
 
-func (s *Service) openResolved(ctx context.Context, play catalog.Playback) (*Opened, error) {
+func (s *Service) openResolved(ctx context.Context, play catalog.Playback, ordinary, smartAds bool) (*Opened, error) {
 	px, err := s.ensureProxy()
 	if err != nil {
 		return nil, fmt.Errorf("代理启动失败：%w", err)
@@ -319,6 +366,8 @@ func (s *Service) openResolved(ctx context.Context, play catalog.Playback) (*Ope
 		cfg = proxy.SessionConfig{URL: stream.URL, Headers: stream.Headers, Filename: stream.Filename}
 		idx, streams = i, play.Streams
 	}
+	ordinary = ordinary && !pan.IsPanLink(cfg.URL)
+	cfg.SmartAds = ordinary && smartAds
 	cfg.ParserHeaders = play.ParserHeaders
 	if play.Jar || play.Spider != nil {
 		cfg.Lifetime = ctx
@@ -340,13 +389,14 @@ func (s *Service) openResolved(ctx context.Context, play catalog.Playback) (*Ope
 		return nil, fmt.Errorf("播放代理已关闭")
 	}
 	return &Opened{
-		URL:      localURL,
-		Filename: effectiveFilename(cfg.Filename, cfg.URL),
-		Danmaku:  play.Danmaku,
-		Streams:  streams,
-		Stream:   idx,
-		svc:      s,
-		id:       id,
+		SmartAdsEligible: ordinary,
+		URL:              localURL,
+		Filename:         effectiveFilename(cfg.Filename, cfg.URL),
+		Danmaku:          play.Danmaku,
+		Streams:          streams,
+		Stream:           idx,
+		svc:              s,
+		id:               id,
 	}, nil
 }
 

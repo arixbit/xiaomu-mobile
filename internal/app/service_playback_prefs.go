@@ -10,6 +10,7 @@ import (
 
 // Playback failover & skip settings keys.
 const (
+	SettingSmartAds          = "playback.smartAds"
 	SettingAutoFailover      = "playback.autoFailover"
 	SettingStartupTimeoutSec = "playback.startupTimeoutSec"
 	SettingSkipIntroOutro    = "playback.skipIntroOutro"
@@ -262,4 +263,13 @@ func (s *Service) DeleteSkipMarker(scopeKey string) error {
 		return ErrNoStore
 	}
 	return s.store.DeleteSkipMarker(scopeKey)
+}
+
+// SmartAdsEnabled defaults to on when there is no saved preference.
+func (s *Service) SmartAdsEnabled() bool {
+	enabled := true
+	if s != nil {
+		_, _ = s.GetSetting(SettingSmartAds, &enabled)
+	}
+	return enabled
 }
