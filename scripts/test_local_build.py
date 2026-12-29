@@ -347,6 +347,39 @@ class LocalBuild(unittest.TestCase):
             for old in (first, second):
                 self.assertEqual(b.file_hash(Path(old["paths"][0])), old["artifacts"][0]["sha256"])
 
+    def test_interrupted_final_check_keeps_publication_recoverable(self):
+        for case in ("interrupt", "disk-full"):
+            folder = b.mkdirs(self.root, case, b.ANDROID)
+            first, second = (b.publish(folder, VERSION, 2, False) for _ in range(2))
+            index = folder / "index.json"
+            before = index.read_bytes()
+            replace = os.replace
+            damaged = []
+
+            def fail(src, dst, **kw):
+                if damaged:
+                    raise OSError("fixture full")
+                if dst != b.PUBLICATION or index.read_bytes() == before:
+                    return replace(src, dst, **kw)
+                key = json.loads(index.read_bytes())["latest"]
+                damaged.append(key)
+                (folder / key / first["artifacts"][0]["path"]).write_bytes(b"changed")
+                try:
+                    replace(src, dst, **kw)
+                finally:
+                    if case == "interrupt":
+                        raise KeyboardInterrupt
+
+            with self.subTest(case=case), patch.object(os, "replace", fail), \
+                    self.assertRaises(KeyboardInterrupt if case == "interrupt" else OSError):
+                b.publish(folder, VERSION, 2, True)
+            key, = damaged
+            status = b.status(folder)
+            self.assertEqual(status["latest"], second["id"])
+            self.assertEqual(status["previous"], first["id"])
+            self.assertEqual(index.read_bytes(), before)
+            self.assertIn(key, status["unindexed"])
+
     def test_native_output_swap_cannot_write_through_link(self):
         for when in ("native-return", "SHA256SUMS", "build-info.json"):
             folder = b.mkdirs(self.root, when, b.ANDROID)
@@ -511,6 +544,34 @@ class LocalBuild(unittest.TestCase):
         with self.assertRaises(ValueError):
             b.archive(b.mkdirs(self.root, "another"), src, VERSION)
         self.assertFalse((self.root / "another" / VERSION).exists())
+
+    @patch.object(b, "inspect_ipa")
+    @patch.object(b, "inspect_apk")
+    def test_archive_rejects_manifest_swapped_between_validation_and_copy(self, apk, ipa):
+        src = b.mkdirs(self.root, "release")
+        dest = b.mkdirs(self.root, "archives")
+        names = [name for _, name in b.release_files(VERSION)]
+        for name in names:
+            (src / name).write_text(name)
+        correct = "".join(f"{b.file_hash(src / n)}  {n}\n" for n in names).encode()
+        sums = src / "SHA256SUMS"
+        sums.write_bytes(b"stale")
+        read = Path.read_bytes
+
+        def swap(path):
+            if path != sums:
+                return read(path)
+            sums.write_bytes(correct)
+            data = read(path)
+            sums.write_bytes(b"stale")
+            return data
+
+        with patch.object(Path, "read_bytes", swap), self.assertRaises(ValueError):
+            b.archive(dest, src, VERSION)
+        self.assertFalse((dest / VERSION).exists())
+        self.assertFalse((dest / f".verified-{VERSION}.json").exists())
+        apk.assert_not_called()
+        ipa.assert_not_called()
 
     @patch.object(b, "inspect_ipa")
     @patch.object(b, "inspect_apk")

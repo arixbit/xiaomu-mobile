@@ -515,10 +515,13 @@ def check_published(store, row, finalize=None):
         attached(store.fd, row["id"], root)
         store.check()
         if finalize:
-            finalize()
-            recheck()
-            attached(store.fd, row["id"], root)
-            store.check()
+            def validate():
+                recheck()
+                attached(store.fd, row["id"], root)
+                store.check()
+
+            finalize(validate)
+            validate()  # Also reject changes observed on return from the commit.
 
 
 def current_index(store):
@@ -553,8 +556,15 @@ def finish_publication(store, *, recovering=False):
         def unchanged():
             require(current_index(store) == actual, "索引已变化，停止登记或回滚")
 
-        def finalize():
-            atomic_json(store, store.fd, PUBLICATION, idle, unchanged)
+        def finalize(validate):
+            def commit():
+                # The idle rename is the commit point. Retain the rollback data
+                # through fsync and the last check of the full directory tree.
+                validate()
+                unchanged()
+                require(read_json(store.fd, PUBLICATION) == record, "登记记录已变化，停止提交")
+
+            atomic_json(store, store.fd, PUBLICATION, idle, commit)
             unchanged()
 
         try:
@@ -563,8 +573,8 @@ def finish_publication(store, *, recovering=False):
         except (ValueError, OSError):
             store.check()
             unchanged()
-            # A change during the last journal write also invalidates delivery.
-            # Restore recovery information before attempting the rollback.
+            # Best effort if a writer changed the package after the commit
+            # point. Pre-commit failures still have the original journal.
             saved = read_json(store.fd, PUBLICATION)
             require(saved in (idle, record), "登记记录已变化，停止回滚")
             if saved == idle:
@@ -941,12 +951,12 @@ def archive(base, source, version):
     for path in source.iterdir():
         mode = path.lstat()
         require(stat.S_ISREG(mode.st_mode) and mode.st_nlink == 1, "正式附件必须为独立普通文件")
-    checksum = file_hash(sums)
     expected = {name: file_hash(source / name) for name in names}
-    require(sums.read_bytes() == "".join(f"{sha}  {name}\n" for name, sha in expected.items()).encode(),
+    manifest = sums.read_bytes()
+    require(manifest == "".join(f"{sha}  {name}\n" for name, sha in expected.items()).encode(),
             "正式组合 SHA256SUMS 不符")
+    checksum = hashlib.sha256(manifest).hexdigest()
     dest = base / version
-    expected["SHA256SUMS"] = checksum
     layout = {target + "/" + name: expected[name] for target, name in release_files(version)}
     layout["SHA256SUMS"] = checksum
 

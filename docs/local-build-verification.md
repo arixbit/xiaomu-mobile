@@ -1,6 +1,6 @@
 # 移动端本地构建实施与验证报告
 
-2026-12-29，macOS arm64，Go 1.27.4，MyGo v1.0.0-beta.14，mygo-player v0.9.4。操作规范以 [local-build.md](local-build.md) 为准。结论是管理脚本离线回归通过，可以独立审查。全量竞态检查仍失败，未完成新移动包和真机验收。
+2026-12-29 至 30 日，macOS arm64，Go 1.27.4，MyGo v1.0.0-beta.14，mygo-player v0.9.4。操作规范以 [local-build.md](local-build.md) 为准。管理脚本离线回归和 Go 全量竞态检查通过。新入口的实包、外置卷与真机验收尚未完成。
 
 ## 移植依据和改动范围
 
@@ -17,7 +17,7 @@
 | scripts/mobile_package.py、scripts/android_install.py、scripts/install-test.sh | 校验移动产物，执行有明确授权的 Android 安装与读回 |
 | scripts/test_local_build.py、scripts/check-local.sh | 模拟回归与统一检查 |
 
-工作区原有未跟踪 docs/hls-ad-filter.md 保留。未改 Go 业务代码、go.mod、go.sum、工作流、签名配置、发布脚本或桌面仓。未创建共享配置、迁移旧文件、清空缓存、安装工具、操作设备、提交或对外发布。
+另行修复统一检查暴露的 UI 竞态：`ui_shell.go` 统一调度后台结果，媒体库和分享回调保留发起请求的视图上下文，分享卡片在 UI 线程渲染、后台编码。未改 go.mod、go.sum、工作流、签名配置、发布脚本或桌面仓。
 
 ## 构建、安装与归档
 
@@ -34,10 +34,11 @@
 
 ## 并发与恢复
 
-1. 共享 build.env 的字段、默认值、APFS 身份校验和 Git common dir UUID 绑定沿用桌面逻辑。无配置在 dist/tests 下工作。外置配置有效时直接用 Builds/xiaomu-mobile/目标/.pending-ID。每次都有独立的 UUID、日志返回路径和构建信息。
+1. 共享 build.env 的字段、默认值、APFS 身份校验和 Git common dir UUID 绑定沿用桌面逻辑。无配置在 dist/tests 下工作，外置配置有效时使用 Builds/xiaomu-mobile。每次先在 `.native/目标/.pending-ID` 生成原生输出，核验后同卷移入 `目标/.pending-ID`。
 2. 同 worktree 文件锁保护语言文件和原生绑定生成，子进程继承锁，受管构建有超时。不同 worktree 的补丁副本、Gradle 工程、原生输出和 Xcode 工作区独立。安装执行锁在关联 worktree 之间共享，保守地串行所有设备。随后按主机锁、目标索引锁顺序操作。不同独立克隆不共享 Git 主机锁。
 3. 开始预约先写主机、再写目标，结束时相反。独立持有摘要加随机 session 防止迟到的结束请求释放新占用。任一端残留都保护相应保留。按 --status 核查，只有原持有者能结束匹配会话。已处理的安装失败保留包，异常中断不得按时间自动释放。
-4. 检查完成后同卷改名，再原子替换 index.json v3。两次操作之间崩溃可能留下 unindexed，失败或在建留下 pending。均只列出、不自动删除。每个目标默认留最新两次成功提交及额外持有包。只处理已登记、未保留的过期项。复核原始目录、全树快照、链接数、设备、归属和精确 .DS_Store 类型，转入私有隔离目录复核，逐文件认领再移除。异常记录 queued 或 blocked，仅按授权对具体 ID 重试。不能抵御同一账户恶意修改索引或隔离区。
+4. 同卷改名后原子替换 index.json v3，最终复核通过前保留 `.publish.json` 中的旧索引和摘要。中断后先在锁内复核或回滚；原生输出、暂存目录和未登记目录只列出，不自动删除。
+5. 每个目标默认保留最新两次成功提交及额外持有包。轮换只更新索引，过期项复核通过记为 `deferred`，异常记为 `blocked`。`--retry-cleanup` 按 ID 复查，不移动或删除文件，不释放磁盘空间。
 
 ## 本机空间和性能
 
@@ -62,11 +63,12 @@ MyGo -o 控制最终输出，无法覆盖固定的 .mygo/android。受管构建�
 ## 验证证据
 
 - 统一入口 `sh scripts/check-local.sh` 使用独立临时 GOCACHE、GOPROXY=off 和本地已有的 Go 1.27.4。初次沙箱阻止 httptest 监听回环端口，重跑允许本机回环。未下载依赖。
-- Python 离线回归输出 `Ran 47 tests in 4.155s`、`OK`。覆盖桌面 36 项对应场景及移动端用例。临时 Git 仓库中两个真实 Shell 进程调用模拟构建工具，模拟 ADB 贯穿安装入口。覆盖并发、保留、主机与索引异常、旧 session、目录替换、Finder、隔离中断、外置路径、归档冲突、包名与架构、签名冲突、多设备和断连、同版本不同内容及 iOS 未签名拒装。
-- `go test ./...` 和 `go vet ./...` 均退出 0。额外 `go test -race -timeout 30m ./...` 两次报告数据竞争，统一入口最终退出 1。一次堆栈指向 ui_media.go:63 的 loadMediaServers 写入和 ui_dock.go:101 的 dockTabs 读取。末次根包有 10 个失败测试，包括 TestLiveSourceDeleteViaSettings、TestAutoFailoverOnceAndRevertRestoresHealth、TestDetailAndPlayerShareModalFlow 和 TestDetailTabIndicatorSlidesAfterRefresh。这些 Go 文件未改动，未逐项判定根因或修复。
+- Python 离线回归 63 项通过。临时 Git 仓库中两个真实 Shell 进程调用模拟构建工具，模拟 ADB 贯穿安装入口。覆盖并发、保留、主机与索引异常、旧 session、目录替换、Finder、外置路径、归档、包名与架构、签名冲突、多设备和断连、同版本不同内容及 iOS 未签名拒装。
+- 独立复审发现登记中断和归档清单双读问题。离线复现并修复后，21 项故障注入与对照测试各跑 3 轮通过。最终核验前损坏新包并中断或模拟磁盘满，恢复后旧索引字节不变；复制时换回过期清单，不生成正式目录或回执。
+- 初次全量竞态检查发现媒体库、直播、播放器和分享等 UI 测试存在并发读写。修复后 `sh scripts/check-local.sh` 退出 0，包含 `go test ./...`、`go vet ./...` 和 `go test -race -timeout 30m ./...`。根包另跑 `go test -race -shuffle=on -count=3 .`，共 723 次测试通过。视图上下文测试覆盖回调投递顺序，未模拟原生窗口销毁。
 - 使用锁定模块的临时副本应用 Android、播放器、受管 Gradle 路径和 iOS 宿主全部补丁，离线 `go build -mod=readonly ./cmd/mygo` 指定临时输出成功。只读检查已有 0.1.16 发布 APK、IPA 和另一 APK 的调试签名成功。Shell 语法和 git diff --check 通过。
 - 只读 diskutil 确认目标卷同名、外置、可写、APFS。缺盘、UUID、不可写和目录路由使用临时夹具验证。没有实际绑定共享配置、在真实卷轮转或归档。未用新入口完整构建 APK、IPA 或模拟器应用。完整 Gradle、SwiftPM 和 Xcode 构建可能需要未授权下载，需另行验收。未实测模拟器文件白名单，工具链新增文件会阻止登记并留下现场。
-- **待设备验证**。未真实连接、安装、卸载、启动、播放、测试覆盖升级、签名冲突、免费账号自签或续签。未运行远程 CI、GitHub 或 CNB 流程。
+- **待设备验证**。未真实连接、安装、卸载、启动、播放、测试覆盖升级、签名冲突、免费账号自签或续签。本地检查不替代移动端打包、GitHub 发布或 CNB 镜像验证。
 
 ## 回退
 
