@@ -27,9 +27,9 @@
 <table>
   <tr><th>首页</th><th>片库</th><th>影片详情</th></tr>
   <tr>
-    <td width="33%"><a href="docs/screenshots/home.webp?raw=true"><img src="docs/screenshots/home.webp" alt="首页显示续播进度、实时热门和底栏右侧的搜索按钮"></a></td>
-    <td width="33%"><a href="docs/screenshots/library.webp?raw=true"><img src="docs/screenshots/library.webp" alt="片库上方是追剧进度，下方是豆瓣综艺榜单"></a></td>
-    <td width="33%"><a href="docs/screenshots/detail.webp?raw=true"><img src="docs/screenshots/detail.webp" alt="详情页展示海报、继续播放按钮、剧情简介和分集"></a></td>
+    <td width="33%"><a href="docs/screenshots/home-continue.webp?raw=true"><img src="docs/screenshots/home-continue.webp" width="100%" alt="首页显示续播进度、实时热门和底栏右侧的搜索按钮"></a></td>
+    <td width="33%"><a href="docs/screenshots/library-variety.webp?raw=true"><img src="docs/screenshots/library-variety.webp" width="100%" alt="片库上方是追剧进度，下方是豆瓣综艺榜单"></a></td>
+    <td width="33%"><a href="docs/screenshots/detail.webp?raw=true"><img src="docs/screenshots/detail.webp" width="100%" alt="详情页展示海报、继续播放按钮、剧情简介和分集"></a></td>
   </tr>
 </table>
 
@@ -56,7 +56,7 @@
   </tr>
 </table>
 
-片库里的豆瓣榜单可以按 [电影](docs/screenshots/library-movie.webp?raw=true) · [电视](docs/screenshots/library-tv.webp?raw=true) · [综艺](docs/screenshots/library.webp?raw=true) · [动画](docs/screenshots/library-animation.webp?raw=true) · [纪录片](docs/screenshots/library-documentary.webp?raw=true) 浏览。
+片库里的豆瓣榜单可以按 [电影](docs/screenshots/library-movie.webp?raw=true) · [电视](docs/screenshots/library-tv.webp?raw=true) · [综艺](docs/screenshots/library-variety.webp?raw=true) · [动画](docs/screenshots/library-animation.webp?raw=true) · [纪录片](docs/screenshots/library-documentary.webp?raw=true) 浏览。
 
 ### 横竖屏播放
 
