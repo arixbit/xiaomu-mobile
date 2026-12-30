@@ -69,6 +69,7 @@ type shell struct {
 	pip              pictureInPicture
 	favoriteWrites   map[string]*detailFavoriteWrite
 	skipWrites       skipMarkerWrites
+	pendingDMEnabled atomic.Pointer[bool]
 
 	share            shareState
 	fetchSharePoster func(context.Context, string) (image.Image, error)
