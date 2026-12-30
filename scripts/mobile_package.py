@@ -9,6 +9,8 @@ import tempfile
 import zipfile
 
 APP = "dev.arixbit.xiaomu"
+# Public signing certificate verified against the published v0.1.16 APK.
+RELEASE_CERT_SHA256 = "9c1528726d20398b2ed7896157caa82a12cd7204660bbeb53c5f53fda70cf78b"
 ANDROID = "android-arm64"
 DEVICE = "ios-arm64"
 SIM = "ios-simulator"
@@ -45,12 +47,24 @@ def certificate(apk, debug):
     return fingerprints[0].lower()
 
 
+def version_code(version):
+    return max(1, sum(int(n) * factor for n, factor in zip(version.split("."), (10000, 100, 1))))
+
+
+def check_upgrade(old, version):
+    manifest = output(android_tools() / "aapt", "dump", "badging", old)
+    package = re.match(r"package: name='([^']+)' versionCode='(\d+)' versionName='(\d+\.\d+\.\d+)'", manifest)
+    require(package and package[1] == APP and "application-debuggable" not in manifest,
+            "无法确认原应用版本或发布类型")
+    require(int(package[2]) <= version_code(version) and
+            tuple(map(int, package[3].split("."))) <= tuple(map(int, version.split("."))), "禁止降级安装")
+
+
 def inspect_apk(apk, version, debug=True):
     manifest = output(android_tools() / "aapt", "dump", "badging", apk)
     require(manifest.startswith(f"package: name='{APP}' ") and
             f" versionName='{version}'" in manifest.splitlines()[0], "APK 包名或版本不符")
-    code = max(1, sum(int(n) * factor for n, factor in zip(version.split("."), (10000, 100, 1))))
-    require(f" versionCode='{code}'" in manifest.splitlines()[0], "APK versionCode 不符")
+    require(f" versionCode='{version_code(version)}'" in manifest.splitlines()[0], "APK versionCode 不符")
     require("native-code: 'arm64-v8a'" in manifest.splitlines(), "APK 必须仅含 arm64-v8a")
     require(debug or "application-debuggable" not in manifest, "拒绝 debuggable 发布包")
     with zipfile.ZipFile(apk) as z:

@@ -9,6 +9,7 @@ Codex、Claude Code、Cindy 和其他 Agent 都按本页执行。在项目根目
 | 给我打一个 Android 测试包 | `sh scripts/build-test.sh android-arm64`，交付 APK，禁止安装、启动 |
 | 修复这个 Bug，然后安装到我连接的手机 | 先复现、修复、回归。确认平台后按下文使用 Android 的保留、设备确认、安装和读回流程。iPhone 走用户自签 |
 | 再重新打一个包 | 在已确认目标上重新运行构建，产生新 ID。只在本次要求包含安装时安装 |
+| 在已安装发布版的 Android 真机验收 CI 组合包 | 按下文用 `--ci-release` 保留指定运行的发布 APK，再凭本次 ID 通过 `install-test.sh` 同签名覆盖。不是重打、归档或发布授权 |
 | 给我生成 iOS 测试包 | `sh scripts/build-test.sh ios-arm64` 生成未签名 IPA |
 | 要模拟器应用 | `sh scripts/build-test.sh ios-simulator` 生成模拟器专用 Xiaomu.app |
 | 打一个正式版本 | 按[发包指南](release.md)确认版本、来源和签名。仅准备获授权的步骤，不自动触发远程工作流、上传、创建草稿或发布 |
@@ -75,13 +76,25 @@ printf '%s\n' "$TOKEN" | sh scripts/install-test.sh android-arm64 "$ID"
 
 脚本自动开始会话，重新核验内容和签名，检查 adb devices -l 的唯一授权设备或指定设备，绑定 transport_id，核对序列号、模拟器特征和 ARM64 支持。设备已有同包名应用时读回 base.apk 比对签名。将指定 ID 的 APK 读入内存并核对 SHA-256，在私有临时副本上核验包名、版本、ABI 和证书。用 `adb -t <transport> shell -T pm install -r -S <字节数>` 从标准输入发送同一份内存字节，额外内存约为一个 APK 大小。不支持该命令时停止，不回退到按路径安装。安装后再次读回 base.apk 并比对 SHA-256。只有返回 installation=verified 才能报告本次包安装核验通过。断连、无法读取、签名冲突、摘要不同都停止，安装有可能已经发生，先查设备状态。禁止卸载、降级、清数据、换签或自动启动。
 
-正常返回或已处理的安装失败均保留包，进程中断时按下节核查会话。修复设备或连接问题后用原凭据和 ID 重试。确认无需保留时才执行下面的命令。released=true 表示已解除自己的保留，held 表示是否仍有人持有。重复或错误凭据返回 released=false。确认解除后清除本地变量。
+正常返回或已处理的安装失败均保留包。发送 APK 时若 ADB 超时，手机可能仍停在系统确认页，因此保留安装占用。与进程中断一样，须先确认本次手机安装已完成或取消、核对实际包和本次会话，再按「并发、保留与恢复」由原持有者结束会话。修复设备或连接问题后用原凭据和 ID 重试。确认无需保留时才执行下面的命令。released=true 表示已解除自己的保留，held 表示是否仍有人持有。重复或错误凭据返回 released=false。确认解除后清除本地变量。
 
 ```sh
 printf '%s\n' "$TOKEN" | sh scripts/build-test.sh android-arm64 --unpin "$ID"
 # 确认 released=true 后
 unset TOKEN
 ```
+
+### Android 发布签名包覆盖验收
+
+仅当已获真机验收授权，且手机已有正式签名的小幕时使用。按[发包规范](release.md)核实 `main` 的 Build mobile 整次成功、完整提交 SHA、最新尝试的 **xiaomu-release** 组合附件 ID（不是单平台附件）。工作区 `mygo.json` 版本须匹配。在上节同一 Shell 中，**用下面一行替换本地 `--hold` 构建命令**，不要两种都跑：
+
+```sh
+RESULT=$(printf '%s\n' "$TOKEN" | sh scripts/build-test.sh android-arm64 --hold --token-stdin --ci-release "$RUN_ID" "$COMMIT_SHA" "$ARTIFACT_ID")
+```
+
+仅此入口需要已授权的 `gh` 读取指定 GitHub Actions 运行和附件。检查 ZIP 摘要、平铺三件套、原始 SHA256SUMS、未签名 IPA 基本信息、Android 包名、版本、架构和历史发布证书。只将 APK 原字节登记为 `type=ci-release`，不构建、不重签、不安装。`ci` 字段记录来源运行、尝试、提交、附件和摘要；顶层分支与提交表示执行脚本的本地工作区。核对返回的 `ci`、本次 ID 和路径后，仍按上节 `install-test.sh`、凭据、读回和解除保留流程执行。
+
+安装前复验发布证书和摘要，拒绝无原版、签名不符、调试版、版本名或版本码降低。相同版本仅算覆盖验证，不算跨版本升级。普通测试构建仍只接受调试签名。此流程不替代 iOS 验收、完整归档或发布审批。
 
 ### iOS 与手动预约
 

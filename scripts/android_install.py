@@ -7,7 +7,11 @@ import stat
 import subprocess
 import tempfile
 
-from mobile_package import APP, certificate, inspect_apk, require
+from mobile_package import APP, RELEASE_CERT_SHA256, certificate, check_upgrade, inspect_apk, require
+
+
+class InstallPending(ValueError):
+    """The Android installer may still be waiting after the ADB client exits."""
 
 
 def adb(*args, payload=None):
@@ -16,6 +20,8 @@ def adb(*args, payload=None):
         proc = subprocess.run(["adb", *args], capture_output=True, input=payload,
                               text=payload is None, timeout=180)
     except subprocess.TimeoutExpired:
+        if payload is not None:
+            raise InstallPending("ADB 安装超时，保留安装占用；请核实手机安装状态后由原持有者结束会话") from None
         raise ValueError("ADB 超时，请核实设备端状态和安装占用") from None
     stdout, stderr = proc.stdout, proc.stderr
     if payload is not None:
@@ -78,12 +84,22 @@ def install(booking, serial, file_hash):
         copy = Path(tmp) / "verified.apk"
         with copy.open("xb") as f:
             f.write(payload)
-        signer = inspect_apk(copy, booking["version"])
+        release = booking["type"] == "ci-release"
+        if release:
+            signer = inspect_apk(copy, booking["version"], debug=False)
+            require(signer == RELEASE_CERT_SHA256 and expected == booking["ci"]["apk_sha256"],
+                    "CI 发布证书或 APK 摘要不符")
+        else:
+            signer = inspect_apk(copy, booking["version"])
         require(file_hash(copy) == expected, "签名核验期间 APK 已变化")
         transport = select_device(serial)
         old = Path(tmp) / "old.apk"
-        if installed(transport, old):
-            require(certificate(old, True) == signer, "已有应用签名不同，禁止覆盖")
+        present = installed(transport, old)
+        require(present or not release, "CI 验收仅允许覆盖已安装的同签名发布版")
+        if present:
+            require(certificate(old, not release) == signer, "已有应用签名不同，禁止覆盖")
+            if release:
+                check_upgrade(old, booking["version"])
         current = apk.lstat()
         require(os.path.samestat(st, current) and st.st_ctime_ns == current.st_ctime_ns,
                 "安装前 APK 已变化")
