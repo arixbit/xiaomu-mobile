@@ -494,7 +494,7 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 	s.loadPlaybackLevels(p)
 	win := s.win
 	player.OnState(func(st videoplayer.State) {
-		// OnState is on the UI thread. Position-only updates stay local to the slider and overlay.
+		// OnState is on the UI thread. Position-only updates don't rebuild the page.
 		if s.player != p || p.player != player || p.engineGeneration != engineGeneration || p.closing {
 			return
 		}
@@ -572,10 +572,7 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 		p.updateScreenAwake(p.playRequested() && !s.playbackInactive && !s.pip.resigned, mygo.Power.KeepAwake)
 		s.syncPiP(p)
 		clockJumped := p.syncPlaybackClock(prev, st, now)
-		p.seekPos = st.Position.Seconds()
-		if p.seekValue != nil && !p.seekDragging {
-			p.seekValue.Set(p.seekPos)
-		}
+		p.setSeekPosition(st.Position)
 		if st.Ready && !p.backgroundPaused && p.needsResumeSeek() {
 			p.seekPlayback(player, time.Duration(p.startPos*float64(time.Second)))
 			p.resumeTarget = p.startPos
@@ -1558,6 +1555,22 @@ func (s *shell) playerSkip(p *playerState, dir int) {
 	}
 }
 
+// The settings pane still shows progress when the transport controls hide.
+// Share one display position, including drag previews, for the whole session.
+func (p *playerState) seekSignal() *ui.Signal[float64] {
+	if p.seekValue == nil {
+		p.seekValue = ui.NewSignal(p.seekPos)
+	}
+	return p.seekValue
+}
+
+func (p *playerState) setSeekPosition(pos time.Duration) {
+	p.seekPos = pos.Seconds()
+	if p.seekValue != nil && !p.seekDragging {
+		p.seekValue.Set(p.seekPos)
+	}
+}
+
 func (s *shell) playerSeek(p *playerState) {
 	if p.live {
 		ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0))
@@ -1569,12 +1582,11 @@ func (s *shell) playerSeek(p *playerState) {
 	}
 	ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(gap), style.Align(style.Center)).Children(func() {
 		hi := max(p.vp.Duration.Seconds(), 1)
-		value := ui.NewSignal(p.seekPos)
-		p.seekValue = value
+		value := p.seekSignal()
 		ui.OnCleanup(func() {
-			if p.seekValue == value {
-				p.seekValue = nil
+			if p.seekDragging {
 				p.seekDragging = false
+				value.Set(p.seekPos)
 			}
 		})
 		seek := ui.SliderBase(value, 0, hi).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(22), style.Padding(0, 7, 0, 7)).Label("播放进度")

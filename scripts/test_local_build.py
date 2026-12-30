@@ -2,6 +2,8 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import fcntl
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -1268,6 +1270,183 @@ esac
         self.assertEqual(invoke("--end-install", key, "--session", booking["session"])["installation"], "ended")
         self.assertTrue(invoke("--unpin", key)["released"])
 
+    def ci_fixture(self, case="ok"):
+        sha = "c" * 40
+        run = dict(id=17, head_sha=sha, head_branch="main", run_attempt=2, event="push",
+                   path=".github/workflows/build.yml", status="completed", conclusion="success",
+                   head_repository={"full_name": "arixbit/xiaomu-mobile"})
+        apk, ipa = b"release APK", b"unsigned IPA"
+        files = {f"xiaomu-{VERSION}.apk": apk, f"xiaomu-{VERSION}.ipa": ipa}
+        sums = "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in files.items())
+        files["SHA256SUMS"] = sums.encode()
+        if case == "extra":
+            files["other"] = b"extra"
+        if case == "missing":
+            del files[f"xiaomu-{VERSION}.ipa"]
+        if case in ("apk", "ipa", "manifest"):
+            files["SHA256SUMS" if case == "manifest" else f"xiaomu-{VERSION}.{case}"] += b"changed"
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            for name, data in files.items():
+                z.writestr(name, data)
+        blob = buf.getvalue()
+        artifact = dict(id=29, name=f"xiaomu-release-{sha}-2", expired=False,
+                        workflow_run=dict(id=17, head_sha=sha), size_in_bytes=len(blob),
+                        digest="sha256:" + hashlib.sha256(blob).hexdigest())
+        if case == "failed":
+            run["conclusion"] = "failure"
+        if case == "wrong-workflow":
+            run["path"] = "other.yml"
+        if case == "foreign":
+            run["head_repository"]["full_name"] = "other/repo"
+        if case == "branch":
+            run["head_branch"] = "other"
+        if case == "wrong-commit":
+            run["head_sha"] = "d" * 40
+        if case == "stale":
+            run["run_attempt"] = 3
+        if case == "expired":
+            artifact["expired"] = True
+        if case == "other-run":
+            artifact["workflow_run"]["id"] = 18
+        if case == "oversize":
+            artifact["size_in_bytes"] = 1 << 31
+        if case == "zip":
+            blob = blob[:-1] + b"X"
+        return ("17", sha, "29"), [json.dumps(run).encode(), json.dumps(artifact).encode(), blob], apk
+
+    def test_ci_release_provenance_and_bundle(self):
+        for case in ("failed", "wrong-workflow", "foreign", "branch", "wrong-commit", "stale", "expired",
+                     "other-run", "zip", "oversize", "missing", "extra", "apk", "ipa", "manifest"):
+            args, responses, _ = self.ci_fixture(case)
+            with self.subTest(case=case), patch.object(b, "github_api", side_effect=responses), \
+                    patch.object(b, "inspect_ipa"), self.assertRaises(ValueError):
+                b.fetch_release(VERSION, *args)
+        with patch.object(b, "github_api") as api, self.assertRaises(ValueError):
+            b.fetch_release(VERSION, "17", "short", "29")
+        api.assert_not_called()
+
+    def test_ci_pr_requires_current_same_repo_head_and_manual_build(self):
+        args, responses, apk = self.ci_fixture()
+        run = dict(json.loads(responses[0]), head_branch="feat/clock", event="workflow_dispatch")
+        repo = dict(full_name="arixbit/xiaomu-mobile")
+        head = dict(ref=run["head_branch"], sha=args[1], repo=repo)
+        pr = dict(number=21, state="open", draft=False, head=head, base=dict(ref="main", repo=repo))
+        with patch.object(b, "github_api", return_value=json.dumps(run)) as api, self.assertRaises(ValueError):
+            b.fetch_release(VERSION, *args)
+        api.assert_called_once_with("actions/runs/17")
+        for description, build, pull in (
+                ("push", dict(run, event="push"), pr), ("other PR", run, dict(pr, number=22)),
+                ("closed", run, dict(pr, state="closed")), ("draft", run, dict(pr, draft=True)),
+                ("wrong base", run, dict(pr, base=dict(ref="dev", repo=repo))),
+                ("fork", run, dict(pr, head=dict(head, repo=dict(full_name="other/repo")))),
+                ("stale", run, dict(pr, head=dict(head, sha="d" * 40))),
+                ("other branch", run, dict(pr, head=dict(head, ref="other")))):
+            with self.subTest(case=description), patch.object(b, "github_api", side_effect=[
+                    json.dumps(build), json.dumps(pull)]), self.assertRaises(ValueError):
+                b.fetch_release(VERSION, *args, pr="21")
+        with patch.object(b, "github_api", side_effect=[json.dumps(run), json.dumps(pr), *responses[1:]]) as api, \
+                patch.object(b, "inspect_ipa"):
+            data, ci = b.fetch_release(VERSION, *args, pr="21")
+        self.assertEqual([call.args[0] for call in api.call_args_list], [
+            "actions/runs/17", "pulls/21", "actions/artifacts/29", "actions/artifacts/29/zip"])
+        self.assertEqual((data, ci["pr"], ci["branch"], ci["commit"]), (apk, 21, head["ref"], head["sha"]))
+
+    def test_ci_pr_needs_explicit_release_and_numeric_id(self):
+        with patch.object(b.sys, "argv", ["build-test.sh", b.ANDROID, "--ci-pr", "21"]), \
+                patch.object(b, "github_api") as api, patch.object(b, "publish") as publish, self.assertRaises(ValueError):
+            b.main()
+        api.assert_not_called()
+        publish.assert_not_called()
+        args, _, _ = self.ci_fixture()
+        with patch.object(b, "github_api") as api, self.assertRaises(ValueError):
+            b.fetch_release(VERSION, *args, pr="21/other")
+        api.assert_not_called()
+
+    def test_ci_release_rejects_signer_or_copy_change_before_registration(self):
+        token = b.secrets.token_hex(32)
+        apk = b"release"
+        for case in ("signer", "swap"):
+            def inspect(path, version, *, debug):
+                self.assertFalse(debug)
+                if case == "swap":
+                    path.write_bytes(b"changed")
+                    return mp.RELEASE_CERT_SHA256
+                return "b"*64
+
+            with self.subTest(case=case), patch.object(b, "inspect_apk", inspect), self.assertRaises(ValueError):
+                b.publish(self.folder, VERSION, 2, True, token=token,
+                          release=(apk, dict(apk_sha256=hashlib.sha256(apk).hexdigest())))
+            self.assertFalse(b.status(self.folder, token)["held"])
+            self.assertEqual(b.read_index(self.folder), [])
+
+    def test_ci_upgrade_checks_installed_manifest(self):
+        manifest = f"package: name='{b.APP}' versionCode='10203' versionName='{VERSION}'"
+        for bad in ("", manifest.replace(b.APP, "other"), manifest + "\napplication-debuggable",
+                    manifest.replace(VERSION, "1.2.4"), manifest.replace("10203", "10204")):
+            with patch.object(mp, "android_tools", return_value=self.root), patch.object(mp, "output", return_value=bad), \
+                    self.assertRaises(ValueError):
+                mp.check_upgrade("old.apk", VERSION)
+
+    def test_ci_release_held_cli_and_install(self):
+        args, responses, apk = self.ci_fixture()
+        token = b.secrets.token_hex(32)
+        config = dict(version=VERSION, identifier=b.APP, ios=dict(distribution="unsigned"))
+
+        def invoke(*options):
+            with patch.object(b.sys, "stdin", io.StringIO(token + "\n")), \
+                    patch.object(b.sys, "argv", ["build-test.sh", *options, "--ci-release", *args]), \
+                    patch.object(Path, "home", return_value=self.root), \
+                    patch.object(b, "storage", return_value=self.folder.parent), \
+                    patch.object(Path, "read_bytes", return_value=json.dumps(config).encode()):
+                return b.main()
+
+        with patch.object(b, "github_api", side_effect=responses) as api, patch.object(b, "inspect_ipa"), \
+                patch.object(b, "inspect_apk", return_value=mp.RELEASE_CERT_SHA256) as inspect, \
+                patch.object(ai, "adb") as adb:
+            for options in ((b.DEVICE, "--hold", "--token-stdin"), (b.ANDROID, "--hold"), (b.ANDROID, "--status")):
+                with self.assertRaises(ValueError):
+                    invoke(*options)
+            api.assert_not_called()
+            info = invoke(b.ANDROID, "--hold", "--token-stdin")
+            self.assertFalse(inspect.call_args.kwargs["debug"])
+            adb.assert_not_called()
+        self.assertTrue(info["held"])
+        self.assertNotIn(token, json.dumps(info))
+        self.assertEqual(info["type"], "ci-release")
+        self.assertEqual(info["ci"]["commit"], args[1])
+        self.assertEqual(Path(info["paths"][0]).read_bytes(), apk)
+        self.assertEqual(b.status(self.folder, token)["id"], info["id"])
+        for case in ("no-base", "wrong-cert", "wrong-installed", "downgrade", "same", "upgrade", "bad-readback"):
+            sent = []
+            def installed(transport, path):
+                if case == "no-base":
+                    return False
+                path.write_bytes(apk if sent and case != "bad-readback" else b"old")
+                return True
+            def send(*cmd, payload=None):
+                self.assertEqual(cmd[2:], ("shell", "-T", "pm", "install", "-r", "-S", str(len(apk))))
+                sent.append(payload)
+                return "Success"
+            old = {"downgrade": 10204, "upgrade": 10202}.get(case, 10203)
+            manifest = f"package: name='{b.APP}' versionCode='{old}' versionName='1.2.3'"
+            cert = mp.RELEASE_CERT_SHA256
+            with self.subTest(case=case), patch.object(ai, "installed", installed), patch.object(ai, "adb", send), \
+                    patch.object(ai, "select_device", return_value=("-t", "7")), \
+                    patch.object(ai, "inspect_apk", return_value="b"*64 if case == "wrong-cert" else cert) as inspect, \
+                    patch.object(ai, "certificate", return_value="b"*64 if case == "wrong-installed" else cert), \
+                    patch.object(mp, "android_tools", return_value=self.root), patch.object(mp, "output", return_value=manifest):
+                install = (self.folder, info["id"], "install", token, None, None)
+                if case in ("same", "upgrade"):
+                    self.assertEqual(b.device_action(*install)["installation"], "verified")
+                else:
+                    with self.assertRaises(ValueError):
+                        b.device_action(*install)
+                self.assertFalse(inspect.call_args.kwargs["debug"])
+                self.assertEqual(sent, [apk] if case in ("same", "upgrade", "bad-readback") else [])
+                self.assertIsNone(b.status(self.folder)["host_install"])
+        self.assertTrue(b.change_hold(self.folder, info["id"], False, token)["released"])
+
     def test_device_selection(self):
         for lines, message in (("", "没有连接"), ("a offline", "离线"),
                                ("a unauthorized", "未授权"), ("a device\nb offline", "多台"),
@@ -1327,6 +1506,24 @@ esac
                 self.assertEqual(len(attempts), int(case != "signature"))
                 self.assertIsNone(b.status(self.folder)["host_install"])
                 self.assertTrue(b.read_index(self.folder)[1]["held"])
+
+    def test_adb_install_timeout_keeps_reservation_until_device_checked(self):
+        key, token = self.prepare_install()
+        def timeout(booking, *_):
+            ai.adb("-t", "7", "shell", "-T", "pm", "install", "-r", "-S", "3", payload=b"apk")
+
+        with patch.object(ai, "install", timeout), \
+                patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired(["adb", "private-id"], 180)), \
+                self.assertRaisesRegex(ValueError, "超时") as err:
+            b.device_action(self.folder, key, "install", token, None, None)
+        self.assertNotIn("private-id", str(err.exception))
+        owner = b.status(self.folder)["host_install"]
+        self.assertIsNotNone(owner)
+        self.assertTrue(owner["matched"])
+        with self.assertRaises(ValueError):
+            b.change_hold(self.folder, key, False, token)
+        b.device_action(self.folder, key, "end", token, owner["session"], None)
+        self.assertIsNone(b.status(self.folder)["host_install"])
 
     def test_adb_handoff_uses_original_bytes_after_path_swap(self):
         first, other = self.run_build(True), self.run_build(True)

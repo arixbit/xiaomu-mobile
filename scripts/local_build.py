@@ -3,6 +3,7 @@ import argparse
 from contextlib import contextmanager, ExitStack
 import datetime
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -18,10 +19,11 @@ import uuid
 import zipfile
 
 from build_lock import locked, workspace_lock
-from mobile_package import (ANDROID, APP, DEVICE, SIM, inspect_apk, inspect_ipa,
+from mobile_package import (ANDROID, APP, DEVICE, RELEASE_CERT_SHA256, SIM, inspect_apk, inspect_ipa,
                             inspect_simulator, require, simulator_arch, simulator_files)
 
 PROJECT = "xiaomu-mobile"
+GITHUB_REPO = "arixbit/xiaomu-mobile"
 TARGETS = [ANDROID, DEVICE, SIM]
 ID = re.compile("[0-9a-f]{32}")
 HASH = re.compile("[0-9a-f]{64}")
@@ -744,8 +746,9 @@ def commit_directory(store, source, dest, original, verify, *, receipt=None):
     check(dest)
 
 
-def publish(folder, version, keep, held, root=None, token=None):
+def publish(folder, version, keep, held, root=None, token=None, *, release=None):
     require(token is None or held, "凭据只能用于保留构建")
+    require(release is None or (folder.name == ANDROID and held and token), "CI 验收必须预置 Android 保留凭据")
     issue = token is None
     key = uuid.uuid4().hex
     stage = folder / (".pending-" + key)
@@ -769,7 +772,12 @@ def publish(folder, version, keep, held, root=None, token=None):
                             target=folder.name, platform=folder.name.split("-")[0],
                             arch="arm64")
                 output.check()
-                info["artifacts"] = build(native, folder.name, version, lock, root, output)
+                if release is None:
+                    info["artifacts"] = build(native, folder.name, version, lock, root, output)
+                else:
+                    apk, ci = release
+                    info.update(type="ci-release", ci=ci)
+                    info["artifacts"] = stage_release(native, version, output, apk, ci["apk_sha256"])
                 output.check()
                 if folder.name == SIM:
                     info["arch"] = simulator_arch(native / folder.name / "Xiaomu.app")
@@ -832,9 +840,12 @@ def verified_info(folder, row):
                 "构建目录已替换或跨卷")
         entries = inventory(fd)
         require(snapshot(entries) == row["snapshot"], "构建内容已变化")
-        info = read_json(fd, "build-info.json")
-        require(info["id"] == key and info["target"] == folder.name and info["type"] == "test"
-                and info["project"] == PROJECT, "构建目标不符")
+        metadata = read_record(fd, "build-info.json")
+        require(hashlib.sha256(metadata).hexdigest() == entries["build-info.json"][3], "读取时构建记录发生变化")
+        info = json.loads(metadata)
+        require(info["id"] == key and info["target"] == folder.name and info["project"] == PROJECT
+                and (info["type"] == "test" or (info["type"] == "ci-release" and folder.name == ANDROID)),
+                "构建目标不符")
         require(info["artifacts"] == [artifact(entries, folder.name, info["version"])], "安装包校验失败")
         return info
     finally:
@@ -918,7 +929,7 @@ def installation(folder, key, action, token, session=None):
 
 
 def device_action(folder, key, action, token, session, serial):
-    from android_install import install
+    from android_install import InstallPending, install
 
     # Protect live automatic sessions even against a premature matching end.
     common = Path(git("rev-parse", "--git-common-dir"))
@@ -929,8 +940,11 @@ def device_action(folder, key, action, token, session, serial):
         booking = installation(folder, key, "begin", token)
         try:
             result = install(booking, serial, file_hash)
+        except InstallPending:
+            # A vendor confirmation dialog can outlive the adb subprocess.
+            raise
         except (ValueError, OSError, subprocess.SubprocessError, zipfile.BadZipFile):
-            # The adb client has exited. Keep the hold on both success and failure.
+            # Keep the hold on both success and failure.
             installation(folder, key, "end", token, booking["session"])
             raise
         installation(folder, key, "end", token, booking["session"])
@@ -940,6 +954,81 @@ def device_action(folder, key, action, token, session, serial):
 def release_files(version):
     for target in (ANDROID, DEVICE):
         yield target, installers(target, version)[0]
+
+
+def github_api(path):
+    proc = subprocess.run(["gh", "api", "--hostname", "github.com", f"repos/{GITHUB_REPO}/{path}"],
+                          env=dict(os.environ, GH_PROMPT_DISABLED="1"), capture_output=True, timeout=180)
+    require(proc.returncode == 0, "读取 GitHub Actions 失败，请核对 gh 授权、运行与附件 ID")
+    return proc.stdout
+
+
+def fetch_release(version, run_id, commit, artifact_id, *, pr=None):
+    # Never infer the build from a tag, latest run, local checkout or directory.
+    require(re.fullmatch(r"[1-9][0-9]*", run_id) and re.fullmatch(r"[0-9a-f]{40}", commit)
+            and re.fullmatch(r"[1-9][0-9]*", artifact_id), "需要运行 ID、完整提交 SHA 和组合附件 ID")
+    require(pr is None or re.fullmatch(r"[1-9][0-9]*", pr), "需要有效 PR 编号")
+    run = json.loads(github_api(f"actions/runs/{run_id}"))
+    attempt = run["run_attempt"]
+    require(run["id"] == int(run_id) and run["head_sha"] == commit
+            and run["head_repository"]["full_name"] == GITHUB_REPO
+            and run["path"] == ".github/workflows/build.yml" and run["event"] in ("push", "workflow_dispatch")
+            and run["status"] == "completed" and run["conclusion"] == "success"
+            and type(attempt) is int and attempt > 0, "需要指定提交成功完成的移动构建")
+    source = {}
+    if pr is None:
+        require(run["head_branch"] == "main", "默认仅允许 main 移动构建")
+    else:
+        require(run["event"] == "workflow_dispatch" and run["head_branch"] not in (None, "", "main"),
+                "PR 验收仅允许手动触发的分支构建")
+        pull = json.loads(github_api(f"pulls/{pr}"))
+        head, base = pull["head"], pull["base"]
+        require(pull["number"] == int(pr) and pull["state"] == "open" and pull["draft"] is False
+                and head["repo"]["full_name"] == base["repo"]["full_name"] == GITHUB_REPO
+                and base["ref"] == "main" and head["ref"] == run["head_branch"] and head["sha"] == commit,
+                "构建不对应本仓库指定 PR 的当前分支和提交")
+        source = dict(pr=int(pr), branch=head["ref"])
+    path = f"actions/artifacts/{artifact_id}"
+    asset = json.loads(github_api(path))
+    require(asset["id"] == int(artifact_id) and asset["expired"] is False
+            and asset["workflow_run"]["id"] == int(run_id) and asset["workflow_run"]["head_sha"] == commit
+            and asset["name"] == f"xiaomu-release-{commit}-{attempt}", "组合附件与运行、提交或最新尝试不符")
+    # gh and the APK/IPA readers keep their input in memory. Reject oversized
+    # artifacts before downloading or expanding any ZIP member.
+    limit = 512 * 1024 * 1024
+    require(0 < asset["size_in_bytes"] <= limit, "CI 组合附件大小异常")
+    blob = github_api(path + "/zip")
+    require(len(blob) == asset["size_in_bytes"] and "sha256:" + hashlib.sha256(blob).hexdigest() == asset["digest"],
+            "GitHub 组合附件摘要不符")
+    names = [name for _, name in release_files(version)]
+    with zipfile.ZipFile(io.BytesIO(blob)) as z:
+        require(sorted(z.namelist()) == sorted([*names, "SHA256SUMS"]), "需要完整且仅含三件套的 CI 组合附件")
+        require(sum(entry.file_size for entry in z.infolist()) <= limit, "CI 组合附件解压体积异常")
+        apk, ipa = (z.read(name) for name in names)
+        sums = z.read("SHA256SUMS")
+    hashes = [hashlib.sha256(data).hexdigest() for data in (apk, ipa)]
+    require(sums == "".join(f"{sha}  {name}\n" for sha, name in zip(hashes, names)).encode(),
+            "CI 组合 SHA256SUMS 不符")
+    inspect_ipa(io.BytesIO(ipa), version)
+    return apk, dict(run_id=int(run_id), attempt=attempt, commit=commit, artifact_id=int(artifact_id),
+                     digest=asset["digest"], apk_sha256=hashes[0], ipa_sha256=hashes[1], **source)
+
+
+def stage_release(stage, version, store, apk, expected):
+    name = installers(ANDROID, version)[0]
+    os.mkdir(ANDROID, 0o700, dir_fd=store.stage)
+    with directory_at(store.stage, ANDROID) as child:
+        write_new(child, name, apk)
+        attached(store.stage, ANDROID, child)
+    store.check()
+    signer = inspect_apk(stage / ANDROID / name, version, debug=False)
+    require(signer == RELEASE_CERT_SHA256, "CI APK 与历史发布证书不符")
+    entries = inventory(store.stage)
+    item = artifact(entries, ANDROID, version)
+    require(set(payload(entries)) == {ANDROID, item["path"]} and item["sha256"] == expected,
+            "CI 验收包内容已变化")
+    write_new(store.stage, "SHA256SUMS", checksums(entries))
+    return [item]
 
 
 def archive(base, source, version):
@@ -1022,6 +1111,9 @@ def main():
     opts.add_argument("--pin", metavar="ID")
     opts.add_argument("--unpin", metavar="ID")
     opts.add_argument("--install", metavar="ID")
+    parser.add_argument("--ci-release", nargs=3, metavar=("RUN_ID", "COMMIT", "ARTIFACT_ID"),
+                        help="从指定的 GitHub 组合附件保留发布 APK，仅供同签名覆盖验收")
+    parser.add_argument("--ci-pr", metavar="NUMBER", help="仅验收本仓库指定 PR 当前提交的手动构建")
     parser.add_argument("--device", metavar="SERIAL")
     opts.add_argument("--begin-install", metavar="ID")
     opts.add_argument("--end-install", metavar="ID")
@@ -1030,6 +1122,9 @@ def main():
                         help="通过标准输入预置本次 --hold 或 --pin 的凭据，或配合 --status 查询")
     parser.add_argument("--session", metavar="SESSION_ID", help="结束安装时传入本轮会话 ID")
     args = parser.parse_args()
+    require(args.ci_pr is None or args.ci_release, "--ci-pr 必须配合 --ci-release")
+    require(not args.ci_release or (args.target == ANDROID and args.hold and args.token_stdin),
+            "--ci-release 只允许 android-arm64 --hold --token-stdin")
     token = None
     if args.token_stdin:
         require(args.hold or args.pin is not None or args.status,
@@ -1066,7 +1161,8 @@ def main():
     require("updates" not in manifest and not manifest.get("android", {}).get("keystore")
             and manifest["ios"]["distribution"] == "unsigned" and manifest["identifier"] == APP,
             "需要项目默认标识、Android 测试签名及 iOS unsigned 配置")
-    return publish(folder, version, keep, args.hold, root, token)
+    release = fetch_release(version, *args.ci_release, pr=args.ci_pr) if args.ci_release else None
+    return publish(folder, version, keep, args.hold, root, token, release=release)
 
 
 if __name__ == "__main__":
