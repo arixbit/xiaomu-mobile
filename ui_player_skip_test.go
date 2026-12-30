@@ -28,6 +28,100 @@ func (e *spySkipEngine) SetVolume(float64)               {}
 func (e *spySkipEngine) Destroy()                        { e.closed = true }
 func (e *spySkipEngine) OnState(func(videoplayer.State)) {}
 
+func TestSkipPanelFollowsPlaybackPosition(t *testing.T) {
+	p := &playerState{
+		detail:       catalog.Detail{Sources: []catalog.Source{{Episodes: []catalog.Episode{{Name: "第1集"}, {Name: "第2集"}}}}},
+		rate:         1,
+		releaseAwake: func() {},
+	}
+	s := &shell{player: p}
+	engine := &testVideoEngine{}
+	s.attachEngine(p, engine, true)
+	defer s.teardownEngine(p)
+	state := videoplayer.State{Ready: true, Playing: true, Position: 28 * time.Second, Duration: 3 * time.Minute}
+	engine.notify(state)
+	tt := ui.NewTester(func() {
+		p.controlsUntil = ui.Current().Now().Add(time.Second)
+		s.view()
+	}, 390, 844)
+	defer tt.Close()
+	if err := tt.Click("播放设置"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasExactText("0:28 / 3:00") {
+		t.Fatalf("missing initial skip clock: %v", tt.Texts())
+	}
+	views := engine.views
+	if err := tt.Focus("片头时长"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("12")
+	state.Position = 45 * time.Second
+	engine.notify(state)
+	tt.Frame()
+	if !tt.HasExactText("0:45/3:00") || !tt.HasExactText("0:45 / 3:00") {
+		t.Fatalf("player and skip clocks diverged: %v", tt.Texts())
+	}
+	track, ok := tt.Find("片头片尾进度")
+	if !ok {
+		t.Fatal("missing skip track")
+	}
+	markerAt := func(f float32) bool {
+		c := tt.Image().RGBAAt(int(track.X+track.W*f), int(track.Center().Y))
+		return c.R > 240 && c.G > 240 && c.B > 240
+	}
+	if !markerAt(0.25) || markerAt(0.75) {
+		t.Fatal("skip marker should be at 0:45")
+	}
+
+	// The settings pane outlives the auto-hiding transport controls.
+	tt.Advance(1100 * time.Millisecond)
+	state.Position = 135 * time.Second
+	engine.notify(state)
+	tt.Frame()
+	if _, shown := tt.Find("播放进度"); shown || !tt.HasExactText("2:15 / 3:00") || !markerAt(0.75) || markerAt(0.25) {
+		t.Fatalf("skip progress with hidden controls: shown=%v texts=%v", shown, tt.Texts())
+	}
+	if engine.views != views || !tt.Focused("片头时长") || p.skipIntroDraft != "12" {
+		t.Fatalf("progress disturbed playback or editing: views=%d draft=%q", engine.views, p.skipIntroDraft)
+	}
+
+	state.Playing = false
+	engine.notify(state)
+	tt.Advance(2 * time.Second)
+	seek, ok := tt.Find("播放进度")
+	if !ok || !tt.HasExactText("2:15 / 3:00") || !markerAt(0.75) {
+		t.Fatalf("paused progress: %v", tt.Texts())
+	}
+	tt.FingerDown(seek.Center())
+	state.Position = 136 * time.Second
+	engine.notify(state)
+	tt.Frame()
+	if !tt.HasExactText("1:30/3:00") || !tt.HasExactText("1:30 / 3:00") || !markerAt(0.5) {
+		t.Fatalf("lost slider preview: %v", tt.Texts())
+	}
+	tt.FingerCancel()
+	if engine.seeks != 0 || !tt.HasExactText("2:16 / 3:00") || !markerAt(136.0/180) {
+		t.Fatalf("cancel should restore latest progress without seeking: seeks=%d texts=%v", engine.seeks, tt.Texts())
+	}
+
+	// A half-width picture drag commits a 30-second seek before the next engine report.
+	to := ui.Point{X: 295, Y: 100}
+	tt.FingerDown(ui.Point{X: 100, Y: 100})
+	tt.FingerMove(to)
+	tt.FingerUp(to)
+	if engine.seeks != 1 || engine.seek != 166*time.Second || !tt.HasExactText("2:46 / 3:00") || !markerAt(166.0/180) {
+		t.Fatalf("picture seek: seeks=%d target=%v texts=%v", engine.seeks, engine.seek, tt.Texts())
+	}
+	state.Playing = true
+	state.Position = state.Duration - 100*time.Millisecond
+	engine.notify(state)
+	tt.Frame()
+	if !tt.HasExactText("2:59 / 3:00") || !markerAt(1-1.5/track.W) {
+		t.Fatalf("resumed progress should reach the end of the track: %v", tt.Texts())
+	}
+}
+
 func TestMarkIntroOutroAndSourceIsolation(t *testing.T) {
 	s, st := testShellWithStore(t)
 	eA := testSiteEntry("src-a", "源A")

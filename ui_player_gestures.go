@@ -294,7 +294,7 @@ func (p *playerState) seekPlaybackWith(engine picturePlayback, pos time.Duration
 	if p.bufferAfter.After(now) {
 		p.bufferAfter = now.Add(playerStartBufferDelay)
 	}
-	p.seekPos = pos.Seconds()
+	p.setSeekPosition(pos)
 	p.anchorPos = pos
 	p.anchorAt = now
 	p.clockRateAdjust = 1

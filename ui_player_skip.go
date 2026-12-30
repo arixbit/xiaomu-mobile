@@ -695,16 +695,19 @@ func (s *shell) landscapeSettingsBody(p *playerState) {
 }
 
 func (s *shell) skipControlsBody(p *playerState, compact bool) {
-	dur := p.vp.Duration.Seconds()
-	pos := p.vp.Position.Seconds()
-	introFrac, outroFrac, nowFrac := 0.0, 0.0, 0.0
-	if dur > 0 {
-		introFrac = min(0.45, max(0, p.skipMarker.IntroSec/dur))
-		outroFrac = min(0.45, max(0, p.skipMarker.OutroSec/dur))
-		nowFrac = min(0.99, max(0, pos/dur))
-	}
 	if !compact {
-		ui.Box().Style(style.Width(style.Fill), style.Height(6)).Draw(func(paint *ui.Painter, r ui.Rect) {
+		dur := p.vp.Duration.Seconds()
+		introFrac := min(0.45, progressFraction(p.skipMarker.IntroSec, dur))
+		outroFrac := min(0.45, progressFraction(p.skipMarker.OutroSec, dur))
+		value := p.seekSignal()
+		track := ui.Box().Style(style.Width(style.Fill), style.Height(6)).Label("片头片尾进度")
+		if dur > 0 {
+			ui.Effect(func() {
+				value.Get()
+				track.Repaint()
+			})
+		}
+		track.Draw(func(paint *ui.Painter, r ui.Rect) {
 			y := r.Y + (r.H-4)/2
 			paint.Fill(ui.Rect{X: r.X, Y: y, W: r.W, H: 4}, style.RGBA(255, 255, 255, 0.12), 2)
 			if introFrac > 0 {
@@ -715,7 +718,10 @@ func (s *shell) skipControlsBody(p *playerState, compact bool) {
 				paint.Fill(ui.Rect{X: r.X + r.W - w, Y: y, W: w, H: 4}, colGold, 2)
 			}
 			if dur > 0 {
-				paint.Fill(ui.Rect{X: r.X + r.W*float32(nowFrac) - 1.5, Y: r.Y, W: 3, H: r.H}, style.RGB(255, 255, 255), 1.5)
+				const markerWidth float32 = 3
+				x := r.W*float32(progressFraction(value.Peek(), dur)) - markerWidth/2
+				x = max(0, min(x, r.W-markerWidth))
+				paint.Fill(ui.Rect{X: r.X + x, Y: r.Y, W: markerWidth, H: r.H}, style.RGB(255, 255, 255), markerWidth/2)
 			}
 		})
 		introMeta, introColor := "片头 未设", colMuted
@@ -730,7 +736,9 @@ func (s *shell) skipControlsBody(p *playerState, compact bool) {
 			ui.Text(introMeta).Style(style.FontSize(12), style.TextColor(introColor))
 			ui.Box().Style(style.Grow(1), style.Basis(0))
 			if dur > 0 {
-				ui.Text(formatClock(p.vp.Position)+" / "+formatClock(p.vp.Duration)).Style(style.FontSize(11.5), style.TextColor(colFaint))
+				ui.Text(func() string {
+					return formatClock(time.Duration(value.Get()*float64(time.Second))) + " / " + formatClock(p.vp.Duration)
+				}).Style(style.FontSize(11.5), style.TextColor(colFaint))
 				ui.Box().Style(style.Grow(1), style.Basis(0))
 			}
 			ui.Text(outroMeta).Style(style.FontSize(12), style.TextColor(outroColor))
