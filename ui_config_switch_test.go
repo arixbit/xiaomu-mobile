@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -213,6 +216,77 @@ func TestOpeningSourcesSheetSyncsFromStoreAndReclickingCurrentReasserts(t *testi
 	}
 }
 
+func TestURLImportCompletionAfterWorkerCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		body    string
+		wantErr bool
+	}{
+		{"success", `{"sites":[{"key":"test","name":"测试站","type":1,"api":"./api"}]}`, false},
+		{"no sites", `{"sites":[]}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, st := newTestConfigShell(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if _, err := w.Write([]byte(tc.body)); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer srv.Close()
+			url := srv.URL + "/config.json"
+			s.settings.sheet = setSheetImport
+			s.settings.importURL = url
+			s.search.groups = []searchGroup{{Site: "旧站"}}
+
+			// Let Click finish its frame, then run the real import and wait for
+			// the worker's deferred cancel before the UI handles the result.
+			start := make(chan struct{})
+			done := make(chan struct{})
+			prevImport := importConfigCall
+			t.Cleanup(func() { importConfigCall = prevImport })
+			importConfigCall = func(svc *app.Service, ctx context.Context, raw string, current bool) ([]importer.Result, error) {
+				<-start
+				context.AfterFunc(ctx, func() { close(done) })
+				return prevImport(svc, ctx, raw, current)
+			}
+			tt := ui.NewTester(s.view, 390, 844)
+			err := tt.Click("导入")
+			close(start)
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("import worker did not finish")
+			}
+			tt.Frame()
+			if s.settings.importing || s.settings.importCancel != nil {
+				t.Fatal("import still busy after completion")
+			}
+			if tc.wantErr {
+				if s.settings.sheet != setSheetImport || s.settings.importURL != url || !tt.HasText("没有影视站点") {
+					t.Fatalf("failed import should keep the address and show the error, notice=%q", s.settings.notice)
+				}
+				return
+			}
+			current, err := st.CurrentConfig()
+			if err != nil || current.URL != url {
+				t.Fatalf("imported config was not made current: %v", err)
+			}
+			if s.settings.sheet != setSheetSources || s.settings.importURL != "" || !tt.HasText("导入成功，已设为当前配置") {
+				t.Fatalf("successful import did not return to sources, notice=%q", s.settings.notice)
+			}
+			if len(s.search.groups) != 0 {
+				t.Fatal("import left stale search results")
+			}
+			waitUI(t, tt, func() bool {
+				return len(s.settings.configs) == 1 && s.settings.configs[0].IsCurrent
+			})
+		})
+	}
+}
+
 func TestCloseImportCancelsInFlightURLImport(t *testing.T) {
 	s, st := newTestConfigShell(t)
 	idA := importTestConfig(t, st, "配置A", "https://example.com/a.json", true,
@@ -223,43 +297,43 @@ func TestCloseImportCancelsInFlightURLImport(t *testing.T) {
 	prevImport := importConfigCall
 	t.Cleanup(func() { importConfigCall = prevImport })
 
-	started := make(chan struct{})
-	release := make(chan struct{})
-	var importCtx atomic.Pointer[context.Context]
-	importConfigCall = func(_ *app.Service, ctx context.Context, _ string, _ bool) ([]importer.Result, error) {
-		importCtx.Store(&ctx)
-		close(started)
-		<-release
-		// Simulate a late completion even after cancellation.
-		return []importer.Result{{ConfigID: 99, Name: "晚到配置"}}, nil
-	}
+	tt := ui.NewTester(s.view, 390, 844)
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		defer close(release)
+		var importCtx context.Context
+		importConfigCall = func(_ *app.Service, ctx context.Context, _ string, _ bool) ([]importer.Result, error) {
+			importCtx = ctx
+			<-release
+			// Simulate a late completion even after cancellation.
+			return []importer.Result{{ConfigID: 99, Name: "晚到配置"}}, nil
+		}
 
-	var uiCtx *ui.Context
-	tt := ui.NewTester(func() {
-		uiCtx = ui.Current()
-		s.view()
-	}, 390, 844)
-
-	s.startImportWithCtx(uiCtx)
-	<-started
-	if !s.settings.importing || s.settings.importCancel == nil {
-		t.Fatal("expected import to be active")
-	}
-
-	s.closeImport()
-	if s.settings.sheet != setSheetNone || s.settings.importing || s.settings.importCancel != nil {
-		t.Fatalf("closeImport did not reset state: sheet=%d importing=%v cancel=%v", s.settings.sheet, s.settings.importing, s.settings.importCancel)
-	}
-	if ctx := *importCtx.Load(); ctx.Err() != context.Canceled {
-		t.Fatalf("import ctx err = %v, want context.Canceled", ctx.Err())
-	}
-
-	close(release)
-	time.Sleep(30 * time.Millisecond)
+		if err := tt.Click("导入"); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if !s.settings.importing || s.settings.importCancel == nil || importCtx == nil {
+			t.Fatal("expected import to be active")
+		}
+		if err := tt.Click("✕"); err != nil {
+			t.Fatal(err)
+		}
+		if s.settings.sheet != setSheetNone || s.settings.importing || s.settings.importCancel != nil {
+			t.Fatal("closing the import sheet did not reset state")
+		}
+		if importCtx.Err() != context.Canceled {
+			t.Fatalf("import ctx err = %v, want context.Canceled", importCtx.Err())
+		}
+	})
+	configsSeq := s.settings.configsSeq
 	tt.Frame()
 
-	if s.settings.sheet != setSheetNone {
-		t.Fatalf("late import callback reopened sheet: %d", s.settings.sheet)
+	if s.settings.configsSeq != configsSeq {
+		t.Fatal("late import callback reloaded configs after close")
+	}
+	if s.settings.sheet != setSheetNone || s.settings.notice != "" {
+		t.Fatalf("late import callback changed UI: sheet=%d notice=%q", s.settings.sheet, s.settings.notice)
 	}
 	current, err := st.CurrentConfig()
 	if err != nil || current.ID != idA {
