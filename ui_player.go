@@ -1,10 +1,9 @@
 // The player page （播放页）.
-// Portrait: a back button and a slim bar (play, progress, danmaku,
-// speed, fullscreen) sit over the 16:9 stage. Below it are the title, a danmaku
-// capsule, episodes and sources. Fullscreen is landscape: play stays in
+// Portrait: a back button and a slim bar (play, progress, fullscreen)
+// sit over the 16:9 stage. Fullscreen is landscape: play stays in
 // the center, with 10-second skips beside it and the lock on the right.
-// Danmaku on the stage only toggles once
-// comments are loaded; matching lives on the portrait page and in
+// The landscape bar toggles danmaku and cycles speed in place.
+// Danmaku matching lives on the portrait page and in
 // the landscape drawer. Both players use playback.Open. Live channels
 // use the same stage without episodes, sources or danmaku.
 package main
@@ -39,7 +38,6 @@ const (
 	panelNone = iota
 	panelDanmaku
 	panelEpisodes
-	panelSpeed
 	panelMore
 )
 
@@ -179,6 +177,7 @@ type playerState struct {
 	dmQuery      string
 	dmEp         string
 	dmQueryKey   string
+	dmLoading    bool
 	dmSearching  bool
 	dmPicking    bool
 	dmOffset     float64 // seconds, session-only
@@ -852,7 +851,11 @@ func (s *shell) finishClosePlayer(p *playerState, thumbnail []byte) {
 func (s *shell) loadDanmakuPrefs(p *playerState) {
 	prefs := defaultDanmakuPrefs()
 	get := func(key string, out any) { _, _ = s.svc.GetSetting(key, out) }
-	get(app.SettingDanmakuEnabled, &prefs.Enabled)
+	if pending := s.pendingDMEnabled.Load(); pending != nil {
+		prefs.Enabled = *pending
+	} else {
+		get(app.SettingDanmakuEnabled, &prefs.Enabled)
+	}
 	get(app.SettingDanmakuSize, &prefs.Size)
 	get(app.SettingDanmakuOpacity, &prefs.Opacity)
 	get(app.SettingDanmakuSpeed, &prefs.Speed)
@@ -874,7 +877,7 @@ func (s *shell) resetEpisodeDanmaku(p *playerState) {
 	p.dmStatus = danmakuStatusText("", 0, nil)
 	p.dmSource, p.dmSuggested, p.dmCandidates = danmaku.Episode{}, nil, nil
 	p.dmListTitle, p.dmQueryKey = "", ""
-	p.dmSearching, p.dmPicking = false, false
+	p.dmLoading, p.dmSearching, p.dmPicking = false, false, false
 	p.dmCounts, p.dmCounting = nil, 0
 	s.setDanmakuComments(p, nil)
 }
@@ -895,6 +898,12 @@ func (s *shell) loadDanmaku(p *playerState, opened *playback.Opened) {
 		p.dmStatus = "弹幕已关闭"
 		return
 	}
+	p.dmStatus = danmakuStatusText("", 0, nil)
+	// Toggling visibility while a match is in flight reuses this episode's request.
+	if p.dmLoading {
+		return
+	}
+	p.dmLoading = true
 	ep, _ := p.currentEpisode()
 	title, epName, preferred := p.danmakuTitle(), ep.Name, p.dmSeriesID
 	index := -1
@@ -903,13 +912,20 @@ func (s *shell) loadDanmaku(p *playerState, opened *playback.Opened) {
 	}
 	useSource := p.dmSeriesTitle == "" && opened.Danmaku != ""
 	episodeCtx, listTitle := p.episodeCtx, p.dmListTitle
+	finish := func() bool {
+		if s.player != p || p.episodeCtx != episodeCtx || p.opened != opened {
+			return false
+		}
+		p.dmLoading = false
+		return len(p.dmRaw) == 0
+	}
 	go logging.Guard("loadDanmaku", func() {
 		ctx, cancel := context.WithTimeout(episodeCtx, 60*time.Second)
 		defer cancel()
 		if useSource {
 			if comments, err := s.svc.DanmakuLoadSource(ctx, opened.Danmaku); err == nil && len(comments) > 0 {
 				s.update(func() {
-					if s.player == p && p.episodeCtx == episodeCtx && p.opened == opened && len(p.dmRaw) == 0 {
+					if finish() {
 						s.setDanmakuComments(p, comments)
 						p.dmSource, p.dmStatus = danmaku.Episode{Anime: title, Name: epName}, ""
 					}
@@ -919,7 +935,7 @@ func (s *shell) loadDanmaku(p *playerState, opened *playback.Opened) {
 		}
 		result, err := s.svc.DanmakuMatchSeries(ctx, title, epName, index, preferred)
 		s.update(func() {
-			if s.player != p || p.episodeCtx != episodeCtx || p.opened != opened || len(p.dmRaw) > 0 || p.dmListTitle != listTitle {
+			if !finish() || p.dmListTitle != listTitle {
 				return
 			}
 			p.dmListTitle = title
@@ -1031,8 +1047,11 @@ func (s *shell) playerStage(p *playerState, fullscreen bool) {
 				s.playerStageNotice(p)
 			} else if p.player != nil {
 				playerVideo(p, pictureWidth, max(0, height-frameTop-frameBottom))
-				if p.dmPrefs.Enabled && !p.live {
-					p.danmakuOverlay()
+				if !p.live {
+					ui.Show(func() bool {
+						controls.Get()
+						return p.dmPrefs.Enabled
+					}, p.danmakuOverlay)
 				}
 			}
 			playerScrims()
@@ -1109,9 +1128,6 @@ func (s *shell) playerStage(p *playerState, fullscreen bool) {
 				}
 			}
 			s.playerBottomBar(p, fullscreen)
-			if fullscreen && p.panel == panelSpeed {
-				s.fullscreenPanel(p)
-			}
 		})
 		if !p.locked {
 			s.stageActionToast(p, fullscreen, c.Now())
@@ -1454,6 +1470,10 @@ func (s *shell) playerBottomBar(p *playerState, fullscreen bool) {
 	bar := ui.Row().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Padding(6, 12, 8, 12), style.Gap(6), style.Align(style.Center)).PassThrough(true)
 	if fullscreen {
 		bar.Style(style.Left(left+14), style.Right(right+14), style.Bottom(bottom+12), style.Gap(4))
+		// Leave room for the seek track beside two hour-long timestamps.
+		if !p.live && c.Size().Peek().Width-left-right < 568 {
+			bar.Style(style.Padding(6, 0, 8, 0), style.Gap(2))
+		}
 	} else if !p.live {
 		bar.Style(style.Left(left), style.Right(right), style.Padding(6, 4, 8, 4), style.Gap(4))
 	}
@@ -1467,21 +1487,19 @@ func (s *shell) playerBottomBar(p *playerState, fullscreen bool) {
 		}
 		s.playerSeek(p)
 		if fullscreen && !p.live {
-			s.playerDanmakuButton(p)
-			rateOn := (p.rate > 0 && math.Abs(p.rate-1) >= 0.01) || (p.panel == panelMore && p.landscapeMoreTab == landscapeMoreSettings)
-			rateFG := colText
-			if rateOn {
-				rateFG = colAccentLt
+			// Keep the video mounted and the current drawer in place on repeated taps.
+			refreshControls := func() {
+				p.controlsUntil = c.Now().Add(4 * time.Second)
+				p.controlsChanged.Notify()
 			}
-			rate := ui.Text(playerRateText(p.rate)).Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(rateFG), style.Padding(8, 4), style.NoShrink(true)).Role(ui.RoleButton).Label("倍速").OnClick(s.action(func() {
-				if p.panel == panelMore && p.landscapeMoreTab == landscapeMoreSettings {
-					p.panel = panelNone
-				} else {
-					p.panel = panelMore
-					p.landscapeMoreTab = landscapeMoreSettings
-				}
-			}))
-			_ = rate
+			playerDanmakuButton(p.dmPrefs.Enabled).OnClick(func() {
+				s.toggleDanmaku(p)
+				refreshControls()
+			})
+			playerRateButton(p.rate).OnClick(func() {
+				p.cycleRate()
+				refreshControls()
+			})
 			epFG := colText
 			if p.panel == panelEpisodes {
 				epFG = colAccentLt
@@ -1663,32 +1681,40 @@ func (s *shell) playerSeek(p *playerState) {
 	})
 }
 
-func (s *shell) playerDanmakuButton(p *playerState) {
-	ready := len(p.dmRaw) > 0
-	on := ready && p.dmPrefs.Enabled
+func playerBarButton(label string) ui.Element {
+	return ui.Column().Style(style.Width(44), style.Height(44), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).
+		Role(ui.RoleButton).Label(label)
+}
+
+func playerDanmakuButton(on bool) ui.Element {
 	color := colText
 	if on {
-		color = colAccent
+		color = colAccentLt
 	}
-	btn := ui.Box().Style(style.Width(44), style.Height(44), style.NoShrink(true)).Role(ui.RoleButton).Label("弹幕")
-	if !ready {
-		btn.Style(ui.LiveOpacity(0.45))
-	}
+	btn := playerBarButton("弹幕").Role(ui.RoleCheckBox).Checked(on)
 	btn.Children(func() {
-		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).PassThrough(true).Children(func() {
-			ui.Text("弹").Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(color))
-		})
-	})
-	btn.OnClick(s.action(func() {
-		if ready {
-			s.toggleDanmaku(p)
+		ui.Text("弹").Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(color)).PassThrough(true)
+		if on {
+			ui.Box().Style(style.Position(style.Absolute), style.Bottom(8), style.Left(15), style.Right(15), style.Height(2), style.Radius(1), style.Background(color)).PassThrough(true)
 		}
-	}))
+	})
+	return btn
+}
+
+func playerRateButton(rate float64) ui.Element {
+	color := colText
+	if rate > 0 && math.Abs(rate-1) >= 0.01 {
+		color = colAccentLt
+	}
+	btn := playerBarButton("倍速")
+	btn.Children(func() {
+		ui.Text(playerRateText(rate)).Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(color), style.SingleLine(true)).PassThrough(true)
+	})
+	return btn
 }
 
 func playerGlyphButton(label string, draw iconDraw, filled bool) ui.Element {
-	btn := ui.Column().Style(style.Width(44), style.Height(44), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).
-		Role(ui.RoleButton).Label(label)
+	btn := playerBarButton(label)
 	btn.Children(func() {
 		if filled {
 			iconFill(20, colText, draw)
@@ -1707,7 +1733,7 @@ func playerCircleButton(size float32, label string, glyph func()) ui.Element {
 	return btn
 }
 
-var playerRateCycle = []float64{1, 1.25, 1.5, 2, 0.5, 0.75}
+var playerRateCycle = []float64{0.5, 0.75, 1, 1.5, 2}
 
 var playerRateLabels = map[float64]string{0.5: "0.5x", 0.75: "0.75x", 1: "1.0x", 1.25: "1.25x", 1.5: "1.5x", 2: "2.0x"}
 
@@ -1718,16 +1744,17 @@ func playerRateText(rate float64) string {
 	return rateLabel(rate)
 }
 
-func (s *shell) cycleRate(p *playerState) {
+func (p *playerState) cycleRate() {
+	// The settings grid also offers 1.25x. Advance from there to 1.5x.
 	next := playerRateCycle[0]
-	for i, rate := range playerRateCycle {
-		if rate == p.rate {
-			next = playerRateCycle[(i+1)%len(playerRateCycle)]
+	for _, rate := range playerRateCycle {
+		if rate > p.rate {
+			next = rate
 			break
 		}
 	}
 	p.applyPlaybackRate(next)
-	p.controlsUntil = time.Now().Add(4 * time.Second)
+	p.dmLayer.Repaint()
 }
 
 func (p *playerState) applyPlaybackRate(rate float64) {
@@ -1762,10 +1789,30 @@ func (s *shell) exitFullscreen(p *playerState) {
 
 func (s *shell) toggleDanmaku(p *playerState) {
 	p.dmPrefs.Enabled = !p.dmPrefs.Enabled
-	s.saveSetting(app.SettingDanmakuEnabled, p.dmPrefs.Enabled)
-	if p.dmPrefs.Enabled && len(p.dmRaw) == 0 && p.opened != nil {
+	s.saveDanmakuEnabled(p.dmPrefs.Enabled)
+	if len(p.dmRaw) == 0 && p.opened != nil {
 		s.loadDanmaku(p, p.opened)
 	}
+}
+
+// Only the first tap starts a writer. Later taps replace its pending value
+// so an older save cannot overwrite the final choice.
+func (s *shell) saveDanmakuEnabled(enabled bool) {
+	pending := &s.pendingDMEnabled
+	if s.svc == nil || pending.Swap(&enabled) != nil {
+		return
+	}
+	go logging.Guard("saveDanmakuEnabled", func() {
+		for {
+			value := pending.Load()
+			if err := s.svc.SetSetting(app.SettingDanmakuEnabled, *value); err != nil {
+				logging.Warn(context.Background(), "danmaku toggle write failed")
+			}
+			if pending.CompareAndSwap(value, nil) {
+				return
+			}
+		}
+	})
 }
 
 func (p *playerState) portraitTabs() []int {
@@ -2218,24 +2265,6 @@ func (s *shell) landscapeHeaderTab(label, accessLabel string, active bool, onTap
 	tab.OnClick(s.action(onTap))
 }
 
-// fullscreenPanel keeps the standalone speed selector over the picture.
-func (s *shell) fullscreenPanel(p *playerState) {
-	c := ui.Current()
-	insets := c.SafeArea().Get()
-	right, bottom := insets.Right, insets.Bottom
-	catch := ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Bottom(0))
-	catch.OnClick(s.action(func() { p.panel = panelNone }))
-	panel := ui.Column().Style(style.Position(style.Absolute), style.Right(right+14), style.Top(64), style.Bottom(bottom+78), style.Width(340), style.MaxWidth(style.Percent(86)), style.Padding(8, 12, 12, 12), style.Gap(8), style.Overflow(style.Clip))
-	panel.Children(func() {
-		s.panelHeader(p, "倍速", 30)
-		pageScroll().Scrollbars(false).Children(func() {
-			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-				s.panelBody(p)
-			})
-		})
-	})
-}
-
 const danmakuMatchTitle = "弹幕匹配"
 
 // portraitDanmaku renders danmaku matching and settings in the portrait 弹幕 pane.
@@ -2245,18 +2274,6 @@ func (s *shell) portraitDanmaku(p *playerState) {
 	right, left := insets.Right, insets.Left
 	ui.Column().Key("portrait-danmaku").Style(style.Width(style.Fill), style.Padding(2, 16+right, 12, 16+left), style.Gap(10)).Children(func() {
 		s.danmakuMatchBody(p, false)
-	})
-}
-
-func (s *shell) panelHeader(p *playerState, title string, buttonSize float32) {
-	ui.Row().Style(style.Width(style.Fill), style.Height(landscapeHeaderSize), style.NoShrink(true), style.Align(style.Center)).Children(func() {
-		ui.Text(title).Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(colText), style.Grow(1), style.Basis(0))
-		close := playerCircleButton(buttonSize, "关闭面板", func() {
-			ui.Text("✕").Style(style.FontSize(14), style.TextColor(colText))
-		})
-		close.OnClick(s.action(func() {
-			p.panel = panelNone
-		}))
 	})
 }
 
@@ -2284,14 +2301,6 @@ func (s *shell) panelBody(p *playerState) {
 					s.refresh()
 				}
 			})
-		}
-	case panelSpeed:
-		for _, rate := range playerRateCycle {
-			rate := rate
-			optRow(playerRateText(rate), "", rate == p.rate).OnClick(s.action(func() {
-				p.applyPlaybackRate(rate)
-				p.panel = panelNone
-			}))
 		}
 	}
 }
@@ -2660,7 +2669,7 @@ func (s *shell) pickDanmakuCandidate(p *playerState, cand danmaku.Episode) {
 			s.useDanmaku(p, cand, comments, title)
 			if !p.dmPrefs.Enabled {
 				p.dmPrefs.Enabled = true
-				s.saveSetting(app.SettingDanmakuEnabled, true)
+				s.saveDanmakuEnabled(true)
 			}
 			if p.panel == panel {
 				p.panel = panelNone

@@ -135,6 +135,7 @@ type testVideoEngine struct {
 	notify func(videoplayer.State)
 	seek   time.Duration
 	seeks  int
+	rate   float64
 	closed bool
 	plays  int
 	pauses int
@@ -260,7 +261,7 @@ func TestPlayerProgressAndControlsKeepVideoMounted(t *testing.T) {
 
 func (v *testVideoEngine) OnState(fn func(videoplayer.State)) { v.notify = fn }
 func (v *testVideoEngine) Seek(pos time.Duration)             { v.seek, v.seeks = pos, v.seeks+1 }
-func (v *testVideoEngine) SetRate(float64)                    {}
+func (v *testVideoEngine) SetRate(rate float64)               { v.rate = rate }
 func (v *testVideoEngine) SetVolume(float64)                  {}
 func (v *testVideoEngine) Play()                              { v.plays++ }
 func (v *testVideoEngine) Pause()                             { v.pauses++ }
