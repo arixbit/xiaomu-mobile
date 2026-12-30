@@ -1326,6 +1326,43 @@ esac
             b.fetch_release(VERSION, "17", "short", "29")
         api.assert_not_called()
 
+    def test_ci_pr_requires_current_same_repo_head_and_manual_build(self):
+        args, responses, apk = self.ci_fixture()
+        run = dict(json.loads(responses[0]), head_branch="feat/clock", event="workflow_dispatch")
+        repo = dict(full_name="arixbit/xiaomu-mobile")
+        head = dict(ref=run["head_branch"], sha=args[1], repo=repo)
+        pr = dict(number=21, state="open", draft=False, head=head, base=dict(ref="main", repo=repo))
+        with patch.object(b, "github_api", return_value=json.dumps(run)) as api, self.assertRaises(ValueError):
+            b.fetch_release(VERSION, *args)
+        api.assert_called_once_with("actions/runs/17")
+        for description, build, pull in (
+                ("push", dict(run, event="push"), pr), ("other PR", run, dict(pr, number=22)),
+                ("closed", run, dict(pr, state="closed")), ("draft", run, dict(pr, draft=True)),
+                ("wrong base", run, dict(pr, base=dict(ref="dev", repo=repo))),
+                ("fork", run, dict(pr, head=dict(head, repo=dict(full_name="other/repo")))),
+                ("stale", run, dict(pr, head=dict(head, sha="d" * 40))),
+                ("other branch", run, dict(pr, head=dict(head, ref="other")))):
+            with self.subTest(case=description), patch.object(b, "github_api", side_effect=[
+                    json.dumps(build), json.dumps(pull)]), self.assertRaises(ValueError):
+                b.fetch_release(VERSION, *args, pr="21")
+        with patch.object(b, "github_api", side_effect=[json.dumps(run), json.dumps(pr), *responses[1:]]) as api, \
+                patch.object(b, "inspect_ipa"):
+            data, ci = b.fetch_release(VERSION, *args, pr="21")
+        self.assertEqual([call.args[0] for call in api.call_args_list], [
+            "actions/runs/17", "pulls/21", "actions/artifacts/29", "actions/artifacts/29/zip"])
+        self.assertEqual((data, ci["pr"], ci["branch"], ci["commit"]), (apk, 21, head["ref"], head["sha"]))
+
+    def test_ci_pr_needs_explicit_release_and_numeric_id(self):
+        with patch.object(b.sys, "argv", ["build-test.sh", b.ANDROID, "--ci-pr", "21"]), \
+                patch.object(b, "github_api") as api, patch.object(b, "publish") as publish, self.assertRaises(ValueError):
+            b.main()
+        api.assert_not_called()
+        publish.assert_not_called()
+        args, _, _ = self.ci_fixture()
+        with patch.object(b, "github_api") as api, self.assertRaises(ValueError):
+            b.fetch_release(VERSION, *args, pr="21/other")
+        api.assert_not_called()
+
     def test_ci_release_rejects_signer_or_copy_change_before_registration(self):
         token = b.secrets.token_hex(32)
         apk = b"release"

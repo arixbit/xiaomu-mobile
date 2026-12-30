@@ -23,6 +23,7 @@ from mobile_package import (ANDROID, APP, DEVICE, RELEASE_CERT_SHA256, SIM, insp
                             inspect_simulator, require, simulator_arch, simulator_files)
 
 PROJECT = "xiaomu-mobile"
+GITHUB_REPO = "arixbit/xiaomu-mobile"
 TARGETS = [ANDROID, DEVICE, SIM]
 ID = re.compile("[0-9a-f]{32}")
 HASH = re.compile("[0-9a-f]{64}")
@@ -956,25 +957,38 @@ def release_files(version):
 
 
 def github_api(path):
-    proc = subprocess.run(["gh", "api", "--hostname", "github.com",
-                           "repos/arixbit/xiaomu-mobile/actions/" + path],
+    proc = subprocess.run(["gh", "api", "--hostname", "github.com", f"repos/{GITHUB_REPO}/{path}"],
                           env=dict(os.environ, GH_PROMPT_DISABLED="1"), capture_output=True, timeout=180)
     require(proc.returncode == 0, "读取 GitHub Actions 失败，请核对 gh 授权、运行与附件 ID")
     return proc.stdout
 
 
-def fetch_release(version, run_id, commit, artifact_id):
+def fetch_release(version, run_id, commit, artifact_id, *, pr=None):
     # Never infer the build from a tag, latest run, local checkout or directory.
     require(re.fullmatch(r"[1-9][0-9]*", run_id) and re.fullmatch(r"[0-9a-f]{40}", commit)
             and re.fullmatch(r"[1-9][0-9]*", artifact_id), "需要运行 ID、完整提交 SHA 和组合附件 ID")
-    run = json.loads(github_api(f"runs/{run_id}"))
+    require(pr is None or re.fullmatch(r"[1-9][0-9]*", pr), "需要有效 PR 编号")
+    run = json.loads(github_api(f"actions/runs/{run_id}"))
     attempt = run["run_attempt"]
-    require(run["id"] == int(run_id) and run["head_sha"] == commit and run["head_branch"] == "main"
-            and run["head_repository"]["full_name"] == "arixbit/xiaomu-mobile"
+    require(run["id"] == int(run_id) and run["head_sha"] == commit
+            and run["head_repository"]["full_name"] == GITHUB_REPO
             and run["path"] == ".github/workflows/build.yml" and run["event"] in ("push", "workflow_dispatch")
             and run["status"] == "completed" and run["conclusion"] == "success"
-            and type(attempt) is int and attempt > 0, "需要指定提交成功完成的 main 移动构建")
-    path = f"artifacts/{artifact_id}"
+            and type(attempt) is int and attempt > 0, "需要指定提交成功完成的移动构建")
+    source = {}
+    if pr is None:
+        require(run["head_branch"] == "main", "默认仅允许 main 移动构建")
+    else:
+        require(run["event"] == "workflow_dispatch" and run["head_branch"] not in (None, "", "main"),
+                "PR 验收仅允许手动触发的分支构建")
+        pull = json.loads(github_api(f"pulls/{pr}"))
+        head, base = pull["head"], pull["base"]
+        require(pull["number"] == int(pr) and pull["state"] == "open" and pull["draft"] is False
+                and head["repo"]["full_name"] == base["repo"]["full_name"] == GITHUB_REPO
+                and base["ref"] == "main" and head["ref"] == run["head_branch"] and head["sha"] == commit,
+                "构建不对应本仓库指定 PR 的当前分支和提交")
+        source = dict(pr=int(pr), branch=head["ref"])
+    path = f"actions/artifacts/{artifact_id}"
     asset = json.loads(github_api(path))
     require(asset["id"] == int(artifact_id) and asset["expired"] is False
             and asset["workflow_run"]["id"] == int(run_id) and asset["workflow_run"]["head_sha"] == commit
@@ -997,7 +1011,7 @@ def fetch_release(version, run_id, commit, artifact_id):
             "CI 组合 SHA256SUMS 不符")
     inspect_ipa(io.BytesIO(ipa), version)
     return apk, dict(run_id=int(run_id), attempt=attempt, commit=commit, artifact_id=int(artifact_id),
-                     digest=asset["digest"], apk_sha256=hashes[0], ipa_sha256=hashes[1])
+                     digest=asset["digest"], apk_sha256=hashes[0], ipa_sha256=hashes[1], **source)
 
 
 def stage_release(stage, version, store, apk, expected):
@@ -1099,6 +1113,7 @@ def main():
     opts.add_argument("--install", metavar="ID")
     parser.add_argument("--ci-release", nargs=3, metavar=("RUN_ID", "COMMIT", "ARTIFACT_ID"),
                         help="从指定的 GitHub 组合附件保留发布 APK，仅供同签名覆盖验收")
+    parser.add_argument("--ci-pr", metavar="NUMBER", help="仅验收本仓库指定 PR 当前提交的手动构建")
     parser.add_argument("--device", metavar="SERIAL")
     opts.add_argument("--begin-install", metavar="ID")
     opts.add_argument("--end-install", metavar="ID")
@@ -1107,6 +1122,7 @@ def main():
                         help="通过标准输入预置本次 --hold 或 --pin 的凭据，或配合 --status 查询")
     parser.add_argument("--session", metavar="SESSION_ID", help="结束安装时传入本轮会话 ID")
     args = parser.parse_args()
+    require(args.ci_pr is None or args.ci_release, "--ci-pr 必须配合 --ci-release")
     require(not args.ci_release or (args.target == ANDROID and args.hold and args.token_stdin),
             "--ci-release 只允许 android-arm64 --hold --token-stdin")
     token = None
@@ -1145,7 +1161,7 @@ def main():
     require("updates" not in manifest and not manifest.get("android", {}).get("keystore")
             and manifest["ios"]["distribution"] == "unsigned" and manifest["identifier"] == APP,
             "需要项目默认标识、Android 测试签名及 iOS unsigned 配置")
-    release = fetch_release(version, *args.ci_release) if args.ci_release else None
+    release = fetch_release(version, *args.ci_release, pr=args.ci_pr) if args.ci_release else None
     return publish(folder, version, keep, args.hold, root, token, release=release)
 
 

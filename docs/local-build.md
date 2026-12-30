@@ -86,13 +86,15 @@ unset TOKEN
 
 ### Android 发布签名包覆盖验收
 
-仅当已获真机验收授权，且手机已有正式签名的小幕时使用。按[发包规范](release.md)核实 `main` 的 Build mobile 整次成功、完整提交 SHA、最新尝试的 **xiaomu-release** 组合附件 ID（不是单平台附件）。工作区 `mygo.json` 版本须匹配。在上节同一 Shell 中，**用下面一行替换本地 `--hold` 构建命令**，不要两种都跑：
+仅当已获真机验收授权，且手机已有正式签名的小幕时使用。按[发包规范](release.md)核实 Build mobile 整次成功、完整提交 SHA、最新尝试的 **xiaomu-release** 组合附件 ID（不是单平台附件）。工作区 `mygo.json` 版本须匹配。默认只接受 `main`。在上节同一 Shell 中，**用下面一行替换本地 `--hold` 构建命令**，不要两种都跑：
 
 ```sh
 RESULT=$(printf '%s\n' "$TOKEN" | sh scripts/build-test.sh android-arm64 --hold --token-stdin --ci-release "$RUN_ID" "$COMMIT_SHA" "$ARTIFACT_ID")
 ```
 
-仅此入口需要已授权的 `gh` 读取指定 GitHub Actions 运行和附件。检查 ZIP 摘要、平铺三件套、原始 SHA256SUMS、未签名 IPA 基本信息、Android 包名、版本、架构和历史发布证书。只将 APK 原字节登记为 `type=ci-release`，不构建、不重签、不安装。`ci` 字段记录来源运行、尝试、提交、附件和摘要；顶层分支与提交表示执行脚本的本地工作区。核对返回的 `ci`、本次 ID 和路径后，仍按上节 `install-test.sh`、凭据、读回和解除保留流程执行。
+合并前验收时，先核实本仓库 PR 的分支、完整提交和构建代码可信，获授权后才在该分支手动触发 Build mobile。上面命令在 `"$ARTIFACT_ID"` 后追加 `--ci-pr "$PR_NUMBER"`。登记时核对 PR 仍开放、非草稿、目标为 `main`、来自同一仓库，且手动构建的分支与提交匹配 PR 当前头部。`ci` 额外记录 `pr` 和 `branch`。安装前再核对 PR 提交未变；提交变化须重新构建和验收。不要用 PR 包替代正式发布验收。
+
+仅此入口需要已授权的 `gh` 读取指定 GitHub Actions 运行、附件和可选的 PR 信息。检查 ZIP 摘要、平铺三件套、原始 SHA256SUMS、未签名 IPA 基本信息、Android 包名、版本、架构和历史发布证书。只将 APK 原字节登记为 `type=ci-release`，不构建、不重签、不安装。`ci` 字段记录来源运行、尝试、提交、附件和摘要；顶层分支与提交表示执行脚本的本地工作区。核对返回的 `ci`、本次 ID 和路径后，仍按上节 `install-test.sh`、凭据、读回和解除保留流程执行。
 
 安装前复验发布证书和摘要，拒绝无原版、签名不符、调试版、版本名或版本码降低。相同版本仅算覆盖验证，不算跨版本升级。普通测试构建仍只接受调试签名。此流程不替代 iOS 验收、完整归档或发布审批。
 
