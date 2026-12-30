@@ -684,12 +684,14 @@ func (s *shell) startImportWithCtx(c *ui.Context) {
 	go logging.Guard("startImport", func() {
 		defer cancel()
 		_, err := importFn(s.svc, ctx, raw, true)
+		// The deferred cancel may run before the UI handles this result.
+		canceled := errors.Is(err, context.Canceled) || ctx.Err() != nil
 		s.postUI(c, func() {
 			if s.settings.importSeq != seq {
 				return
 			}
 			s.settings.importCancel = nil
-			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+			if canceled {
 				s.settings.importing = false
 				s.reloadConfigsWithCtx(c, nil)
 				return
