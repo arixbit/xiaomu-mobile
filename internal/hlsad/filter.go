@@ -616,21 +616,7 @@ func (v *vodList) adCuts() []interval {
 			files[file{f, seg.number}]++
 		}
 	}
-	// Preserve the conservative cue checks, including aliases on other CDNs.
-	for _, r := range v.cues {
-		if !v.independent(r, true) {
-			return nil
-		}
-		for _, seg := range s[r.lo:r.hi] {
-			if files[file{family{seg.dir, seg.stem}, seg.number}] != 1 {
-				return nil
-			}
-		}
-	}
-	cuts := slices.Clone(v.cues)
-	if len(cuts) > 0 && !v.withinCaps(cuts) {
-		return nil
-	}
+	var cuts []interval
 	add := func(group ...interval) {
 		if len(group) == 0 || len(cuts)+len(group) > 12 {
 			return
@@ -644,6 +630,25 @@ func (v *vodList) adCuts() []interval {
 			cuts = next
 		}
 	}
+	// Preserve the conservative cue checks, including aliases on other CDNs.
+	// Skip unverified cues without blocking repeat, pair, or grid rules.
+	var validCues []interval
+	for _, r := range v.cues {
+		if !v.independent(r, true) {
+			continue
+		}
+		unique := true
+		for _, seg := range s[r.lo:r.hi] {
+			if files[file{family{seg.dir, seg.stem}, seg.number}] != 1 {
+				unique = false
+				break
+			}
+		}
+		if unique {
+			validCues = append(validCues, r)
+		}
+	}
+	add(validCues...)
 	for i, seg := range s {
 		starts := pos[seg.uri]
 		if starts[0] == i && len(starts) >= 2 && len(starts) <= 12 {
@@ -895,10 +900,6 @@ func onFrameGrid(d time.Duration, fps int) bool {
 // Filter rewrites one complete VOD media playlist. The original text and a
 // plan with no cuts are returned when nothing can be removed safely.
 func Filter(body, base string) (string, AdPlan) { return filterVOD(body, base) }
-
-// Parseable reports whether body is a VOD media playlist this package can
-// reconstruct. Callers play the original when it is false.
-func Parseable(body, base string) bool { return parseVOD(body, base) != nil }
 
 // SingleVariant returns the only media-playlist URL of a simple one-variant
 // master. An empty result means body is not that exact shape.

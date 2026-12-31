@@ -355,7 +355,9 @@ func (s *shell) openEpisode(p *playerState, keepStartPosition bool) {
 	ep, _ := p.currentEpisode()
 	if !p.live && p.mediaSession == nil {
 		req, siteVideoID = s.episodeRequest(p, ep)
-		s.armStartupTimeout(p, generation)
+		if !p.ads.startPaused {
+			s.armStartupTimeout(p, generation)
+		}
 	}
 	startPosition := p.startPos
 	contentStart := p.contentStart
@@ -748,13 +750,14 @@ func (s *shell) applyPlayerSourceKeeping(p *playerState, ctx context.Context, de
 	if keepLine != "" {
 		if li := lineIndexByName(detail, keepLine); li >= 0 {
 			p.lineIdx = li
-			p.contentStart = true
 			if keepEp != "" {
 				if ei := episodeIndexByName(detail.Sources[li].Episodes, keepEp); ei >= 0 {
 					p.epIdx, p.startPos = ei, keepPos
+					p.contentStart = true
 				}
 			} else {
 				p.startPos = keepPos
+				p.contentStart = true
 			}
 			p.epRevealed = -1
 			s.reloadPlayerSkipMarker(p)
@@ -1244,9 +1247,6 @@ func (p *playerState) playbackNeedsRecovery() bool {
 // session is still owned by this episode. Re-resolve the episode if that
 // session is gone or the engine cannot consume its URL.
 func (s *shell) recoverInterruptedPlayback(p *playerState) {
-	if s.restoreOriginal(p, nil, "去广播放异常，已恢复原版") {
-		return
-	}
 	p.recoveryRequested = false
 	p.openErr = ""
 	p.vp = videoplayer.State{}
@@ -1260,6 +1260,9 @@ func (s *shell) recoverInterruptedPlayback(p *playerState) {
 	if p.opened != nil {
 		s.startEngine(p, p.opened)
 		if p.player != nil && p.openErr == "" {
+			return
+		}
+		if s.restoreOriginal(p, nil, "去广播放异常，已恢复原版") {
 			return
 		}
 		// The session was valid, but this device/window could not rebuild

@@ -434,7 +434,7 @@ func (p *Proxy) writeMediaResponse(w http.ResponseWriter, r *http.Request, resp 
 		}
 	}
 	if isPlaylist {
-		if n != 0 && complete {
+		if n != 0 {
 			// The original body is closed by the defer above.
 			resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(buf[:n]), resp.Body))
 		}

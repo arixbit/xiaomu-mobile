@@ -192,10 +192,7 @@ func (s *shell) restoreOriginal(p *playerState, replay *float64, message string)
 		p.startPos = p.originalPosition()
 	}
 	p.skipIntroDone = true
-	if replay == nil && p.skipMarker.OutroSec > 0 && p.startPos >= p.ads.plan.Original.Seconds()-p.skipMarker.OutroSec {
-		p.skipOutroDone = true
-	}
-	if replay != nil {
+	if p.skipMarker.OutroSec > 0 && p.startPos >= p.ads.plan.Original.Seconds()-p.skipMarker.OutroSec {
 		p.skipOutroDone = true
 	}
 	paused := p.pausedForAdSwitch()
@@ -220,7 +217,9 @@ func (s *shell) restoreOriginal(p *playerState, replay *float64, message string)
 	p.seekDragging = false
 	p.opening = false
 	s.showSkipConfirm(p, message)
-	s.armStartupTimeout(p, p.openGeneration)
+	if !paused {
+		s.armStartupTimeout(p, p.openGeneration)
+	}
 	if !s.applyOpenedEpisode(p, original, p.startPos) {
 		s.handlePlaybackFailure(p, "原版播放失败", false, nil)
 	} else if p.dmPrefs.Enabled && len(p.dmRaw) == 0 && p.episodeCtx != nil {
@@ -245,7 +244,7 @@ func (s *shell) toggleSmartAds(p *playerState) {
 	if !on && s.restoreOriginal(p, nil, "已关闭智能去广，继续播放原版") {
 		return
 	}
-	if p.ads.pending || on && p.opened != nil && p.opened.SmartAdsEligible {
+	if p.opening && !p.live && p.mediaSession == nil || p.ads.pending || on && p.opened != nil && p.opened.SmartAdsEligible {
 		start := p.startPos
 		if p.canRecordPosition() {
 			start = p.originalPosition()
@@ -253,7 +252,8 @@ func (s *shell) toggleSmartAds(p *playerState) {
 		p.ads.startPaused = p.pausedForAdSwitch()
 		s.teardownEngine(p)
 		p.startPos = start
-		s.openEpisode(p, true)
+		keepPos := start > 0 || p.contentStart || p.ads.startPaused
+		s.openEpisode(p, keepPos)
 	}
 }
 
@@ -265,12 +265,7 @@ func (s *shell) adControls(p *playerState) {
 		ui.Text("智能去广").Style(style.FontSize(13), style.TextColor(colText), style.Grow(1))
 		if len(p.ads.plan.Cuts) > 0 {
 			ui.Text("回看原版").Style(style.FontSize(12), style.TextColor(colAccentLt), style.Padding(8, 4)).Role(ui.RoleButton).OnClick(s.action(func() {
-				if len(p.ads.plan.Cuts) == 0 {
-					return
-				}
-				idx := max(0, p.ads.noticed-1)
-				start := p.ads.plan.Cuts[idx].Start.Seconds()
-				s.restoreOriginal(p, &start, "已切到原版")
+				s.restoreOriginal(p, nil, "已切到原版")
 			}))
 		}
 		switchControl(p.smartAds).Role(ui.RoleCheckBox).Label("智能去广").Checked(p.smartAds).OnClick(s.action(func() { s.toggleSmartAds(p) }))
@@ -282,8 +277,10 @@ func (s *shell) adControls(p *playerState) {
 // when filtering is off. Never send a corrective seek to the decoder.
 type episodeClock struct {
 	offset     time.Duration
+	lastRaw    time.Duration
 	seekTarget time.Duration
 	seekUntil  time.Time
+	sawZero    bool
 }
 
 func (c *episodeClock) seek(target time.Duration) {
@@ -293,33 +290,65 @@ func (c *episodeClock) seek(target time.Duration) {
 func (c *episodeClock) normalize(prev videoplayer.State, st *videoplayer.State) {
 	if !st.Ready || st.Error != "" || st.Ended || st.Duration <= 0 {
 		c.offset = 0
+		c.lastRaw = 0
+		c.sawZero = false
 		return
 	}
 	// A seek can report the old position, then zero, then the target.
 	// Keep the last confirmed position through a transient zero, but let
 	// an intentional rewind to the opening seconds through immediately.
 	if time.Now().Before(c.seekUntil) {
-		if c.seekTarget >= 15*time.Second {
-			if st.Position <= 5*time.Second {
-				st.Position = prev.Position
-			} else if (st.Position - c.seekTarget).Abs() <= 2*time.Second {
-				c.seekUntil = time.Time{}
-			}
+		if c.seekTarget < 15*time.Second {
+			return
+		}
+		tol := min(10*time.Second, max(2*time.Second, c.seekTarget-6*time.Second))
+		if st.Position > 5*time.Second && (st.Position-c.seekTarget).Abs() <= tol {
+			c.seekUntil = time.Time{}
+			c.sawZero = false
+			c.lastRaw = st.Position
+			return
+		}
+		if st.Position <= 5*time.Second {
+			c.sawZero = true
+			c.lastRaw = st.Position
+			st.Position = prev.Position
+			return
+		}
+		if c.sawZero && c.seekTarget >= 90*time.Second && st.Position > c.lastRaw && st.Position-c.lastRaw <= 5*time.Second && st.Position < 15*time.Second {
+			c.seekUntil = time.Time{}
+			c.sawZero = false
+			c.offset = c.seekTarget
+			c.lastRaw = st.Position
+			st.Position = min(st.Duration, c.offset+st.Position)
+			return
 		}
 		return
 	}
 
 	// A relative clock may run for the rest of the episode. Drop the
-	// offset only when the decoder rejoins the current episode position.
-	if c.offset > 0 && st.Position >= prev.Position-2*time.Second {
-		c.offset = 0
+	// offset when the decoder rejoins the main episode timeline.
+	if c.offset > 0 {
+		if st.Position >= prev.Position-2*time.Second || (st.Position >= c.offset-2*time.Second && st.Position-c.lastRaw >= 15*time.Second) {
+			c.offset = 0
+			c.lastRaw = 0
+			return
+		}
+		if prev.Ready && !prev.Ended && prev.Duration == st.Duration && c.lastRaw >= 90*time.Second && st.Position <= 5*time.Second {
+			c.offset = prev.Position
+			c.lastRaw = st.Position
+			st.Position = min(st.Duration, c.offset+st.Position)
+			return
+		}
+		c.lastRaw = st.Position
+		st.Position = min(st.Duration, c.offset+st.Position)
 		return
 	}
 	if prev.Ready && !prev.Ended && prev.Duration == st.Duration &&
-		prev.Position-c.offset >= 90*time.Second && st.Position <= 5*time.Second {
+		prev.Position >= 90*time.Second && st.Position <= 5*time.Second {
 		c.offset = prev.Position
-	}
-	if c.offset > 0 {
+		c.lastRaw = st.Position
 		st.Position = min(st.Duration, c.offset+st.Position)
+		return
 	}
+	c.lastRaw = st.Position
 }

@@ -667,3 +667,26 @@ func TestSessionVariantRetrySameOriginURL(t *testing.T) {
 		t.Fatal("replacement plan missing")
 	}
 }
+
+func TestSessionSniffedAcceptedPlaylist(t *testing.T) {
+	raw := markedVODFixture()
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.WriteHeader(http.StatusAccepted)
+		fmt.Fprint(w, raw)
+	}))
+	defer up.Close()
+	p, err := StartSessions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	id, u := p.RegisterSession(SessionConfig{URL: up.URL + "/resource", SmartAds: true})
+	w := httptest.NewRecorder()
+	p.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, u, nil))
+	body := w.Body.String()
+	plan, ready := p.AdPlan(id)
+	if w.Code != http.StatusOK || !strings.HasPrefix(body, "#EXTM3U\n") || len(fixtureURIs(body)) != 42 || ready || len(plan.Cuts) != 0 {
+		t.Fatalf("status=%d prefix=%t segments=%d ready=%t cuts=%v", w.Code, strings.HasPrefix(body, "#EXTM3U\n"), len(fixtureURIs(body)), ready, plan.Cuts)
+	}
+}

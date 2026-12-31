@@ -630,3 +630,86 @@ func TestSpotRuns(t *testing.T) {
 		t.Fatalf("extra programme break blocked both spots %+v", p)
 	}
 }
+
+func TestPublicAPIAndCutKinds(t *testing.T) {
+	const base = "https://example.com/path/master.m3u8"
+	if got := SingleVariant("#EXTM3U\n#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=500000\nmain.m3u8\n", base); got != "https://example.com/path/main.m3u8" {
+		t.Fatalf("SingleVariant = %q", got)
+	}
+	clean := header + seq("show/ep", 1, 20) + endTag
+	out, plan := Filter(clean, base)
+	if out != clean || len(plan.Cuts) != 0 || plan.Original != 200*time.Second || plan.Playable != 200*time.Second {
+		t.Fatalf("clean Filter result mismatch: changed=%t plan=%+v", out != clean, plan)
+	}
+
+	a, b := seq("show/ep", 1, 20), seq("show/ep", 21, 20)
+	c, d := seq("show/ep", 41, 20), seq("show/ep", 61, 20)
+	two, marked := seq("insert/spot", 1, 2), seq("marked/clip", 1, 2)
+	pod := strings.ReplaceAll(seq("slot/pod", 1, 3), "10.0,", "2,")
+	left := strings.ReplaceAll(seq("film/ep", 1, 50), "10.0,", "4.04,")
+	right := strings.ReplaceAll(seq("film/ep", 51, 50), "10.0,", "4.04,")
+	grid := strings.ReplaceAll(seq("insert/grid", 1, 4), "10.0,", "3.333333,")
+	raw := header + a + disc + two + disc + b + cue(20, marked) + c + pod + d + pod + disc + left + disc + grid + disc + right + endTag
+	_, plan = Filter(raw, base)
+	var kinds []string
+	for _, cut := range plan.Cuts {
+		kinds = append(kinds, cut.Kind)
+	}
+	want := []string{"pair", "cue", "repeat", "repeat", "grid"}
+	if !slices.Equal(kinds, want) {
+		t.Fatalf("cut kinds = %v, want %v", kinds, want)
+	}
+}
+
+func TestUnverifiedCueDoesNotBlockOtherRules(t *testing.T) {
+	const base = "https://example.com/list"
+	a, b, c := seq("show/ep", 1, 20), seq("show/ep", 21, 20), seq("show/ep", 41, 20)
+
+	t.Run("repeated_cued_ad", func(t *testing.T) {
+		pod := strings.ReplaceAll(seq("slot/pod", 1, 3), "10.0,", "3,")
+		raw := header + a + cue(9, pod) + b + cue(9, pod) + c + endTag
+		out, plan := Filter(raw, base)
+		if len(plan.Cuts) != 2 || sharesURI(out, pod) {
+			t.Fatalf("repeated cued ad not removed: plan=%+v", plan)
+		}
+		for _, cut := range plan.Cuts {
+			if cut.Kind != "repeat" {
+				t.Fatalf("cut kind = %q, want repeat", cut.Kind)
+			}
+		}
+	})
+
+	t.Run("bad_cue_keeps_other_candidates", func(t *testing.T) {
+		badCue := cue(20, seq("show/ep", 21, 2))
+		goodCue := cue(20, seq("marked/ad", 1, 2))
+		pod := strings.ReplaceAll(seq("slot/pod", 1, 3), "10.0,", "2,")
+		left := strings.ReplaceAll(seq("film/ep", 1, 50), "10.0,", "4.04,")
+		right := strings.ReplaceAll(seq("film/ep", 51, 50), "10.0,", "4.04,")
+		grid := strings.ReplaceAll(seq("insert/grid", 1, 4), "10.0,", "3.333333,")
+		raw := header + a + badCue + seq("show/ep", 23, 18) + goodCue + c + pod + seq("show/ep", 61, 20) + pod + disc + left + disc + grid + disc + right + endTag
+		out, plan := Filter(raw, base)
+		if len(plan.Cuts) != 4 || !sharesURI(out, seq("show/ep", 21, 2)) || sharesURI(out, seq("marked/ad", 1, 2)) || sharesURI(out, pod) || sharesURI(out, grid) {
+			t.Fatalf("bad cue blocked other rules: plan=%+v", plan)
+		}
+	})
+
+	t.Run("over_cap_cues_keep_repeat", func(t *testing.T) {
+		var many strings.Builder
+		many.WriteString(header)
+		for i := range 13 {
+			many.WriteString(seq("show/ep", i*20+1, 20))
+			many.WriteString(cue(10, seq(fmt.Sprintf("cue%02d/ad", i), 1, 1)))
+		}
+		pod := strings.ReplaceAll(seq("slot/pod", 1, 3), "10.0,", "2,")
+		many.WriteString(seq("show/ep", 261, 20) + pod + seq("show/ep", 281, 20) + pod + seq("show/ep", 301, 20) + endTag)
+		out, plan := Filter(many.String(), base)
+		if len(plan.Cuts) != 2 || sharesURI(out, pod) {
+			t.Fatalf("over-cap cue group blocked repeat: plan=%+v", plan)
+		}
+		for _, cut := range plan.Cuts {
+			if cut.Kind != "repeat" {
+				t.Fatalf("cut kind = %q, want repeat", cut.Kind)
+			}
+		}
+	})
+}

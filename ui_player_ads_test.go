@@ -23,7 +23,7 @@ import (
 )
 
 func TestAdPlaybackRecovery(t *testing.T) {
-	for _, mode := range []string{"timeout", "duration", "error", "replay", "disable", "disablePaused", "background", "tail"} {
+	for _, mode := range []string{"timeout", "duration", "error", "replay", "settingsReplay", "disable", "disablePaused", "background", "tail"} {
 		t.Run(mode, func(t *testing.T) {
 			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:10\n")
@@ -55,17 +55,38 @@ func TestAdPlaybackRecovery(t *testing.T) {
 			defer s.teardownEngine(p)
 			old := openPlayerVideo
 			defer func() { openPlayerVideo = old }()
-			first, second := &testVideoEngine{}, &testVideoEngine{}
+			first, second, third := &testVideoEngine{}, &testVideoEngine{}, &testVideoEngine{}
 			opens := 0
 			openPlayerVideo = func(_ *mygo.Window, u string, autoplay, _ bool) (videoEngine, error) {
 				opens++
 				if opens == 1 {
 					return first, nil
 				}
+				if mode == "background" {
+					if opens == 2 {
+						if u != o.URL {
+							t.Fatalf("foreground recovery should reuse filtered session URL")
+						}
+						if autoplay {
+							t.Fatalf("foreground recovery before resume should not autoplay")
+						}
+						return second, nil
+					}
+					if opens == 3 {
+						if u == o.URL {
+							t.Fatalf("fallback after filtered engine failure must use original URL")
+						}
+						if !autoplay {
+							t.Fatalf("fallback autoplay=false, want true")
+						}
+						return third, nil
+					}
+					t.Fatalf("unexpected reopen %d", opens)
+				}
 				if opens != 2 || u == o.URL {
 					t.Fatal("unexpected reopen")
 				}
-				wantPlay := mode != "disablePaused" && mode != "background"
+				wantPlay := mode != "disablePaused"
 				if autoplay != wantPlay {
 					t.Fatalf("replacement autoplay=%t, want %t", autoplay, wantPlay)
 				}
@@ -149,12 +170,26 @@ func TestAdPlaybackRecovery(t *testing.T) {
 				want = 222 * time.Second
 				switch mode {
 				case "replay":
+					p.skipMarker = store.SkipMarker{Enabled: true, OutroSec: 30}
 					tt := ui.NewTester(func() { s.portraitSettingsPane(p) }, 390, 400)
 					if !tt.HasText("智能去广") || !tt.HasText("回看原版") {
 						t.Fatal(tt.Texts())
 					}
 					s.undoLastSkip(p)
+					if p.skipOutroDone {
+						t.Fatal("mid-episode replay disabled outro skip")
+					}
 					want = 200 * time.Second
+				case "settingsReplay":
+					p.skipMarker = store.SkipMarker{Enabled: true, OutroSec: 30}
+					tt := ui.NewTester(func() { s.portraitSettingsPane(p) }, 390, 400)
+					if err := tt.Click("回看原版"); err != nil {
+						t.Fatal(err)
+					}
+					if p.skipOutroDone {
+						t.Fatal("settings replay disabled outro skip")
+					}
+					want = 222 * time.Second
 				case "disable", "disablePaused":
 					if mode == "disablePaused" {
 						s.togglePlay(p)
@@ -165,6 +200,9 @@ func TestAdPlaybackRecovery(t *testing.T) {
 					if s.svc.SmartAdsEnabled() {
 						t.Fatal("not persisted")
 					}
+					if mode == "disablePaused" && p.failoverTimer != nil {
+						t.Fatal("paused restore armed startup timeout")
+					}
 				case "background":
 					s.setPlaybackInactive(true)
 					if p.startPos != 222 {
@@ -172,27 +210,46 @@ func TestAdPlaybackRecovery(t *testing.T) {
 					}
 					first.notify(videoplayer.State{Error: "lost"})
 					s.playbackForeground()
+					if !first.closed || p.player != second || opens != 2 || p.opened != o || strings.Contains(read(p.opened.URL), "ad1.ts") {
+						t.Fatalf("foreground recovery did not reuse filtered session: opens=%d sameOpened=%t", opens, p.opened == o)
+					}
+					second.notify(videoplayer.State{Ready: true, Duration: 400 * time.Second})
+					p.releaseAwake = func() {}
+					s.resumeInterruptedPlayback(p)
+					if second.seek != 202*time.Second {
+						t.Fatalf("filtered recovery seek=%v want=202s", second.seek)
+					}
+					second.notify(videoplayer.State{Error: "decode"})
 				default:
 					first.notify(videoplayer.State{Error: "decode"})
 				}
 			}
-			if !first.closed || p.player != second || opens != 2 || !strings.Contains(read(p.opened.URL), "ad1.ts") {
+			replacement := second
+			wantOpens := 2
+			if mode == "background" {
+				replacement = third
+				wantOpens = 3
+				if !second.closed {
+					t.Fatal("filtered engine not closed before original fallback")
+				}
+			}
+			if !first.closed || p.player != replacement || opens != wantOpens || !strings.Contains(read(p.opened.URL), "ad1.ts") {
 				t.Fatal("missing original", opens)
 			}
 			first.notify(videoplayer.State{Error: "late"})
-			second.notify(videoplayer.State{Ready: true, Duration: 420 * time.Second})
+			replacement.notify(videoplayer.State{Ready: true, Duration: 420 * time.Second})
 			if p.backgroundPaused {
 				p.releaseAwake = func() {}
 				s.resumeInterruptedPlayback(p)
 			}
-			if mode == "disablePaused" && (p.playRequested() || second.plays != 0) {
+			if mode == "disablePaused" && (p.playRequested() || replacement.plays != 0) {
 				t.Fatal("switching to the original resumed a paused player")
 			}
-			if second.seek != want {
-				t.Fatalf("seek=%v want=%v", second.seek, want)
+			if replacement.seek != want {
+				t.Fatalf("seek=%v want=%v", replacement.seek, want)
 			}
-			second.notify(videoplayer.State{Error: "again"})
-			if opens != 2 || p.opened.Original() != nil {
+			replacement.notify(videoplayer.State{Error: "again"})
+			if opens != wantOpens || p.opened.Original() != nil {
 				t.Fatal("retry loop")
 			}
 		})
@@ -557,5 +614,124 @@ func TestEpisodeClockLongReset(t *testing.T) {
 	c.normalize(prev, &st)
 	if st.Position != 716*time.Second {
 		t.Fatalf("offset still applied after clock recovery: %v", st.Position)
+	}
+}
+
+func TestEpisodeClockRecoverBeforeOffsetPlusElapsed(t *testing.T) {
+	for _, resumeSec := range []int{356, 370} {
+		t.Run(fmt.Sprintf("resume_%d", resumeSec), func(t *testing.T) {
+			var c episodeClock
+			state := func(n int) videoplayer.State {
+				return videoplayer.State{Ready: true, Playing: true, Position: time.Duration(n) * time.Second, Duration: 2787 * time.Second}
+			}
+			prev := state(355)
+			for sec := 0; sec <= 20; sec++ {
+				st := state(sec)
+				c.normalize(prev, &st)
+				if want := time.Duration(355+sec) * time.Second; st.Position != want {
+					t.Fatalf("decoder=%ds position=%v want %v", sec, st.Position, want)
+				}
+				prev = st
+			}
+			st := state(resumeSec)
+			c.normalize(prev, &st)
+			if st.Position != time.Duration(resumeSec)*time.Second || c.offset != 0 {
+				t.Fatalf("resume=%ds got %v offset=%v", resumeSec, st.Position, c.offset)
+			}
+			next := state(resumeSec + 1)
+			c.normalize(st, &next)
+			if next.Position != time.Duration(resumeSec+1)*time.Second {
+				t.Fatalf("after recovery got %v", next.Position)
+			}
+		})
+	}
+}
+
+func TestEpisodeClockSeekKeyframeToleranceAndSplice(t *testing.T) {
+	state := func(n int) videoplayer.State {
+		return videoplayer.State{Ready: true, Playing: true, Position: time.Duration(n) * time.Second, Duration: 2787 * time.Second}
+	}
+
+	t.Run("keyframe_landing_then_splice", func(t *testing.T) {
+		var c episodeClock
+		prev := state(100)
+		c.seek(350 * time.Second)
+		landed := state(354)
+		c.normalize(prev, &landed)
+		if !c.seekUntil.IsZero() || landed.Position != 354*time.Second {
+			t.Fatalf("keyframe landing did not clear seek guard: until=%v pos=%v", c.seekUntil, landed.Position)
+		}
+		prev = landed
+		for sec := 0; sec <= 19; sec++ {
+			st := state(sec)
+			c.normalize(prev, &st)
+			if want := time.Duration(354+sec) * time.Second; st.Position != want {
+				t.Fatalf("splice decoder=%ds got %v want %v", sec, st.Position, want)
+			}
+			prev = st
+		}
+		back := state(374)
+		c.normalize(prev, &back)
+		if back.Position != 374*time.Second || c.offset != 0 {
+			t.Fatalf("did not rejoin main clock: pos=%v offset=%v", back.Position, c.offset)
+		}
+	})
+
+	t.Run("seek_into_relative_clock", func(t *testing.T) {
+		var c episodeClock
+		prev := state(360)
+		c.seek(360 * time.Second)
+		for sec := 0; sec <= 10; sec++ {
+			st := state(sec)
+			c.normalize(prev, &st)
+			if st.Position < 360*time.Second {
+				t.Fatalf("decoder=%ds penetrated seek guard to %v", sec, st.Position)
+			}
+			prev = st
+		}
+		if c.offset != 360*time.Second || prev.Position != 370*time.Second {
+			t.Fatalf("expected relative clock offset=360s pos=370s, got offset=%v pos=%v", c.offset, prev.Position)
+		}
+	})
+}
+
+func TestAdToggleWhileOpening(t *testing.T) {
+	s, _ := testShellWithStore(t)
+	s.win = &mygo.Window{}
+	p := &playerState{
+		opening:        true,
+		smartAds:       true,
+		openGeneration: 1,
+		startupTimeout: time.Hour,
+		detail:         catalog.Detail{Sources: []catalog.Source{{Name: "cur", Episodes: []catalog.Episode{{Name: "one"}}}}},
+	}
+	s.player = p
+	s.toggleSmartAds(p)
+	defer p.cancelStartupTimeout()
+	if p.cancel != nil {
+		defer p.cancel()
+	}
+	if p.smartAds || s.svc.SmartAdsEnabled() {
+		t.Fatal("toggle did not disable smart ads")
+	}
+	if p.openGeneration != 2 || p.contentStart || p.startPos != 0 {
+		t.Fatalf("expected restarted opening request: gen=%d contentStart=%t startPos=%v", p.openGeneration, p.contentStart, p.startPos)
+	}
+}
+
+func TestApplyPlayerSourceKeepingUnmatchedEpisode(t *testing.T) {
+	s, _ := testShellWithStore(t)
+	ctx := t.Context()
+	p := &playerState{episodeCtx: ctx}
+	s.player = p
+	detail := catalog.Detail{Sources: []catalog.Source{{
+		Name:     "main",
+		Episodes: []catalog.Episode{{Name: "ep1"}, {Name: "ep2"}},
+	}}}
+	if !s.applyPlayerSourceKeeping(p, ctx, detail, nil, "main", "missing", 120) {
+		t.Fatal("expected apply success")
+	}
+	if p.lineIdx != 0 || p.epIdx != 0 || p.startPos != 0 || p.contentStart {
+		t.Fatalf("unmatched episode polluted contentStart: line=%d ep=%d startPos=%v contentStart=%t", p.lineIdx, p.epIdx, p.startPos, p.contentStart)
 	}
 }
