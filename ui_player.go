@@ -1796,9 +1796,6 @@ func playerDanmakuButton(on bool) ui.Element {
 	btn := playerBarButton("弹幕").Role(ui.RoleCheckBox).Checked(on)
 	btn.Children(func() {
 		ui.Text("弹").Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(color)).PassThrough(true)
-		if on {
-			ui.Box().Style(style.Position(style.Absolute), style.Bottom(8), style.Left(15), style.Right(15), style.Height(2), style.Radius(1), style.Background(color)).PassThrough(true)
-		}
 	})
 	return btn
 }
