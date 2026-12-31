@@ -67,7 +67,6 @@ CNB 仓库为 `https://cnb.cool/arixbit/xiaomu-releases`。GitHub 保留移动�
 - [ ] 创建对应的 CNB `mobile-vX.Y.Z` Release
 - [ ] 上传与实测文件逐字节一致的 APK、IPA 和 `SHA256SUMS`
 - [ ] 从未登录环境下载 CNB 文件并核对 SHA-256
-- [ ] 记录 CNB 每个附件的 `download_count`
 - [ ] 验证下述两个域名的版本化路径，再推广稳定清单并核对官网和客户端
 - [ ] 保留 GitHub 历史 Release、已有安装包和旧版本下载路径
 
