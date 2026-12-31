@@ -434,11 +434,7 @@ func (p *Proxy) writeMediaResponse(w http.ResponseWriter, r *http.Request, resp 
 		}
 	}
 	if isPlaylist {
-		if n != 0 {
-			// The original body is closed by the defer above.
-			resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(buf[:n]), resp.Body))
-		}
-		p.writePlaylistWith(w, resp, base.String(), read, r.Context(), sessHeaders, hasSession, wrap, timeoutLimit)
+		p.writePlaylistWith(w, resp, buf[:n], base.String(), read, r.Context(), sessHeaders, hasSession, wrap, timeoutLimit)
 		return
 	}
 	// A decoder Ready event may confirm a range-only file, but never
@@ -481,7 +477,7 @@ func copyFlushing(dst io.Writer, src io.Reader, rc *http.ResponseController) {
 	}
 }
 
-func (p *Proxy) writePlaylistWith(w http.ResponseWriter, resp *http.Response, playlistURL string, read *playlistRequest, ctx context.Context, sessHeaders boundHeaders, hasSession bool, wrap func(string) string, timeoutLimit time.Duration) {
+func (p *Proxy) writePlaylistWith(w http.ResponseWriter, resp *http.Response, prefix []byte, playlistURL string, read *playlistRequest, ctx context.Context, sessHeaders boundHeaders, hasSession bool, wrap func(string) string, timeoutLimit time.Duration) {
 	if resp.StatusCode == http.StatusPartialContent || resp.Header.Get("Content-Range") != "" {
 		// Extensionless playlist endpoints can only be identified after the
 		// response. Retry without the player's range before rewriting.
@@ -505,9 +501,14 @@ func (p *Proxy) writePlaylistWith(w http.ResponseWriter, resp *http.Response, pl
 			return
 		}
 		resp = full
+		prefix = nil
 		playlistURL = full.Request.URL.String()
 	}
-	body, _, err := httpx.ReadLimit(resp.Body, resp.ContentLength, playlistLimit)
+	var bodyReader io.Reader = resp.Body
+	if len(prefix) > 0 {
+		bodyReader = io.MultiReader(bytes.NewReader(prefix), resp.Body)
+	}
+	body, _, err := httpx.ReadLimit(bodyReader, resp.ContentLength, playlistLimit)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return

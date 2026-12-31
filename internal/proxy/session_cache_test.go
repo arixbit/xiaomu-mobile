@@ -670,9 +670,12 @@ func TestSessionVariantRetrySameOriginURL(t *testing.T) {
 
 func TestSessionSniffedAcceptedPlaylist(t *testing.T) {
 	raw := markedVODFixture()
+	var hits atomic.Int32
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
-		w.WriteHeader(http.StatusAccepted)
+		if hits.Add(1) == 1 {
+			w.WriteHeader(http.StatusAccepted)
+		}
 		fmt.Fprint(w, raw)
 	}))
 	defer up.Close()
@@ -686,7 +689,62 @@ func TestSessionSniffedAcceptedPlaylist(t *testing.T) {
 	p.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, u, nil))
 	body := w.Body.String()
 	plan, ready := p.AdPlan(id)
-	if w.Code != http.StatusOK || !strings.HasPrefix(body, "#EXTM3U\n") || len(fixtureURIs(body)) != 42 || ready || len(plan.Cuts) != 0 {
-		t.Fatalf("status=%d prefix=%t segments=%d ready=%t cuts=%v", w.Code, strings.HasPrefix(body, "#EXTM3U\n"), len(fixtureURIs(body)), ready, plan.Cuts)
+	if w.Code != http.StatusOK || !strings.HasPrefix(body, "#EXTM3U\n") || len(fixtureURIs(body)) != 42 || !ready || len(plan.Cuts) != 0 {
+		t.Fatalf("first status=%d prefix=%t segments=%d ready=%t cuts=%v", w.Code, strings.HasPrefix(body, "#EXTM3U\n"), len(fixtureURIs(body)), ready, plan.Cuts)
+	}
+	p.mu.RLock()
+	cached := len(p.playlists)
+	p.mu.RUnlock()
+	if cached != 0 {
+		t.Fatalf("202 response should not be cached, got %d entries", cached)
+	}
+
+	w2 := httptest.NewRecorder()
+	p.ServeHTTP(w2, httptest.NewRequestWithContext(t.Context(), http.MethodGet, u, nil))
+	body2 := w2.Body.String()
+	plan2, ready2 := p.AdPlan(id)
+	if w2.Code != http.StatusOK || len(fixtureURIs(body2)) != 42 || !ready2 || len(plan2.Cuts) != 0 {
+		t.Fatalf("second status=%d segments=%d ready=%t cuts=%v", w2.Code, len(fixtureURIs(body2)), ready2, plan2.Cuts)
+	}
+}
+
+func TestSessionLargeRangePlaylistClosesBeforeRetry(t *testing.T) {
+	closed := make(chan struct{})
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		if r.Header.Get("Range") != "" {
+			defer close(closed)
+			w.Header().Set("Content-Range", "bytes 0-524287/600000")
+			w.WriteHeader(http.StatusPartialContent)
+			fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:10\n", strings.Repeat("#EXTINF:10,\nshow/ep.ts\n", 12000))
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+			case <-time.After(3 * time.Second):
+			}
+			return
+		}
+		select {
+		case <-closed:
+			fmt.Fprint(w, markedVODFixture())
+		case <-time.After(400 * time.Millisecond):
+			w.WriteHeader(http.StatusTooManyRequests)
+			t.Errorf("first range is still open while requesting full playlist")
+		}
+	}))
+	defer up.Close()
+	p, err := StartSessions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	p.readTimeout = time.Second
+	_, u := p.RegisterSession(SessionConfig{URL: up.URL + "/resource", SmartAds: true})
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, u, nil)
+	r.Header.Set("Range", "bytes=0-524287")
+	w := httptest.NewRecorder()
+	p.ServeHTTP(w, r)
+	if w.Code != http.StatusOK || len(fixtureURIs(w.Body.String())) != 40 {
+		t.Fatalf("retry result = %d segments = %d, want 200 and 40", w.Code, len(fixtureURIs(w.Body.String())))
 	}
 }

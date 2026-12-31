@@ -1228,9 +1228,13 @@ func (s *shell) togglePlay(p *playerState) {
 	}
 	if p.playRequested() {
 		p.bufferAfter = time.Time{}
+		p.cancelStartupTimeout()
 		p.player.Pause()
 	} else {
 		p.bufferAfter = time.Now().Add(playerStartBufferDelay)
+		if !p.vp.Ready && p.vp.Error == "" && p.failoverTimer == nil {
+			s.armStartupTimeout(p, p.openGeneration)
+		}
 		p.player.SetVolume(p.playerVolume())
 		p.player.Play()
 	}
@@ -1279,6 +1283,9 @@ func (s *shell) resumeInterruptedPlayback(p *playerState) {
 	p.backgroundPaused = false
 	if p.player != nil && p.opened != nil && p.vp.Error == "" {
 		p.bufferAfter = time.Now().Add(playerStartBufferDelay)
+		if !p.vp.Ready && p.failoverTimer == nil {
+			s.armStartupTimeout(p, p.openGeneration)
+		}
 		if target := p.resumePosition(); p.vp.Ready && !p.ads.pending && target > 0 && (p.vp.Position-target).Abs() > time.Second {
 			p.ads.clock.seek(target)
 			p.player.Seek(target)

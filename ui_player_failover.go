@@ -106,7 +106,7 @@ func (s *shell) handleStartupTimeout(p *playerState, generation, token uint64) {
 		return
 	}
 	p.failoverTimer = nil
-	if p.vp.Ready || s.playbackInactive || p.backgroundPaused {
+	if p.vp.Ready || s.playbackInactive || p.backgroundPaused || (!p.opening && !p.playRequested()) {
 		return
 	}
 	if !p.opening && p.player == nil {

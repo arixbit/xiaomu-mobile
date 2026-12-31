@@ -233,8 +233,27 @@ func (r *playlistRequest) rewrite(ctx context.Context, base string, body []byte,
 	s.mu.RLock()
 	decided := s.ads.decided
 	s.mu.RUnlock()
-	if decided || !complete {
+	if decided {
 		return rewriteM3U8(string(body), base, wrap)
+	}
+	if !complete {
+		// Once an original playlist has been handed to the player on a formal
+		// request, lock this session to the original timeline without filtering
+		// or caching it as a complete 200/203 representation.
+		r.key = ""
+		output := rewriteM3U8(string(body), base, wrap)
+		if ctx.Err() == nil {
+			s.mu.Lock()
+			select {
+			case <-s.removed:
+			default:
+				if !s.ads.decided {
+					s.ads.bypass()
+				}
+			}
+			s.mu.Unlock()
+		}
+		return output
 	}
 	raw := string(body)
 	var variant string
