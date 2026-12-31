@@ -92,6 +92,13 @@ func newShell(a *app.App) *shell {
 // their own bindings so they don't remount the page on each change.
 func (s *shell) refresh() {
 	s.reconcileDock()
+	// Remounting the transport bar cancels its active pointer. Coalesce
+	// service, timeout and video metadata updates until release or cancel.
+	if p := s.player; p != nil && p.seekDragging && p.player != nil && !p.closing &&
+		!p.opening && !s.playbackInactive && !s.pip.active && !p.vp.Ended && p.vp.Error == "" {
+		p.refreshAfterSeek = true
+		return
+	}
 	if s.changed != nil {
 		s.changed.Notify()
 	}
@@ -200,7 +207,7 @@ func (s *shell) page() {
 			if s.pip.active && !s.pip.separateLayer {
 				return style.Pad(0)
 			}
-			if s.player.fullscreen {
+			if s.player.wideStage(c) {
 				return style.Pad(in.Top, 0, 0, 0)
 			}
 			return style.Pad(in.Top, 0, in.Bottom, 0)

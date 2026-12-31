@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"time"
 
+	mpv "github.com/arixbit/mygo-player"
 	"github.com/egoist/mygo"
 
 	"github.com/arixbit/xiaomu-mobile/internal/logging"
@@ -83,10 +84,26 @@ func (s *shell) configurePiP(p *playerState) {
 	})
 }
 
+// Android can briefly resign while the visible Activity is waiting for
+// data. Keep the request just as for playing video, without enabling PiP
+// or sending Play. onStop and lock still pause unconditionally.
+func (p *playerState) waitingForData() bool {
+	if p == nil || p.live || p.closing || p.backgroundPaused || !p.playRequested() ||
+		!p.vp.Ready || p.vp.Ended || p.vp.Error != "" || p.pictureInput.mode == pictureRewind {
+		return false
+	}
+	v, ok := p.player.(mpvSnapshotter)
+	if !ok {
+		return false
+	}
+	snap := v.Snapshot()
+	return snap.State == mpv.StateBuffering && !snap.Paused && !snap.EOF
+}
+
 func (s *shell) playbackResigned() {
 	s.pip.resigned = true
 	p := s.player
-	if !s.pip.active && !p.canEnterPiP() {
+	if !s.pip.active && !p.canEnterPiP() && (s.pip.separateLayer || !p.waitingForData()) {
 		s.setPlaybackInactive(true)
 		return
 	}

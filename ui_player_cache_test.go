@@ -22,7 +22,7 @@ func TestMPVCacheOptions(t *testing.T) {
 		{false, false, "20"},
 		{true, false, ""},
 	} {
-		opts := mpvExtraOptions(tc.live, tc.accelerated)
+		opts := mpvExtraOptions("android", tc.live, tc.accelerated)
 		if opts["sid"] != "no" || opts["sub-auto"] != "no" || opts["cache-secs"] != tc.seconds {
 			t.Errorf("live=%v accelerated=%v options=%v", tc.live, tc.accelerated, opts)
 		}
@@ -33,6 +33,37 @@ func TestMPVCacheOptions(t *testing.T) {
 		} else if opts["cache"] != "yes" || opts["cache-pause-initial"] != "no" ||
 			opts["demuxer-max-bytes"] != "150MiB" || opts["demuxer-max-back-bytes"] != "50MiB" {
 			t.Errorf("unexpected VOD cache options: %v", opts)
+		}
+	}
+}
+
+func TestMPVVODAudioOptions(t *testing.T) {
+	androidVOD := map[string]string{
+		"af":                          "scaletempo2",
+		"ao":                          "opensles,audiotrack",
+		"opensles-buffer-size-in-ms":  "150",
+		"opensles-frames-per-enqueue": "960",
+	}
+	for _, tc := range []struct {
+		platform        string
+		live            bool
+		useAudioOptions bool
+	}{
+		{"android", false, true},
+		{"android", true, false},
+		{"ios", false, false},
+		{"ios", true, false},
+	} {
+		for _, accelerated := range []bool{false, true} {
+			opts := mpvExtraOptions(tc.platform, tc.live, accelerated)
+			for key, want := range androidVOD {
+				if got, ok := opts[key]; ok != tc.useAudioOptions || ok && got != want {
+					t.Errorf("%s live=%v accelerated=%v: unexpected %s in %v", tc.platform, tc.live, accelerated, key, opts)
+				}
+			}
+			if _, ok := opts["audio-buffer"]; ok {
+				t.Errorf("unexpected global audio buffer override: %v", opts)
+			}
 		}
 	}
 }
@@ -130,7 +161,7 @@ func TestPlayerSliderCacheRanges(t *testing.T) {
 	p := &playerState{player: video, seekPos: 40, vp: videoplayer.State{Duration: 100 * time.Second}}
 	s := &shell{player: p}
 	tt := ui.NewTester(func() {
-		ui.Row().Style(style.Width(420), style.Height(22), style.Background(colVideoBG)).Children(func() { s.playerSeek(p) })
+		ui.Row().Style(style.Width(420), style.Height(22), style.Background(colVideoBG)).Children(func() { s.playerSeek(p, true) })
 	}, 420, 22)
 	r, ok := tt.Find("播放进度")
 	if !ok {

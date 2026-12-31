@@ -2,12 +2,14 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
 	"time"
 
+	mpv "github.com/arixbit/mygo-player"
 	"github.com/egoist/mygo/plugins/videoplayer"
 	"github.com/egoist/mygo/ui"
 
@@ -215,10 +217,17 @@ func TestAutoFailoverOnceAndRevertRestoresHealth(t *testing.T) {
 	lineView := ui.NewTester(s.view, 390, 844)
 	defer lineView.Close()
 
-	// First failure triggers one automatic failover to 线路2.
-	switched := s.handlePlaybackFailure(p, "起播超时", true, nil)
-	if !switched {
-		t.Fatal("expected first failure to auto-failover")
+	// A stalled seek must carry the requested target to the other line,
+	// even when the native engine still reports the old position.
+	p.opening, p.started = false, true
+	p.player = &testVideoEngine{}
+	p.bufferAfter = time.Now()
+	p.vp = videoplayer.State{Ready: true, Position: 19 * time.Second, Duration: time.Hour}
+	p.rate, p.volume, p.volumeAdjusted = 1.5, .7, true
+	p.seekPlayback(p.player, 29*time.Minute+22*time.Second)
+	s.checkStall(p, mpv.Snapshot{State: mpv.StateBuffering}, p.stall.since.Add(stallTimeout))
+	if p.startPos != 1762 || p.rate != 1.5 || p.playerVolume() != .7 || p.failoverUndo == nil || p.failoverUndo.startPos != 1762 {
+		t.Fatal("failover lost the requested position or playback options")
 	}
 	if p.cancel != nil {
 		p.cancel()
@@ -390,4 +399,114 @@ func TestPlaybackSettingsAutoFailoverAndSkipControls(t *testing.T) {
 		}
 		return found && saved == 20
 	})
+}
+
+func TestStallChecksAlternateBeforeSwitching(t *testing.T) {
+	for _, tc := range []struct {
+		name, alternate string
+	}{
+		{"missing", "第2集"},
+		{"matching", "EP19"},
+		{"new seek", "第19集"},
+		{"pause", "第19集"},
+		{"native pause", "第19集"},
+		{"recovered", "第19集"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			received := make(chan struct{}, 1)
+			finished := make(chan struct{}, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/backup" {
+					http.NotFound(w, r)
+					return
+				}
+				if tc.name == "new seek" || tc.name == "pause" {
+					received <- struct{}{}
+					<-r.Context().Done()
+					finished <- struct{}{}
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"list":[{"vod_id":"2","vod_name":"示例剧","vod_play_from":"直链","vod_play_url":"第1集$http://%s/1.mp4#%s$http://%s/2.mp4"}]}`, r.Host, tc.alternate, r.Host)
+			}))
+			defer srv.Close()
+			s, _ := testShellWithStore(t)
+			source := func(key string) detailSource {
+				e := testSiteEntry(key, key)
+				e.Site.Kind, e.Site.API = config.KindJSON, srv.URL+"/"+key
+				return detailSource{entry: e, label: key, videoID: "2"}
+			}
+			v := &recoveryVideo{snap: mpv.Snapshot{State: mpv.StateBuffering}}
+			p := &playerState{
+				title: "示例剧", openGeneration: 1, autoFailover: true, started: true, rate: 1,
+				sources: []detailSource{source("current"), source("backup")},
+				player:  v, bufferAfter: time.Now(),
+				vp:     videoplayer.State{Ready: true, Position: 1762 * time.Second, Duration: time.Hour},
+				detail: catalog.Detail{Sources: []catalog.Source{{Name: "主线", Episodes: []catalog.Episode{{Name: "第19集", ID: "19"}}}}},
+			}
+			s.player = p
+			tt := ui.NewTester(func() { s.viewCtx.Store(ui.Current()) }, 390, 844)
+			defer tt.Close()
+			defer func() {
+				if p.cancel != nil {
+					p.cancel()
+				}
+				s.teardownEngine(p)
+			}()
+			p.trackPosition(time.Now(), p.vp.Position, false)
+			s.checkStall(p, mpv.Snapshot{State: mpv.StateBuffering}, p.stall.since.Add(stallTimeout))
+			if v.closed || p.srcIdx != 0 || p.failoverUsed {
+				t.Fatal("current playback lost before checking alternate")
+			}
+			switch tc.name {
+			case "new seek", "pause":
+				waitUI(t, tt, func() bool { return len(received) > 0 })
+				if tc.name == "pause" {
+					s.togglePlay(p)
+				} else {
+					p.seekPlayback(v, time.Minute)
+				}
+				waitUI(t, tt, func() bool { return len(finished) > 0 })
+				if p.stall.offerRetry || p.stall.cancelProbe != nil || p.failoverUsed || v.closed {
+					t.Fatal("stale probe survived a new user action")
+				}
+			case "native pause", "recovered":
+				if tc.name == "native pause" {
+					v.snap.Paused = true
+				} else {
+					v.snap.State, v.snap.Position = mpv.StatePlaying, p.vp.Position+time.Second
+				}
+				waitUI(t, tt, func() bool { return p.stall.cancelProbe == nil })
+				if v.closed || p.stall.offerRetry || p.failoverUsed || p.playRequested() == v.snap.Paused {
+					t.Fatal("source lookup ignored the updated native state")
+				}
+			case "missing":
+				waitUI(t, tt, func() bool { return p.stall.cancelProbe == nil })
+				ep, _ := p.currentEpisode()
+				if ep.Name != "第19集" || p.player != v || v.closed || !p.stall.offerRetry || p.recordedFailGen != 0 || p.srcIdx != 0 || p.failoverUsed {
+					t.Fatal("missing alternate replaced or penalized current playback")
+				}
+			case "matching":
+				waitUI(t, tt, func() bool { return p.failoverUsed && !p.opening })
+				ep, _ := p.currentEpisode()
+				if ep.Name != tc.alternate || p.srcIdx != 1 || !v.closed || p.startPos != 1762 || p.failoverUndo == nil || p.failoverUndo.startPos != 1762 {
+					t.Fatalf("alternate lost episode or position: ep=%q start=%.0f", ep.Name, p.startPos)
+				}
+			}
+		})
+	}
+}
+
+func TestAutomaticSourceMissingStartupEpisode(t *testing.T) {
+	s, _ := playingPiPTest(false)
+	p := s.player
+	p.srcIdx, p.failoverUsed, p.needsSourceDetail = 1, true, true
+	p.detail = catalog.Detail{Sources: []catalog.Source{{Episodes: []catalog.Episode{{Name: "第19集"}}}}}
+	p.failoverUndo = &failoverUndoState{epName: "第19集", startPos: 1762}
+	ctx := p.beginPlayerRequest()
+	defer p.cancel()
+	alt := catalog.Detail{Sources: []catalog.Source{{Episodes: []catalog.Episode{{Name: "第1集"}}}}}
+	if s.applyPlayerSourceKeeping(p, ctx, alt, nil, "", "第19集", 1762) || p.openErr == "" || p.opening || p.srcIdx != 0 || p.startPos != 1762 || p.needsSourceDetail {
+		t.Fatal("startup failover should leave the original episode available for retry")
+	}
 }

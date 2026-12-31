@@ -426,7 +426,7 @@ func (p *playerState) noteManualSeek(target time.Duration) {
 // triggered a seek or episode change.
 func (s *shell) maybeApplyAutoSkip(p *playerState, st videoplayer.State, now time.Time) bool {
 	if p == nil || p.live || p.closing || s.playbackInactive || p.backgroundPaused ||
-		!st.Ready || st.Ended || st.Error != "" || p.seekDragging || p.resumeTarget > 0 || p.needsResumeSeek() {
+		!st.Ready || st.Ended || st.Error != "" || p.seekDragging || p.stall.seeking || p.resumeTarget > 0 || p.needsResumeSeek() {
 		return false
 	}
 	if !p.skipActive() {
