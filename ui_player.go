@@ -141,6 +141,8 @@ type playerState struct {
 	openGeneration    uint64
 	engineGeneration  uint64
 	openedReady       bool
+	started           bool
+	stall             playbackStall
 	recoveryRequested bool
 
 	// Auto-failover & source health.
@@ -277,7 +279,9 @@ func (p *playerState) ownsPlayerRequest(ctx context.Context, generation uint64) 
 
 func (p *playerState) beginPlayerRequest() context.Context {
 	p.openGeneration++
-	p.cancelStartupTimeout()
+	p.started = false
+	p.stall = playbackStall{}
+	p.cancelPlaybackTimeout()
 	if p.cancel != nil {
 		p.cancel()
 	}
@@ -556,16 +560,13 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 		}
 		now := time.Now()
 		prev := p.vp
-		if st.Playing && !prev.Playing && p.playRequested() && !s.playbackInactive && p.rate > 0 && p.rate != 1 {
-			player.SetRate(p.rate)
+		if rate := p.effectivePlaybackRate(); st.Playing && !prev.Playing && p.playRequested() && !s.playbackInactive && rate > 0 && rate != 1 {
+			player.SetRate(rate)
 		}
 		if system && st.Ready && !prev.Ready && !p.live {
 			go logging.Guard("prepareResumeFrame", prepareResumeFrame)
 		}
-		if st.Ready && st.Error == "" {
-			p.cancelStartupTimeout()
-			s.recordSourceSuccessOnce(p)
-		}
+		s.playbackProgress(p, st, now)
 		wasBuffering := p.playRequested() && !p.bufferAfter.IsZero() && !now.Before(p.bufferAfter)
 		p.updatePlaybackProgress(st, now)
 		p.updateScreenAwake(p.playRequested() && !s.playbackInactive && !s.pip.resigned, mygo.Power.KeepAwake)
@@ -770,7 +771,7 @@ func (p *playerState) closeOpened() {
 }
 
 func (s *shell) finishEpisode(p *playerState, thumbnail []byte, keepEngine bool) {
-	p.cancelStartupTimeout()
+	p.cancelPlaybackTimeout()
 	p.pictureTap = pictureTap{}
 	p.pictureInput = pictureGesture{}
 	p.bufferAfter = time.Time{}
@@ -1085,7 +1086,14 @@ func (s *shell) playerStage(p *playerState, fullscreen bool) {
 					p.showPictureGesture()
 					return
 				}
-				buffering := !blocked && p.showBuffering(tick.Notify)
+				buffering := !blocked && !p.locked && p.stall.offerRetry && p.playRequested()
+				if buffering {
+					stageCenter().Children(func() {
+						ui.Button("缓冲较慢，重试").OnClick(s.action(func() { s.retryStalledPlayback(p) }))
+					})
+				} else {
+					buffering = !blocked && p.showBuffering(tick.Notify)
+				}
 				if p.locked {
 					s.playerLockButton(p)
 					return
@@ -1186,6 +1194,20 @@ func (p *playerState) controlsVisible(now time.Time) bool {
 	return p.panel != panelNone || p.backgroundPaused || !p.vp.Playing || now.Before(p.controlsUntil)
 }
 
+func (s *shell) requestPlayback(p *playerState) {
+	p.bufferAfter = time.Now().Add(playerStartBufferDelay)
+	if !p.started {
+		s.armStartupTimeout(p, p.openGeneration)
+	} else {
+		s.watchPlayback(p)
+		target := p.vp.Position
+		if p.stall.seeking {
+			target = p.stall.target
+		}
+		p.trackPosition(time.Now(), target, p.stall.seeking)
+	}
+}
+
 func (s *shell) togglePlay(p *playerState) {
 	if p.player == nil || p.closing {
 		return
@@ -1199,9 +1221,10 @@ func (s *shell) togglePlay(p *playerState) {
 	}
 	if p.playRequested() {
 		p.bufferAfter = time.Time{}
+		p.cancelPlaybackTimeout()
 		p.player.Pause()
 	} else {
-		p.bufferAfter = time.Now().Add(playerStartBufferDelay)
+		s.requestPlayback(p)
 		p.player.SetVolume(p.playerVolume())
 		p.player.Play()
 	}
@@ -1220,6 +1243,8 @@ func (p *playerState) playbackNeedsRecovery() bool {
 func (s *shell) recoverInterruptedPlayback(p *playerState) {
 	p.recoveryRequested = false
 	p.openErr = ""
+	p.started = false
+	p.stall = playbackStall{}
 	p.vp = videoplayer.State{}
 	p.seeked = false
 	p.resumeTarget = 0
@@ -1246,11 +1271,10 @@ func (s *shell) resumeInterruptedPlayback(p *playerState) {
 	s.setPlaybackInactive(false)
 	p.backgroundPaused = false
 	if p.player != nil && p.opened != nil && p.vp.Error == "" {
-		p.bufferAfter = time.Now().Add(playerStartBufferDelay)
+		s.requestPlayback(p)
 		if p.vp.Ready && p.startPos > 0 &&
 			(p.vp.Position.Seconds()-p.startPos > 1 || p.startPos-p.vp.Position.Seconds() > 1) {
-			p.player.Seek(time.Duration(p.startPos * float64(time.Second)))
-			p.seeked = true
+			p.seekPlayback(p.player, time.Duration(p.startPos*float64(time.Second)))
 		}
 		p.player.SetVolume(p.playerVolume())
 		p.player.Play()
@@ -1759,12 +1783,11 @@ func (p *playerState) cycleRate() {
 
 func (p *playerState) applyPlaybackRate(rate float64) {
 	p.setPlaybackRate(rate)
-	if p.player != nil {
-		// A positive native rate resumes playback when paused.
-		if !p.playRequested() && !p.vp.Ended {
-			p.bufferAfter = time.Now().Add(playerStartBufferDelay)
+	if p.player != nil && !p.backgroundPaused && !p.vp.Ended && p.vp.Error == "" {
+		// System players may resume on SetRate. Defer changes while paused.
+		if p.playRequested() || !isSystemVideo(p.player) {
+			p.player.SetRate(rate)
 		}
-		p.player.SetRate(rate)
 	}
 }
 

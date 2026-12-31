@@ -7,10 +7,22 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func mpvExtraOptions(live, accelerated bool) map[string]string {
+const androidVODAudioOutput = "opensles,audiotrack"
+
+func mpvExtraOptions(platform string, live, accelerated bool) map[string]string {
 	opts := map[string]string{"sid": "no", "sub-auto": "no"}
 	if live {
 		return opts
+	}
+	if platform == "android" {
+		// Keep pitch correction in the chain at 1x so ending a hold or
+		// selecting normal speed doesn't drain and remove the audio filter.
+		opts["af"] = "scaletempo2"
+		// Queue short blocks (20 ms at 48 kHz) to limit catch-up on speed
+		// changes. Leave AudioTrack's buffer untouched if OpenSL ES fails.
+		opts["ao"] = androidVODAudioOutput
+		opts["opensles-buffer-size-in-ms"] = "150"
+		opts["opensles-frames-per-enqueue"] = "960"
 	}
 	// Keep the demuxer's seekable memory cache and byte budgets. A time
 	// limit also bounds how far low-bitrate streams read ahead.
@@ -41,13 +53,27 @@ type cachePlayer interface {
 // pause and seeking to the engine. Only change how it resumes after a stall.
 type rebufferPolicy struct {
 	last     time.Time
+	rate     float64
+	cache    time.Duration
 	slow     bool
 	extended bool
 	disabled bool
 }
 
+func (b *rebufferPolicy) rateChanged(player cachePlayer, rate float64) {
+	if rate > 0 && b.rate != rate {
+		if rate < b.rate {
+			// Don't carry the extra high-speed wait into a 1x refill.
+			b.reset(player)
+		}
+		b.rate = rate
+	}
+}
+
 func (b *rebufferPolicy) update(player cachePlayer, s mpv.Snapshot, now time.Time) {
+	b.rateChanged(player, s.Speed)
 	if b.disabled || s.State != mpv.StatePlaying || s.Paused || s.Speed <= 0 {
+		b.last = time.Time{}
 		b.slow = false
 		return
 	}
@@ -59,20 +85,30 @@ func (b *rebufferPolicy) update(player cachePlayer, s mpv.Snapshot, now time.Tim
 	if elapsed < time.Second {
 		return
 	}
+	previous := b.cache
+	b.last, b.cache = now, s.CacheDuration
 	if elapsed > 2*time.Second {
 		b.slow = false
+	} else if delta := b.cache - previous; delta >= 250*time.Millisecond {
+		b.reset(player)
+		return
+	} else if delta <= -250*time.Millisecond {
+		// Parallel downloads can mask the current segment running dry.
+		if b.slow {
+			b.setExtended(player, true)
+		}
+		b.slow = true
+		return
 	}
-	b.last = now
 	stats, err := player.Stats()
 	if err != nil || stats.VideoBitrate <= 0 {
 		b.slow = false
 		return
 	}
-	// The network meter includes prefetch. Without acceleration only
-	// the demuxer's read speed is available. Both are bytes per second.
-	speed := s.DownloadSpeed
+	// Prefer demuxer reads to the aggregate network meter (bytes/s).
+	speed := stats.CacheSpeed
 	if speed == 0 {
-		speed = stats.CacheSpeed
+		speed = s.DownloadSpeed
 	}
 	demand := (float64(stats.VideoBitrate) + float64(stats.AudioBitrate)) * s.Speed / 8
 	slow := speed > 0 && float64(speed) < demand
@@ -85,6 +121,7 @@ func (b *rebufferPolicy) update(player cachePlayer, s mpv.Snapshot, now time.Tim
 }
 
 func (b *rebufferPolicy) reset(player cachePlayer) {
+	b.last = time.Time{}
 	b.slow = false
 	b.setExtended(player, false)
 }

@@ -79,8 +79,9 @@ func (p *playerState) effectiveStartupTimeout() time.Duration {
 	return time.Duration(app.DefaultStartupTimeoutSec) * time.Second
 }
 
-func (p *playerState) cancelStartupTimeout() {
+func (p *playerState) cancelPlaybackTimeout() {
 	p.failoverToken++
+	p.stall.offerRetry = false
 	if p.failoverTimer != nil {
 		p.failoverTimer.Stop()
 		p.failoverTimer = nil
@@ -88,7 +89,7 @@ func (p *playerState) cancelStartupTimeout() {
 }
 
 func (s *shell) armStartupTimeout(p *playerState, generation uint64) {
-	p.cancelStartupTimeout()
+	p.cancelPlaybackTimeout()
 	if p.live || p.mediaSession != nil || p.closing || s.playbackInactive || p.backgroundPaused {
 		return
 	}
@@ -106,7 +107,7 @@ func (s *shell) handleStartupTimeout(p *playerState, generation, token uint64) {
 		return
 	}
 	p.failoverTimer = nil
-	if p.vp.Ready || s.playbackInactive || p.backgroundPaused {
+	if p.started || s.playbackInactive || p.backgroundPaused || !p.opening && !p.playRequested() {
 		return
 	}
 	if !p.opening && p.player == nil {
@@ -315,7 +316,7 @@ func (s *shell) recordSourceSuccessOnce(p *playerState) {
 // used for this attempt, automatically switches once to the next line or source.
 // Returns true when an automatic switch has been started.
 func (s *shell) handlePlaybackFailure(p *playerState, reason string, isTimeout bool, origErr error) bool {
-	p.cancelStartupTimeout()
+	p.cancelPlaybackTimeout()
 	if p.live || p.mediaSession != nil || p.closing || s.playbackInactive || p.backgroundPaused {
 		return false
 	}
@@ -349,7 +350,9 @@ func (s *shell) handlePlaybackFailure(p *playerState, reason string, isTimeout b
 		return false
 	}
 	keepPos := p.vp.Position.Seconds()
-	if !p.canRecordPosition() {
+	if p.stall.seeking {
+		keepPos = p.stall.target.Seconds()
+	} else if !p.canRecordPosition() {
 		keepPos = p.startPos
 	}
 	lineName, epName := "", ""
@@ -379,7 +382,7 @@ func (s *shell) handlePlaybackFailure(p *playerState, reason string, isTimeout b
 		s.selectPlayerLineKeepPosition(p, target.lineIdx, keepPos)
 	} else {
 		p.srcIdx = target.srcIdx
-		s.loadPlayerSource(p)
+		s.loadPlayerSourceKeeping(p, "", epName, keepPos)
 	}
 	return true
 }

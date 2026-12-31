@@ -113,13 +113,17 @@ func (s *shell) setPlaybackInactive(inactive bool) {
 		}
 		p.levelsReady = false
 		p.pictureTap = pictureTap{}
+		restoreRate := p.pictureInput.mode == pictureFastForward
 		p.pictureInput = pictureGesture{}
 		p.bufferAfter = time.Time{}
-		p.cancelStartupTimeout()
+		p.cancelPlaybackTimeout()
 		p.updateScreenAwake(false, mygo.Power.KeepAwake)
 		if p.player != nil {
 			p.player.SetVolume(0)
 			p.player.Pause()
+			if restoreRate && !isSystemVideo(p.player) {
+				p.player.SetRate(p.rate)
+			}
 		}
 		p.restorePlaybackBrightness()
 	} else {

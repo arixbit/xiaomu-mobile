@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	mpv "github.com/arixbit/mygo-player"
 	"github.com/egoist/mygo/plugins/videoplayer"
 	"github.com/egoist/mygo/ui"
 
@@ -215,10 +216,17 @@ func TestAutoFailoverOnceAndRevertRestoresHealth(t *testing.T) {
 	lineView := ui.NewTester(s.view, 390, 844)
 	defer lineView.Close()
 
-	// First failure triggers one automatic failover to 线路2.
-	switched := s.handlePlaybackFailure(p, "起播超时", true, nil)
-	if !switched {
-		t.Fatal("expected first failure to auto-failover")
+	// A stalled seek must carry the requested target to the other line,
+	// even when the native engine still reports the old position.
+	p.opening, p.started = false, true
+	p.player = &testVideoEngine{}
+	p.bufferAfter = time.Now()
+	p.vp = videoplayer.State{Ready: true, Position: 19 * time.Second, Duration: time.Hour}
+	p.rate, p.volume, p.volumeAdjusted = 1.5, .7, true
+	p.seekPlayback(p.player, 29*time.Minute+22*time.Second)
+	s.checkStall(p, mpv.Snapshot{State: mpv.StateBuffering}, p.stall.since.Add(stallTimeout))
+	if p.startPos != 1762 || p.rate != 1.5 || p.playerVolume() != .7 || p.failoverUndo == nil || p.failoverUndo.startPos != 1762 {
+		t.Fatal("failover lost the requested position or playback options")
 	}
 	if p.cancel != nil {
 		p.cancel()
