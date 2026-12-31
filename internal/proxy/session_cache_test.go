@@ -748,3 +748,68 @@ func TestSessionLargeRangePlaylistClosesBeforeRetry(t *testing.T) {
 		t.Fatalf("retry result = %d segments = %d, want 200 and 40", w.Code, len(fixtureURIs(w.Body.String())))
 	}
 }
+
+func TestSessionIncompleteAcceptedPlaylistDoesNotLock(t *testing.T) {
+	for _, mode := range []string{"empty", "unfinished", "oversize", "oversize_200", "valid", "preview"} {
+		t.Run(mode, func(t *testing.T) {
+			var hits atomic.Int32
+			raw := markedVODFixture()
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/octet-stream")
+				if hits.Add(1) == 1 {
+					if mode != "oversize_200" {
+						w.WriteHeader(http.StatusAccepted)
+					}
+					switch mode {
+					case "empty":
+						fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:10\n")
+						return
+					case "unfinished":
+						fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\n")
+						return
+					case "oversize", "oversize_200":
+						w.(http.Flusher).Flush()
+						fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\nshow/ep1.ts\n#", strings.Repeat("x", playlistLimit), "\n#EXT-X-ENDLIST\n")
+						return
+					}
+				}
+				fmt.Fprint(w, raw)
+			}))
+			defer up.Close()
+			p, err := StartSessions()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Close()
+			id, u := p.RegisterSession(SessionConfig{URL: up.URL + "/resource", SmartAds: true})
+			get := func(uri string) (int, int, bool, int) {
+				w := httptest.NewRecorder()
+				p.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, uri, nil))
+				plan, ready := p.AdPlan(id)
+				return w.Code, len(fixtureURIs(w.Body.String())), ready, len(plan.Cuts)
+			}
+			first := u
+			if mode == "preview" {
+				first += "?preview=1"
+			}
+			code1, uris1, ready1, _ := get(first)
+			code2, uris2, ready2, cuts2 := get(u)
+			t.Logf("first status=%d uris=%d decided=%v, second status=%d uris=%d decided=%v cuts=%d hits=%d",
+				code1, uris1, ready1, code2, uris2, ready2, cuts2, hits.Load())
+			switch mode {
+			case "valid":
+				if code1 != http.StatusOK || !ready1 || code2 != http.StatusOK || !ready2 || uris2 != 42 || cuts2 != 0 {
+					t.Fatalf("valid 202 did not lock original: first=(%d,%v) second=(%d,%d,%v,%d)", code1, ready1, code2, uris2, ready2, cuts2)
+				}
+			case "preview":
+				if code1 != http.StatusOK || ready1 || code2 != http.StatusOK || !ready2 || uris2 != 40 || cuts2 != 1 {
+					t.Fatalf("preview 202 locked session: first=(%d,%v) second=(%d,%d,%v,%d)", code1, ready1, code2, uris2, ready2, cuts2)
+				}
+			default:
+				if code1 != http.StatusBadGateway || ready1 || code2 != http.StatusOK || !ready2 || uris2 != 40 || cuts2 != 1 {
+					t.Fatalf("incomplete/oversize response locked session: first=(%d,%v) second=(%d,%d,%v,%d)", code1, ready1, code2, uris2, ready2, cuts2)
+				}
+			}
+		})
+	}
+}

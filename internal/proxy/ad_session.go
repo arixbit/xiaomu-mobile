@@ -6,7 +6,41 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 )
+
+// playablePlaylist checks that a playlist begins with #EXTM3U, contains at
+// least one media or variant URI, and has no dangling #EXTINF/#EXT-X-STREAM-INF.
+func playablePlaylist(raw string) bool {
+	sawHeader := false
+	expectURI := false
+	uris := 0
+	for line := range strings.SplitSeq(raw, "\n") {
+		trim := strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		if trim == "" {
+			continue
+		}
+		if !sawHeader {
+			if trim != "#EXTM3U" {
+				return false
+			}
+			sawHeader = true
+			continue
+		}
+		if strings.HasPrefix(trim, "#") {
+			if strings.HasPrefix(trim, "#EXTINF:") || strings.HasPrefix(trim, "#EXT-X-STREAM-INF:") {
+				if expectURI {
+					return false
+				}
+				expectURI = true
+			}
+			continue
+		}
+		uris++
+		expectURI = false
+	}
+	return sawHeader && uris > 0 && !expectURI
+}
 
 // A single root and, at most, its sole muxed variant can publish a
 // timeline. Neither the TTL cache nor arbitrary /sub requests decide it.
@@ -237,12 +271,13 @@ func (r *playlistRequest) rewrite(ctx context.Context, base string, body []byte,
 		return rewriteM3U8(string(body), base, wrap)
 	}
 	if !complete {
-		// Once an original playlist has been handed to the player on a formal
-		// request, lock this session to the original timeline without filtering
-		// or caching it as a complete 200/203 representation.
+		// Once a playable original playlist has been handed to the player on a
+		// formal request, lock this session to the original timeline without
+		// filtering or caching it as a complete 200/203 representation.
 		r.key = ""
-		output := rewriteM3U8(string(body), base, wrap)
-		if ctx.Err() == nil {
+		raw := string(body)
+		output := rewriteM3U8(raw, base, wrap)
+		if ctx.Err() == nil && playablePlaylist(raw) {
 			s.mu.Lock()
 			select {
 			case <-s.removed:

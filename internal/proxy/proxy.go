@@ -508,9 +508,13 @@ func (p *Proxy) writePlaylistWith(w http.ResponseWriter, resp *http.Response, pr
 	if len(prefix) > 0 {
 		bodyReader = io.MultiReader(bytes.NewReader(prefix), resp.Body)
 	}
-	body, _, err := httpx.ReadLimit(bodyReader, resp.ContentLength, playlistLimit)
+	body, exceeded, err := httpx.ReadLimit(bodyReader, resp.ContentLength, playlistLimit)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	if exceeded {
+		http.Error(w, "upstream HLS playlist exceeds size limit", http.StatusBadGateway)
 		return
 	}
 	p.writeRewrittenWith(w, ctx, playlistURL, read, body, wrap, resp)
@@ -522,6 +526,10 @@ func (p *Proxy) writeRewrittenWith(w http.ResponseWriter, ctx context.Context, p
 		return
 	}
 	complete := completeMediaResponse(resp)
+	if !complete && !playablePlaylist(string(body)) {
+		http.Error(w, "upstream returned an incomplete HLS playlist", http.StatusBadGateway)
+		return
+	}
 	out := read.rewrite(ctx, playlistURL, body, wrap, complete)
 	if complete && ctx.Err() == nil {
 		p.storePlaylist(read.key, out, body)

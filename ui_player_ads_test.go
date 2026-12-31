@@ -17,6 +17,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/config"
 	"github.com/arixbit/xiaomu-mobile/internal/library"
+	"github.com/arixbit/xiaomu-mobile/internal/mediaserver"
 	"github.com/arixbit/xiaomu-mobile/internal/playback"
 	"github.com/arixbit/xiaomu-mobile/internal/proxy"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
@@ -1142,6 +1143,287 @@ func TestAdTailReplayNotCutByAutoOutroSkip(t *testing.T) {
 		second.notify(videoplayer.State{Ready: true, Playing: true, Duration: 420 * time.Second, Position: 410 * time.Second})
 		if p.epIdx != 1 {
 			t.Fatalf("expected auto outro skip to advance to epIdx=1, got %d", p.epIdx)
+		}
+	})
+}
+
+func TestEpisodeClockMainRecoveryAfterLongRelative(t *testing.T) {
+	for _, at := range []int{20, 60, 61, 75, 90, 150} {
+		t.Run(fmt.Sprintf("raw_%d", at), func(t *testing.T) {
+			var c episodeClock
+			st := videoplayer.State{Ready: true, Playing: true, Duration: 1200 * time.Second, Position: 355 * time.Second}
+			report := func(n int) {
+				prev := st
+				st.Position = time.Duration(n) * time.Second
+				c.normalize(prev, &st)
+			}
+			for n := 0; n <= at; n++ {
+				report(n)
+			}
+			if st.Position != time.Duration(355+at)*time.Second {
+				t.Fatalf("before recovery got %v, want %ds", st.Position, 355+at)
+			}
+			// Main clock resumes three seconds behind the last extrapolated tick.
+			back := 355 + at - 3
+			report(back)
+			got := st.Position
+			report(back + 1)
+			if got != time.Duration(back)*time.Second || st.Position != time.Duration(back+1)*time.Second || c.offset != 0 {
+				t.Fatalf("after raw=%d (normalized=%d), main %d,%d became %v,%v offset=%v", at, 355+at, back, back+1, got, st.Position, c.offset)
+			}
+		})
+	}
+
+	t.Run("slider_danmaku_history_and_resume_store", func(t *testing.T) {
+		s, _ := testShellWithStore(t)
+		s.win = &mygo.Window{}
+		eng := &testVideoEngine{}
+		ref := playback.HistoryRef{Entry: testSiteEntry("fixture", "fixture"), VideoID: "clock", Line: "cur", Episode: "one"}
+		p := &playerState{opened: &playback.Opened{SmartAdsEligible: true}, recorder: s.playback.NewRecorder(ref), releaseAwake: func() {}}
+		s.player = p
+		s.attachEngine(p, eng, true)
+		report := func(sec int) {
+			eng.notify(videoplayer.State{Ready: true, Playing: true, Duration: 1200 * time.Second, Position: time.Duration(sec) * time.Second})
+		}
+		report(355)
+		for sec := 0; sec <= 61; sec++ {
+			report(sec)
+		}
+		if p.seekPos != 416 || p.originalPosition() != 416 {
+			t.Fatalf("after splice slider=%.0f orig=%.0f, want 416", p.seekPos, p.originalPosition())
+		}
+		report(413)
+		report(414)
+		dmPos, dmOK := p.danmakuTime(p.estimatedMediaPosition(time.Now()))
+		if p.seekPos != 414 || p.originalPosition() != 414 || !dmOK || dmPos < 414*time.Second || dmPos > 416*time.Second {
+			t.Fatalf("after recovery slider=%.0f orig=%.0f dmPos=%v dmOK=%t", p.seekPos, p.originalPosition(), dmPos, dmOK)
+		}
+		s.teardownEngine(p)
+		if pos := s.playback.SiteEpisodePosition(0, ref.Entry.Site.Key, ref.VideoID, ref.Line, ref.Episode); pos != 414 {
+			t.Fatalf("persisted resume %.0f, want 414", pos)
+		}
+	})
+}
+
+func TestEpisodeClockSeekLifecycle(t *testing.T) {
+	cases := []struct {
+		name string
+		run  func(t *testing.T, s *shell, p *playerState, eng *testVideoEngine, report func(int))
+	}{
+		{
+			name: "exact",
+			run: func(t *testing.T, s *shell, p *playerState, eng *testVideoEngine, report func(int)) {
+				s.nudgePlayback(p, -playerNudgeStep)
+				report(355)
+				report(0)
+				report(345)
+				if eng.seek != 345*time.Second || p.seekPos != 345 || p.originalPosition() != 345 || !p.canRecordPosition() {
+					t.Fatalf("seek=%v slider=%.0f history=%.0f recordable=%t", eng.seek, p.seekPos, p.originalPosition(), p.canRecordPosition())
+				}
+			},
+		},
+		{
+			name: "preparing",
+			run: func(t *testing.T, s *shell, p *playerState, eng *testVideoEngine, report func(int)) {
+				s.nudgePlayback(p, -playerNudgeStep)
+				eng.notify(videoplayer.State{})
+				if p.seekPos != 345 {
+					t.Fatalf("unready callback clobbered slider to %.0f", p.seekPos)
+				}
+				report(355)
+				report(0)
+				report(345)
+				if eng.seek != 345*time.Second || p.seekPos != 345 || p.originalPosition() != 345 || !p.canRecordPosition() {
+					t.Fatalf("seek=%v slider=%.0f history=%.0f recordable=%t", eng.seek, p.seekPos, p.originalPosition(), p.canRecordPosition())
+				}
+			},
+		},
+		{
+			name: "short_slider",
+			run: func(t *testing.T, s *shell, p *playerState, eng *testVideoEngine, report func(int)) {
+				p.seekPlayback(eng, 354*time.Second)
+				report(355)
+				report(0)
+				report(354)
+				if p.seekPos != 354 || p.originalPosition() != 354 || !p.canRecordPosition() {
+					t.Fatalf("slider=%.0f history=%.0f recordable=%t", p.seekPos, p.originalPosition(), p.canRecordPosition())
+				}
+			},
+		},
+		{
+			name: "keyframe_splice_direct",
+			run: func(t *testing.T, s *shell, p *playerState, eng *testVideoEngine, report func(int)) {
+				s.nudgePlayback(p, -playerNudgeStep)
+				report(350)
+				for sec := 0; sec <= 7; sec++ {
+					report(sec)
+				}
+				if p.seekPos != 357 || p.originalPosition() != 357 || !p.canRecordPosition() {
+					t.Fatalf("slider=%.0f history=%.0f recordable=%t, want 357", p.seekPos, p.originalPosition(), p.canRecordPosition())
+				}
+			},
+		},
+		{
+			name: "keyframe_splice_after_stale_zero",
+			run: func(t *testing.T, s *shell, p *playerState, eng *testVideoEngine, report func(int)) {
+				s.nudgePlayback(p, -playerNudgeStep)
+				report(355)
+				report(0)
+				report(350)
+				for sec := 0; sec <= 7; sec++ {
+					report(sec)
+				}
+				if p.seekPos != 357 || p.originalPosition() != 357 || !p.canRecordPosition() {
+					t.Fatalf("slider=%.0f history=%.0f recordable=%t, want 357", p.seekPos, p.originalPosition(), p.canRecordPosition())
+				}
+			},
+		},
+		{
+			name: "consecutive_forward_nudge_with_stale_tick",
+			run: func(t *testing.T, s *shell, p *playerState, eng *testVideoEngine, report func(int)) {
+				s.nudgePlayback(p, playerNudgeStep)
+				report(356)
+				s.nudgePlayback(p, playerNudgeStep)
+				if eng.seek != 375*time.Second || p.seekPos != 375 {
+					t.Fatalf("after two +10s clicks with stale tick 356: seek=%v slider=%.0f, want 375", eng.seek, p.seekPos)
+				}
+			},
+		},
+		{
+			name: "consecutive_nudge_across_unready",
+			run: func(t *testing.T, s *shell, p *playerState, eng *testVideoEngine, report func(int)) {
+				s.nudgePlayback(p, playerNudgeStep)
+				eng.notify(videoplayer.State{})
+				s.nudgePlayback(p, playerNudgeStep)
+				if eng.seek != 375*time.Second || p.seekPos != 375 {
+					t.Fatalf("after two +10s clicks across unready: seek=%v slider=%.0f, want 375", eng.seek, p.seekPos)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := &testVideoEngine{}
+			p := &playerState{opened: &playback.Opened{SmartAdsEligible: true}, releaseAwake: func() {}}
+			s := &shell{player: p}
+			s.attachEngine(p, eng, true)
+			defer s.teardownEngine(p)
+			report := func(n int) {
+				eng.notify(videoplayer.State{Ready: true, Playing: true, Duration: 1200 * time.Second, Position: time.Duration(n) * time.Second})
+			}
+			report(355)
+			tc.run(t, s, p, eng, report)
+		})
+	}
+}
+
+func TestAdResumeByRateStartupTimeout(t *testing.T) {
+	newPaused := func(t *testing.T) (*shell, *playerState, *testVideoEngine) {
+		t.Helper()
+		eng := &testVideoEngine{}
+		p := &playerState{
+			opened:         &playback.Opened{SmartAdsEligible: true},
+			openGeneration: 1,
+			startupTimeout: time.Hour,
+			rate:           1,
+			releaseAwake:   func() {},
+		}
+		s := &shell{win: &mygo.Window{}, player: p}
+		s.armStartupTimeout(p, p.openGeneration)
+		s.attachEngine(p, eng, true)
+		t.Cleanup(func() { s.teardownEngine(p) })
+		if p.failoverTimer == nil {
+			t.Fatal("initial timer missing")
+		}
+		s.togglePlay(p)
+		if p.playRequested() || p.failoverTimer != nil {
+			t.Fatalf("pause failed: playRequested=%t timer=%v", p.playRequested(), p.failoverTimer)
+		}
+		return s, p, eng
+	}
+
+	t.Run("portrait_settings_rate_click_arms_once_and_cancels_on_ready", func(t *testing.T) {
+		s, p, eng := newPaused(t)
+		tt := ui.NewTester(func() { s.portraitSettingsPane(p) }, 390, 400)
+		if err := tt.Click("1.5x"); err != nil {
+			t.Fatal(err)
+		}
+		if !p.playRequested() || p.vp.Ready || p.failoverTimer == nil {
+			t.Fatalf("rate=%.1f play=%t ready=%t hasTimer=%t", p.rate, p.playRequested(), p.vp.Ready, p.failoverTimer != nil)
+		}
+		firstTimer, firstGen, firstToken := p.failoverTimer, p.openGeneration, p.failoverToken
+		if err := tt.Click("2.0x"); err != nil {
+			t.Fatal(err)
+		}
+		if p.failoverTimer != firstTimer || p.failoverToken != firstToken {
+			t.Fatal("changing rate while already awaiting startup replaced timer")
+		}
+		p.releaseAwake = func() {}
+		eng.notify(videoplayer.State{Ready: true, Playing: true, Duration: 420 * time.Second})
+		if p.failoverTimer != nil {
+			t.Fatal("ready did not cancel startup timeout")
+		}
+		if err := tt.Click("1.0x"); err != nil {
+			t.Fatal(err)
+		}
+		if p.failoverTimer != nil {
+			t.Fatal("changing rate after ready should not re-arm startup timeout")
+		}
+		s.handleStartupTimeout(p, firstGen, firstToken)
+		if p.openErr != "" || p.player != eng {
+			t.Fatalf("stale timeout affected active session: err=%q", p.openErr)
+		}
+	})
+
+	t.Run("landscape_cycle_and_speed_panel_arm_timer", func(t *testing.T) {
+		s1, p1, _ := newPaused(t)
+		s1.cycleRate(p1)
+		if !p1.playRequested() || p1.failoverTimer == nil {
+			t.Fatalf("cycleRate play=%t hasTimer=%t", p1.playRequested(), p1.failoverTimer != nil)
+		}
+
+		s2, p2, _ := newPaused(t)
+		p2.panel = panelSpeed
+		tt := ui.NewTester(func() { s2.panelBody(p2) }, 390, 400)
+		if err := tt.Click("1.5x"); err != nil {
+			t.Fatal(err)
+		}
+		if !p2.playRequested() || p2.failoverTimer == nil {
+			t.Fatalf("panelSpeed play=%t hasTimer=%t", p2.playRequested(), p2.failoverTimer != nil)
+		}
+	})
+
+	t.Run("guards_skip_timer_for_live_media_closing_and_ended", func(t *testing.T) {
+		for _, kind := range []string{"live", "media", "closing", "ended"} {
+			t.Run(kind, func(t *testing.T) {
+				eng := &testVideoEngine{}
+				p := &playerState{
+					opened:         &playback.Opened{SmartAdsEligible: true},
+					openGeneration: 1,
+					startupTimeout: time.Hour,
+					rate:           1,
+					live:           kind == "live",
+					closing:        kind == "closing",
+					releaseAwake:   func() {},
+				}
+				if kind == "media" {
+					p.mediaSession = &mediaserver.Session{}
+				}
+				if kind == "ended" {
+					p.vp.Ended = true
+				}
+				s := &shell{win: &mygo.Window{}, player: p}
+				p.player = eng
+				t.Cleanup(func() { p.cancelStartupTimeout() })
+				s.applyPlaybackRate(p, 1.5)
+				if p.failoverTimer != nil {
+					t.Fatalf("%s unexpectedly armed startup timeout", kind)
+				}
+				if kind == "ended" && p.playRequested() {
+					t.Fatal("ended playback should not request play on rate change")
+				}
+			})
 		}
 	})
 }

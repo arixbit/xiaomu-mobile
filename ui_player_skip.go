@@ -501,7 +501,7 @@ func (s *shell) playbackSpeedGrid(p *playerState, cols int) {
 				}
 			})
 			btn.OnClick(s.action(func() {
-				p.applyPlaybackRate(rate)
+				s.applyPlaybackRate(p, rate)
 				p.controlsUntil = time.Now().Add(4 * time.Second)
 			}))
 		}

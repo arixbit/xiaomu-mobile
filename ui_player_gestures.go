@@ -290,7 +290,11 @@ func (p *playerState) seekPlayback(engine picturePlayback, pos time.Duration) {
 
 func (p *playerState) seekPlaybackWith(engine picturePlayback, pos time.Duration, fast bool) {
 	pos = p.playbackTarget(pos)
-	p.ads.clock.seek(pos)
+	if p.vp.Ready && !p.vp.Ended && p.vp.Error == "" {
+		p.ads.clock.seekAt(p.vp.Position, true, pos)
+	} else {
+		p.ads.clock.seek(pos)
+	}
 	p.cancelTailAdvance()
 	if p.backgroundPaused {
 		p.startPos = p.ads.plan.ToOriginal(pos).Seconds()
@@ -300,6 +304,9 @@ func (p *playerState) seekPlaybackWith(engine picturePlayback, pos time.Duration
 		p.bufferAfter = now.Add(playerStartBufferDelay)
 	}
 	p.seekPos = pos.Seconds()
+	if p.seekValue != nil && !p.seekDragging {
+		p.seekValue.Set(p.seekPos)
+	}
 	p.anchorPos = pos
 	p.anchorAt = now
 	p.clockRateAdjust = 1
