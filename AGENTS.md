@@ -85,7 +85,6 @@ CNB 仓库地址是 `https://cnb.cool/arixbit/xiaomu-releases`。移动端 Relea
 - 将已验证文件的同字节副本上传到 CNB，不重新打包、不替换校验文件
 - 验证 CNB 匿名下载和文件哈希
 - 官网和移动端更新源切换到 CNB 前完成端到端验证
-- 发布后记录每个 CNB 附件的 `download_count`
 - 保留 GitHub 历史 Release 和已有安装包
 - 不把 CNB 访问令牌写入仓库、日志或文档
 
