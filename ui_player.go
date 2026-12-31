@@ -100,24 +100,26 @@ type playerState struct {
 	needsSourceDetail bool // selected source has no loaded detail yet
 
 	// Engine wiring.
-	opened       *playback.Opened
-	player       videoEngine
-	vp           videoplayer.State
-	bufferAfter  time.Time // zero when playback is not requested
-	bufferSpeed  bufferDownloadSample
-	opening      bool
-	openErr      string
-	recorder     *playback.Recorder
-	startPos     float64
-	seeked       bool
-	rate         float64
-	seekPos      float64
-	seekValue    *ui.Signal[float64]
-	seekDragging bool
-	dmLayer      ui.Element
-	episodeCtx   context.Context
-	cancel       context.CancelFunc
-	releaseAwake func()
+	opened           *playback.Opened
+	player           videoEngine
+	vp               videoplayer.State
+	bufferAfter      time.Time // zero when playback is not requested
+	bufferSpeed      bufferDownloadSample
+	opening          bool
+	openErr          string
+	recorder         *playback.Recorder
+	startPos         float64
+	seeked           bool
+	rate             float64
+	ratePending      bool
+	seekPos          float64
+	seekValue        *ui.Signal[float64]
+	seekDragging     bool
+	refreshAfterSeek bool
+	dmLayer          ui.Element
+	episodeCtx       context.Context
+	cancel           context.CancelFunc
+	releaseAwake     func()
 
 	needsQuarkLogin bool
 
@@ -280,8 +282,8 @@ func (p *playerState) ownsPlayerRequest(ctx context.Context, generation uint64) 
 func (p *playerState) beginPlayerRequest() context.Context {
 	p.openGeneration++
 	p.started = false
-	p.stall = playbackStall{}
 	p.cancelPlaybackTimeout()
+	p.stall = playbackStall{}
 	if p.cancel != nil {
 		p.cancel()
 	}
@@ -487,6 +489,7 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 	p.engineGeneration++
 	engineGeneration := p.engineGeneration
 	p.player = player
+	p.ratePending = false
 	if autoplay {
 		p.bufferAfter = time.Now().Add(playerStartBufferDelay)
 		if p.volumeAdjusted {
@@ -496,6 +499,23 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 	p.updateScreenAwake(autoplay && !s.pip.resigned, mygo.Power.KeepAwake)
 	s.loadPlaybackLevels(p)
 	win := s.win
+	if video, ok := player.(*mpvVideo); ok {
+		video.onSeekError = func(id uint64, pos time.Duration) {
+			s.update(func() {
+				if s.player != p || p.player != video || p.engineGeneration != engineGeneration ||
+					p.closing || video.seekID != id || !p.stall.seeking || p.stall.target != pos {
+					return
+				}
+				if p.started && p.playRequested() && p.failoverTimer != nil {
+					p.failoverTimer.Stop()
+					p.stall.offerRetry = true
+				} else if !p.backgroundPaused && p.resumeTarget == 0 {
+					p.stall.seeking = false
+					p.setSeekPosition(p.vp.Position)
+				}
+			})
+		}
+	}
 	player.OnState(func(st videoplayer.State) {
 		// OnState is on the UI thread. Position-only updates don't rebuild the page.
 		if s.player != p || p.player != player || p.engineGeneration != engineGeneration || p.closing {
@@ -551,7 +571,7 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 			}
 			player.Pause()
 		}
-		if p.vp == st {
+		if p.vp == st && !p.stall.seeking {
 			return
 		}
 		// A play request made while Android was preparing could not start it.
@@ -566,17 +586,20 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 		if system && st.Ready && !prev.Ready && !p.live {
 			go logging.Guard("prepareResumeFrame", prepareResumeFrame)
 		}
+		retryVisible := p.stall.offerRetry
 		s.playbackProgress(p, st, now)
 		wasBuffering := p.playRequested() && !p.bufferAfter.IsZero() && !now.Before(p.bufferAfter)
 		p.updatePlaybackProgress(st, now)
 		p.updateScreenAwake(p.playRequested() && !s.playbackInactive && !s.pip.resigned, mygo.Power.KeepAwake)
 		s.syncPiP(p)
 		clockJumped := p.syncPlaybackClock(prev, st, now)
-		p.setSeekPosition(st.Position)
+		if !p.stall.seeking {
+			p.setSeekPosition(st.Position)
+		}
 		if st.Ready && !p.backgroundPaused && p.needsResumeSeek() {
 			p.seekPlayback(player, time.Duration(p.startPos*float64(time.Second)))
 			p.resumeTarget = p.startPos
-		} else if p.resumeTarget > 0 && st.Position.Seconds() >= p.resumeTarget-min(2, p.resumeTarget/2) {
+		} else if !p.stall.seeking && p.resumeTarget > 0 && st.Position.Seconds() >= p.resumeTarget-min(2, p.resumeTarget/2) {
 			p.resumeTarget = 0
 		}
 		skipped := s.maybeApplyAutoSkip(p, st, now)
@@ -596,7 +619,7 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 		}
 		if skipped || playerLayoutChanged(prev, st) {
 			s.refresh()
-		} else if p.controlsChanged != nil && !p.seekDragging && (prev.Playing != st.Playing || wasBuffering != isBuffering) {
+		} else if p.controlsChanged != nil && !p.seekDragging && (prev.Playing != st.Playing || wasBuffering != isBuffering || retryVisible != p.stall.offerRetry) {
 			p.controlsChanged.Notify()
 		}
 	})
@@ -667,7 +690,9 @@ func (s *shell) loadPlayerSource(p *playerState) {
 		keepEp = ep.Name
 	}
 	keepPos := p.vp.Position.Seconds()
-	if !p.canRecordPosition() {
+	if p.stall.seeking {
+		keepPos = p.stall.target.Seconds()
+	} else if !p.canRecordPosition() {
 		keepPos = p.startPos
 	}
 	s.loadPlayerSourceKeeping(p, "", keepEp, keepPos)
@@ -704,6 +729,18 @@ func (s *shell) applyPlayerSourceKeeping(p *playerState, ctx context.Context, de
 		p.openErr = detailErrorText(err)
 		return false
 	}
+	li, ei, matched := findSourceEpisode(detail, keepEp)
+	if !matched && keepEp != "" && p.failoverUsed {
+		// Never start episode one as a substitute during automatic failover.
+		if undo := p.failoverUndo; undo != nil {
+			p.srcIdx, p.lineIdx, p.epIdx = undo.srcIdx, undo.lineIdx, undo.epIdx
+			p.startPos, p.needsSourceDetail = undo.startPos, false
+			p.failoverUndo = nil
+		}
+		p.opening = false
+		p.openErr = "备用源没有当前集，请重试或手动换源"
+		return false
+	}
 	p.needsSourceDetail = false
 	p.detail = detail
 	p.lineIdx, p.epIdx, p.startPos = 0, 0, 0
@@ -722,13 +759,8 @@ func (s *shell) applyPlayerSourceKeeping(p *playerState, ctx context.Context, de
 			return true
 		}
 	}
-	if keepEp != "" {
-		for li, line := range detail.Sources {
-			if ei := episodeIndexByName(line.Episodes, keepEp); ei >= 0 {
-				p.lineIdx, p.epIdx, p.startPos = li, ei, keepPos
-				break
-			}
-		}
+	if matched {
+		p.lineIdx, p.epIdx, p.startPos = li, ei, keepPos
 	}
 	p.epRevealed = -1
 	p.epRangeSet = false
@@ -736,8 +768,19 @@ func (s *shell) applyPlayerSourceKeeping(p *playerState, ctx context.Context, de
 	return true
 }
 
+func findSourceEpisode(detail catalog.Detail, name string) (int, int, bool) {
+	if name != "" {
+		for li, line := range detail.Sources {
+			if ei := episodeIndexByName(line.Episodes, name); ei >= 0 {
+				return li, ei, true
+			}
+		}
+	}
+	return 0, 0, false
+}
+
 func (p *playerState) canRecordPosition() bool {
-	return !p.backgroundPaused && p.vp.Ready && p.resumeTarget == 0 && !p.needsResumeSeek()
+	return !p.backgroundPaused && !p.stall.seeking && p.vp.Ready && p.resumeTarget == 0 && !p.needsResumeSeek()
 }
 
 func (p *playerState) needsResumeSeek() bool {
@@ -965,14 +1008,29 @@ func (s *shell) refilterDanmaku(p *playerState) {
 
 // --- view ---
 
+// A rotated or split window can be too short for the portrait stage and tabs.
+// Only an explicit fullscreen request changes orientation and back navigation.
+func (p *playerState) wideStage(c *ui.Context) bool {
+	size := c.Size().Get()
+	if p.fullscreen || size.Width <= size.Height {
+		return p.fullscreen
+	}
+	in := c.SafeArea().Get()
+	return size.Width*9/16+64 > size.Height-in.Top-in.Bottom
+}
+
 func (s *shell) playerView() {
 	p := s.player
-	if p.fullscreen {
+	if p.wideStage(ui.Current()) {
 		s.playerStage(p, true)
 		return
 	}
 	if s.player != p {
 		return
+	}
+	// A hidden landscape drawer must not keep swallowing picture gestures.
+	if p.panel == panelEpisodes || p.panel == panelMore {
+		p.panel = panelNone
 	}
 	// The page padding has already cleared the status inset, so the
 	// 16:9 stage starts on the gradient rather than under the clock.
@@ -1089,7 +1147,11 @@ func (s *shell) playerStage(p *playerState, fullscreen bool) {
 				buffering := !blocked && !p.locked && p.stall.offerRetry && p.playRequested()
 				if buffering {
 					stageCenter().Children(func() {
-						ui.Button("缓冲较慢，重试").OnClick(s.action(func() { s.retryStalledPlayback(p) }))
+						label := "缓冲较慢，重试"
+						if p.stall.seeking {
+							label = "跳转未完成，重试"
+						}
+						ui.Button(label).OnClick(s.action(func() { s.retryStalledPlayback(p) }))
 					})
 				} else {
 					buffering = !blocked && p.showBuffering(tick.Notify)
@@ -1196,6 +1258,10 @@ func (p *playerState) controlsVisible(now time.Time) bool {
 
 func (s *shell) requestPlayback(p *playerState) {
 	p.bufferAfter = time.Now().Add(playerStartBufferDelay)
+	if p.ratePending {
+		p.ratePending = false
+		p.player.SetRate(p.rate)
+	}
 	if !p.started {
 		s.armStartupTimeout(p, p.openGeneration)
 	} else {
@@ -1314,7 +1380,7 @@ func (s *shell) playerTitleRow(p *playerState, fullscreen bool, right float32) {
 		row.Style(style.Top(landscapeHeaderTop), style.Padding(0, 14))
 	}
 	row.Children(func() {
-		if fullscreen {
+		if p.fullscreen {
 			back := playerCircleButton(landscapeHeaderSize, "退出全屏", func() {
 				ui.Text("‹").Style(style.FontSize(22), style.TextColor(colText))
 			})
@@ -1491,26 +1557,29 @@ func (s *shell) playerBottomBar(p *playerState, fullscreen bool) {
 	c := ui.Current()
 	insets := c.SafeArea().Get()
 	right, bottom, left := insets.Right, insets.Bottom, insets.Left
+	usable := c.Size().Peek().Width - left - right
+	// In narrow split windows the same actions are available in 选集 and 更多.
+	showSkip := fullscreen && !p.live && usable >= 510
 	bar := ui.Row().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Padding(6, 12, 8, 12), style.Gap(6), style.Align(style.Center)).PassThrough(true)
 	if fullscreen {
 		bar.Style(style.Left(left+14), style.Right(right+14), style.Bottom(bottom+12), style.Gap(4))
 		// Leave room for the seek track beside two hour-long timestamps.
-		if !p.live && c.Size().Peek().Width-left-right < 568 {
+		if !p.live && usable < 568 {
 			bar.Style(style.Padding(6, 0, 8, 0), style.Gap(2))
 		}
 	} else if !p.live {
 		bar.Style(style.Left(left), style.Right(right), style.Padding(6, 4, 8, 4), style.Gap(4))
 	}
 	bar.Children(func() {
-		if fullscreen && !p.live {
+		if showSkip {
 			s.playerSkip(p, -1)
 		}
 		s.playerPlayButton(p)
-		if fullscreen && !p.live {
+		if showSkip {
 			s.playerSkip(p, 1)
 		}
-		s.playerSeek(p)
-		if fullscreen && !p.live {
+		s.playerSeek(p, !fullscreen || usable >= 350)
+		if fullscreen && !p.live && usable >= 420 {
 			// Keep the video mounted and the current drawer in place on repeated taps.
 			refreshControls := func() {
 				p.controlsUntil = c.Now().Add(4 * time.Second)
@@ -1524,6 +1593,8 @@ func (s *shell) playerBottomBar(p *playerState, fullscreen bool) {
 				p.cycleRate()
 				refreshControls()
 			})
+		}
+		if fullscreen && !p.live {
 			epFG := colText
 			if p.panel == panelEpisodes {
 				epFG = colAccentLt
@@ -1547,11 +1618,11 @@ func (s *shell) playerBottomBar(p *playerState, fullscreen bool) {
 			}))
 		}
 		fsLabel := "全屏"
-		if fullscreen {
+		if p.fullscreen {
 			fsLabel = "退出全屏"
 		}
 		playerGlyphButton(fsLabel, iconFullscreen, false).OnClick(s.action(func() {
-			if fullscreen {
+			if p.fullscreen {
 				s.exitFullscreen(p)
 			} else {
 				s.enterFullscreen(p)
@@ -1613,7 +1684,7 @@ func (p *playerState) setSeekPosition(pos time.Duration) {
 	}
 }
 
-func (s *shell) playerSeek(p *playerState) {
+func (s *shell) playerSeek(p *playerState, showClock bool) {
 	if p.live {
 		ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0))
 		return
@@ -1628,6 +1699,7 @@ func (s *shell) playerSeek(p *playerState) {
 		ui.OnCleanup(func() {
 			if p.seekDragging {
 				p.seekDragging = false
+				p.refreshAfterSeek = false
 				value.Set(p.seekPos)
 			}
 		})
@@ -1689,7 +1761,10 @@ func (s *shell) playerSeek(p *playerState) {
 				} else {
 					value.Set(p.seekPos)
 				}
-				if p.controlsChanged != nil {
+				if p.refreshAfterSeek {
+					p.refreshAfterSeek = false
+					s.refresh()
+				} else if p.controlsChanged != nil {
 					p.controlsChanged.Notify()
 				}
 			}
@@ -1699,6 +1774,9 @@ func (s *shell) playerSeek(p *playerState) {
 				commit()
 			}
 		})
+		if !showClock {
+			return
+		}
 		ui.Text(func() string {
 			return formatClock(time.Duration(value.Get()*float64(time.Second))) + "/" + formatClock(p.vp.Duration)
 		}).Style(style.FontSize(11), style.TextColor(style.RGBA(255, 255, 255, 0.85)), style.NoShrink(true))
@@ -1783,9 +1861,11 @@ func (p *playerState) cycleRate() {
 
 func (p *playerState) applyPlaybackRate(rate float64) {
 	p.setPlaybackRate(rate)
-	if p.player != nil && !p.backgroundPaused && !p.vp.Ended && p.vp.Error == "" {
-		// System players may resume on SetRate. Defer changes while paused.
-		if p.playRequested() || !isSystemVideo(p.player) {
+	if p.player != nil && !p.vp.Ended && p.vp.Error == "" {
+		// System players may resume on SetRate. Apply even a return to 1x
+		// on the next explicit play request, without disturbing the pause.
+		p.ratePending = p.backgroundPaused || !p.playRequested() && isSystemVideo(p.player)
+		if !p.ratePending {
 			p.player.SetRate(rate)
 		}
 	}

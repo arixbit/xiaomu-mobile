@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/app"
+	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/library"
 	"github.com/arixbit/xiaomu-mobile/internal/logging"
 	"github.com/arixbit/xiaomu-mobile/internal/pan"
@@ -81,6 +82,7 @@ func (p *playerState) effectiveStartupTimeout() time.Duration {
 
 func (p *playerState) cancelPlaybackTimeout() {
 	p.failoverToken++
+	p.stall.stopProbe()
 	p.stall.offerRetry = false
 	if p.failoverTimer != nil {
 		p.failoverTimer.Stop()
@@ -106,11 +108,17 @@ func (s *shell) handleStartupTimeout(p *playerState, generation, token uint64) {
 	if s.player != p || p.closing || p.openGeneration != generation || p.failoverToken != token {
 		return
 	}
-	p.failoverTimer = nil
 	if p.started || s.playbackInactive || p.backgroundPaused || !p.opening && !p.playRequested() {
 		return
 	}
 	if !p.opening && p.player == nil {
+		return
+	}
+	if s.playbackTimeoutDeferred(p) {
+		s.armStartupTimeout(p, generation)
+		return
+	}
+	if v, ok := p.player.(mpvSnapshotter); ok && s.acceptNativePause(p, v.Snapshot()) {
 		return
 	}
 	s.handlePlaybackFailure(p, "起播超时", true, nil)
@@ -323,32 +331,26 @@ func (s *shell) handlePlaybackFailure(p *playerState, reason string, isTimeout b
 	if shouldSkipFailover(origErr) {
 		return false
 	}
-	failedEntryKey, failRecorded := s.recordSourceFailureOnce(p)
-	if !p.autoFailover || p.failoverUsed {
-		if isTimeout {
-			p.opening = false
-			if p.cancel != nil {
-				p.cancel()
-				p.cancel = nil
-			}
-			s.teardownEngine(p)
-			p.openErr = "起播超时，检查网络或换个源试试"
+	if p.autoFailover && !p.failoverUsed {
+		if target, ok := pickFailoverTarget(p, time.Now()); ok {
+			s.startFailover(p, target, reason, nil)
+			return true
 		}
-		return false
 	}
-	target, ok := pickFailoverTarget(p, time.Now())
-	if !ok {
-		if isTimeout {
-			p.opening = false
-			if p.cancel != nil {
-				p.cancel()
-				p.cancel = nil
-			}
-			s.teardownEngine(p)
-			p.openErr = "起播超时，检查网络或换个源试试"
+	s.recordSourceFailureOnce(p)
+	if isTimeout {
+		p.opening = false
+		if p.cancel != nil {
+			p.cancel()
+			p.cancel = nil
 		}
-		return false
+		s.teardownEngine(p)
+		p.openErr = "起播超时，检查网络或换个源试试"
 	}
+	return false
+}
+
+func (s *shell) startFailover(p *playerState, target failoverTarget, reason string, prepared *catalog.Detail) {
 	keepPos := p.vp.Position.Seconds()
 	if p.stall.seeking {
 		keepPos = p.stall.target.Seconds()
@@ -362,6 +364,15 @@ func (s *shell) handlePlaybackFailure(p *playerState, reason string, isTimeout b
 	if ep, ok := p.currentEpisode(); ok {
 		epName = ep.Name
 	}
+	var li, ei int
+	if prepared != nil {
+		var matched bool
+		li, ei, matched = findSourceEpisode(*prepared, epName)
+		if !matched {
+			return
+		}
+	}
+	failedEntryKey, failRecorded := s.recordSourceFailureOnce(p)
 	p.failoverUndo = &failoverUndoState{
 		srcIdx:         p.srcIdx,
 		lineIdx:        p.lineIdx,
@@ -380,11 +391,17 @@ func (s *shell) handlePlaybackFailure(p *playerState, reason string, isTimeout b
 	p.skipNotice = nil
 	if target.kind == failoverTargetLine {
 		s.selectPlayerLineKeepPosition(p, target.lineIdx, keepPos)
+	} else if prepared != nil {
+		s.teardownEngine(p)
+		p.srcIdx, p.detail, p.needsSourceDetail = target.srcIdx, *prepared, false
+		p.lineIdx, p.epIdx, p.startPos = li, ei, keepPos
+		p.epRevealed, p.epRangeSet = -1, false
+		s.reloadPlayerSkipMarker(p)
+		s.openEpisode(p, true)
 	} else {
 		p.srcIdx = target.srcIdx
 		s.loadPlayerSourceKeeping(p, "", epName, keepPos)
 	}
-	return true
 }
 
 func (s *shell) selectPlayerLineKeepPosition(p *playerState, idx int, keepPos float64) {

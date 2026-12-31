@@ -56,7 +56,7 @@ func (p *playerState) updatePlaybackProgress(st videoplayer.State, now time.Time
 	// Playing true or false, so keep the play request until pause or end.
 	if st.Ended || st.Error != "" {
 		p.bufferAfter = time.Time{}
-	} else if p.playRequested() && st.Playing && st.Position != p.vp.Position {
+	} else if p.playRequested() && !p.stall.seeking && st.Playing && st.Position != p.vp.Position {
 		p.bufferAfter = now.Add(playerStallBufferDelay)
 	}
 	p.vp = st

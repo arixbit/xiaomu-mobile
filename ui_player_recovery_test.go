@@ -9,6 +9,8 @@ import (
 	mpv "github.com/arixbit/mygo-player"
 	"github.com/egoist/mygo/plugins/videoplayer"
 	"github.com/egoist/mygo/ui"
+
+	"github.com/arixbit/xiaomu-mobile/internal/playback"
 )
 
 type recoveryVideo struct {
@@ -321,4 +323,237 @@ func TestStartupTimeoutWhileReadyAndResumeSeek(t *testing.T) {
 	if !v.closed || p.openErr == "" || p.startPos != 120 || p.recordedReadyGen != 0 {
 		t.Fatal("startup timeout didn't handle stalled resume")
 	}
+}
+
+func TestPlayerSeekLatePosition(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, v, advance := stalledPlayer(t)
+		p := s.player
+		defer s.teardownEngine(p)
+		v.snap.State, v.snap.Buffering = mpv.StatePlaying, false
+		for _, target := range []time.Duration{2 * time.Minute, time.Minute} {
+			p.seekPlayback(v, target)
+			v.snap.Position += time.Second
+			v.notify(mpvState(v.snap))
+			if !p.stall.seeking {
+				t.Fatal("old timeline satisfied pending seek")
+			}
+			for i := 0; i < 17; i++ {
+				v.snap.Position = target + time.Duration(i+3)*time.Second
+				v.notify(mpvState(v.snap))
+				advance(time.Second)
+			}
+			if p.stall.seeking || p.stall.offerRetry {
+				t.Fatal("playing beyond target counted as stalled")
+			}
+		}
+		if v.seeks != 2 {
+			t.Fatalf("unwanted automatic seek, total seeks=%d", v.seeks)
+		}
+	})
+}
+
+func TestStartupResumeLatePosition(t *testing.T) {
+	s, v := playingPiPTest(false)
+	p := s.player
+	p.openGeneration, p.startPos = 1, 120
+	p.vp = videoplayer.State{}
+	s.attachEngine(p, v, true)
+	s.armStartupTimeout(p, p.openGeneration)
+	defer p.cancelPlaybackTimeout()
+	token := p.failoverToken
+	st := videoplayer.State{Ready: true, Playing: true, Duration: time.Hour}
+	v.notify(st)
+	st.Position = 123 * time.Second
+	v.notify(st)
+	if p.started {
+		t.Fatal("seek landing alone counted as progress")
+	}
+	st.Position += time.Second
+	v.notify(st)
+	s.handleStartupTimeout(p, p.openGeneration, token)
+	if !p.started || v.closed || p.recordedReadyGen != p.openGeneration {
+		t.Fatal("late first position prevented startup")
+	}
+}
+
+func TestPlayerStallSingleFrameDoesNotRenewRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, v, advance := stalledPlayer(t)
+		defer s.teardownEngine(s.player)
+		advance(stallRetry)
+		v.snap.State, v.snap.Buffering = mpv.StatePlaying, false
+		v.snap.Position += 33 * time.Millisecond
+		v.notify(mpvState(v.snap))
+		// Another frame is visible to the native snapshot before the UI callback.
+		v.snap.Position += 33 * time.Millisecond
+		advance(stallTimeout - stallRetry)
+		v.notify(mpvState(v.snap))
+		advance(stallTimeout)
+		if v.seeks != 1 || !s.player.stall.offerRetry {
+			t.Fatalf("seeks=%d retry=%v", v.seeks, s.player.stall.offerRetry)
+		}
+	})
+}
+
+func TestDeferredRateOnExplicitPlay(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		system, bg bool
+	}{{"ordinary mpv", false, false}, {"background return", false, true}, {"fallback paused", true, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := playingPiPTest(false)
+			p := s.player
+			p.openedReady, p.opened = true, &playback.Opened{}
+			p.started, p.seeked = true, true
+			p.rate = 1
+			v := &testVideoEngine{}
+			var e videoEngine = v
+			if tc.system {
+				e = &testSystemEngine{v}
+			}
+			defer s.teardownEngine(p)
+			s.attachEngine(p, e, true)
+			p.applyPlaybackRate(2)
+			if tc.bg {
+				s.setPlaybackInactive(true)
+			} else {
+				s.togglePlay(p)
+			}
+			st := p.vp
+			st.Playing = false
+			v.notify(st)
+			if tc.bg {
+				s.playbackForeground()
+			}
+			p.applyPlaybackRate(1)
+			if p.playRequested() || v.plays != 0 || (tc.bg || tc.system) && v.rate != 2 {
+				t.Error("pause did not survive rate selection")
+			}
+			p.releaseAwake = func() {}
+			s.togglePlay(p)
+			st.Playing = true
+			v.notify(st)
+			st.Position += time.Second
+			v.notify(st)
+			if v.rate != p.rate {
+				t.Error("no command restores normal speed after resume")
+			}
+		})
+	}
+}
+
+func TestStartupPausedOrRewinding(t *testing.T) {
+	for _, rewind := range []bool{false, true} {
+		s, _ := playingPiPTest(false)
+		p := s.player
+		p.openGeneration = 1
+		p.vp = videoplayer.State{}
+		v := &recoveryVideo{snap: mpv.Snapshot{State: mpv.StatePaused, Paused: true, Duration: time.Hour}}
+		s.attachEngine(p, v, true)
+		s.armStartupTimeout(p, p.openGeneration)
+		defer p.cancelPlaybackTimeout()
+		v.notify(mpvState(v.snap))
+		if rewind {
+			p.pictureInput.mode = pictureRewind
+		}
+		token := p.failoverToken
+		s.handleStartupTimeout(p, p.openGeneration, token)
+		if v.closed || v.plays != 0 || p.openErr != "" || p.recordedFailGen != 0 {
+			t.Fatal("native pause or rewind counted as a startup failure")
+		}
+		if rewind {
+			if !p.playRequested() || p.failoverTimer == nil || token == p.failoverToken {
+				t.Fatal("rewind did not defer startup deadline")
+			}
+			continue
+		}
+		if p.playRequested() || p.failoverTimer != nil || p.releaseAwake != nil {
+			t.Fatal("pause left playback or deadline active")
+		}
+		p.releaseAwake = func() {}
+		s.togglePlay(p)
+		if v.plays != 1 || p.failoverTimer == nil {
+			t.Fatal("user resume did not restart startup deadline")
+		}
+	}
+}
+
+func TestPlayerSeekSpansBufferCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, _ := playingPiPTest(false)
+		p := s.player
+		p.fullscreen, p.panel, p.landscapeMoreTab = true, panelMore, landscapeMoreSettings
+		p.openGeneration, p.rate = 1, 1
+		v := &recoveryVideo{snap: mpv.Snapshot{State: mpv.StatePlaying, Position: 1789 * time.Second, Duration: 2968 * time.Second, Speed: 1, Seekable: true}}
+		s.attachEngine(p, v, true)
+		defer s.teardownEngine(p)
+		v.notify(mpvState(v.snap))
+		v.snap.Position += time.Second
+		v.notify(mpvState(v.snap))
+		v.snap.State, v.snap.Buffering = mpv.StateBuffering, true
+		v.notify(mpvState(v.snap))
+		tt := ui.NewTester(s.view, 900, 407)
+		defer tt.Close()
+		tt.SetInsets(0, 0, 15, 34)
+		if !p.started || p.failoverTimer == nil {
+			t.Fatal("missing playback timer")
+		}
+		time.Sleep(stallObserve - 40*time.Millisecond)
+		r, ok := tt.Find("播放进度")
+		if !ok {
+			t.Fatal("missing seek bar")
+		}
+		at := ui.Point{X: r.X + 7 + (r.W-14)*723/2968, Y: r.Y + r.H/2}
+		tt.FingerDown(at)
+		time.Sleep(80 * time.Millisecond)
+		synctest.Wait()
+		tt.Frame()
+		// A duration correction can arrive during the same press.
+		v.snap.Duration += time.Millisecond
+		v.notify(mpvState(v.snap))
+		tt.Frame()
+		tt.FingerUp(at)
+		if v.seeks != 1 || (v.seek-723*time.Second).Abs() > time.Millisecond || p.seekDragging {
+			t.Fatalf("seek count=%d target=%s dragging=%t", v.seeks, v.seek, p.seekDragging)
+		}
+	})
+}
+
+func TestPlayerSeekRejectsWrongTimeline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, v, advance := stalledPlayer(t)
+		p := s.player
+		defer s.teardownEngine(p)
+		v.snap.State, v.snap.Buffering = mpv.StatePlaying, false
+		report := func(seconds int) {
+			v.snap.Position = time.Duration(seconds) * time.Second
+			v.notify(mpvState(v.snap))
+		}
+		report(1824)
+		p.seekPlayback(v, 723*time.Second)
+		report(1790)
+		report(1791)
+		if !p.stall.seeking || p.seekPos != 723 || p.canRecordPosition() {
+			t.Fatal("a distant backward report replaced the requested position")
+		}
+		advance(stallRetry)
+		if v.seeks != 2 || v.seek != 723*time.Second {
+			t.Fatal("did not retry the requested position")
+		}
+		report(724)
+		report(725)
+		if p.stall.seeking || !p.canRecordPosition() || p.seekPos != 725 {
+			t.Fatal("valid landing did not release history")
+		}
+		p.seekPlayback(v, 1070*time.Second)
+		report(1790)
+		if !p.stall.seeking || p.canRecordPosition() {
+			t.Fatal("a distant forward report completed the seek")
+		}
+		s.setPlaybackInactive(true)
+		if p.startPos != 1070 || p.seekPos != 1070 {
+			t.Fatal("background saved the wrong timeline")
+		}
+	})
 }

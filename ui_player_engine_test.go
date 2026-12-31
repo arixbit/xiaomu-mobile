@@ -850,3 +850,84 @@ func TestMPVCommandQueueRebufferRunsOffUIThread(t *testing.T) {
 		t.Fatalf("expected cache-pause-wait=2 after two slow samples, got %v", ops)
 	}
 }
+
+func TestPlayerAdaptsToShortWindow(t *testing.T) {
+	s, v := playingPiPTest(false)
+	p := s.player
+	p.rate = 1.5
+	p.vp.Duration = 2 * time.Hour
+	p.vp.Playing = false
+	p.bufferAfter = time.Time{}
+	tt := ui.NewTester(s.view, 407, 900)
+	defer tt.Close()
+	tt.SetInsets(26, 0, 16, 0)
+	s.playbackResigned()
+	s.playbackSuspended()
+	tt.Resize(900, 407)
+	tt.SetInsets(26, 0, 16, 34)
+	s.playbackForeground()
+	tt.Frame()
+	for _, size := range [][2]float32{{900, 407}, {640, 360}, {490, 245}, {400, 220}, {360, 200}} {
+		w, h := size[0], size[1]
+		tt.Resize(w, h)
+		for _, label := range []string{"返回", "播放进度", "更多", "全屏"} {
+			r, ok := tt.Find(label)
+			if !ok || r.X < 34 || r.X+r.W > w || r.Y < 26 || r.Y+r.H > h-16 || label == "播放进度" && r.W < 60 {
+				t.Errorf("%gx%g %s unavailable: %+v", w, h, label, r)
+			}
+		}
+	}
+	tt.Resize(900, 407)
+	for _, label := range []string{"更多", "播放设置", "关闭面板", "全屏", "退出全屏"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("%s: %v", label, err)
+		}
+	}
+	if _, ok := tt.Find("返回"); !ok || p.fullscreen || !p.backgroundPaused || p.rate != 1.5 || v.plays != 0 {
+		t.Fatal("automatic layout changed playback or explicit fullscreen state")
+	}
+	if err := tt.Click("选集"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Resize(407, 900)
+	tt.SetInsets(26, 0, 16, 0)
+	if _, ok := tt.Find("设置"); !ok || p.player != v || v.closed || p.panel != panelNone {
+		t.Fatal("portrait playback was not restored")
+	}
+}
+
+type rejectingSeekController struct{ fakeMPVController }
+
+func (c *rejectingSeekController) Seek(time.Duration) error {
+	return errors.New("seek rejected")
+}
+
+func TestRejectedSeekOnlyAffectsLatestRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, _ := playingPiPTest(false)
+		p := s.player
+		tt := ui.NewTester(func() { s.viewCtx.Store(ui.Current()) }, 390, 844)
+		defer tt.Close()
+		v := &mpvVideo{cmds: newMPVCommandQueue(&rejectingSeekController{}, nil, "")}
+		s.attachEngine(p, v, true)
+		defer s.teardownEngine(p)
+		p.started = true
+		s.watchPlayback(p)
+		p.seekPlayback(v, 20*time.Second)
+		synctest.Wait()
+		p.seekPlayback(v, 30*time.Second)
+		tt.Frame()
+		synctest.Wait()
+		tt.Frame()
+		if !p.stall.offerRetry || p.stall.target != 30*time.Second || p.canRecordPosition() {
+			t.Fatal("latest seek failure lost its retry target")
+		}
+		p.seekPlayback(v, 40*time.Second)
+		synctest.Wait()
+		s.togglePlay(p)
+		tt.Frame()
+		if p.stall.offerRetry || p.playRequested() || p.seekPos != p.vp.Position.Seconds() {
+			t.Fatal("late seek failure overrode pause")
+		}
+	})
+}

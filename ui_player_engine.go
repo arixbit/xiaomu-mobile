@@ -72,12 +72,13 @@ const (
 )
 
 type mpvCmd struct {
-	kind  mpvCmdKind
-	pos   time.Duration
-	fast  bool
-	value float64
-	snap  mpv.Snapshot
-	at    time.Time
+	kind        mpvCmdKind
+	pos         time.Duration
+	fast        bool
+	value       float64
+	snap        mpv.Snapshot
+	at          time.Time
+	onSeekError func()
 }
 
 // mpvCommandQueue serializes libmpv mutations and stats queries off the UI
@@ -185,11 +186,7 @@ func (q *mpvCommandQueue) run(checkChannels bool) {
 			if q.buffer != nil {
 				q.buffer.reset(q.ctrl)
 			}
-			if cmd.fast {
-				_ = q.ctrl.SeekFast(cmd.pos)
-			} else {
-				_ = q.ctrl.Seek(cmd.pos)
-			}
+			cmd.runSeek(q.ctrl)
 		case mpvCmdVolume:
 			_ = q.ctrl.SetVolume(cmd.value)
 		case mpvCmdRate:
@@ -233,6 +230,22 @@ func (q *mpvCommandQueue) run(checkChannels bool) {
 	}
 }
 
+func (cmd mpvCmd) runSeek(ctrl mpvController) {
+	var err error
+	if cmd.fast {
+		err = ctrl.SeekFast(cmd.pos)
+	} else {
+		err = ctrl.Seek(cmd.pos)
+	}
+	if err != nil {
+		// Native errors may include the stream URL.
+		logging.Warn(context.Background(), "mpv seek failed", slog.Bool("fast", cmd.fast))
+		if cmd.onSeekError != nil {
+			cmd.onSeekError()
+		}
+	}
+}
+
 func (q *mpvCommandQueue) Play()                  { q.enqueue(mpvCmd{kind: mpvCmdPlay}) }
 func (q *mpvCommandQueue) Pause()                 { q.enqueue(mpvCmd{kind: mpvCmdPause}) }
 func (q *mpvCommandQueue) Seek(pos time.Duration) { q.enqueue(mpvCmd{kind: mpvCmdSeek, pos: pos}) }
@@ -249,12 +262,14 @@ func (q *mpvCommandQueue) Close()         { q.enqueue(mpvCmd{kind: mpvCmdClose})
 
 type mpvVideo struct {
 	*mpv.Player
-	cmds      *mpvCommandQueue
-	destroyed atomic.Bool
-	onState   func(videoplayer.State) // UI thread only
-	cached    *ui.Signal[[]mpv.CacheRange]
-	buffer    rebufferPolicy
-	pipMu     sync.Mutex // serialize overlapping PiP enter/leave transitions
+	cmds        *mpvCommandQueue
+	destroyed   atomic.Bool
+	onState     func(videoplayer.State) // UI thread only
+	seekID      uint64
+	onSeekError func(uint64, time.Duration)
+	cached      *ui.Signal[[]mpv.CacheRange]
+	buffer      rebufferPolicy
+	pipMu       sync.Mutex // serialize overlapping PiP enter/leave transitions
 }
 
 func openVideo(win *mygo.Window, url string, autoplay, live bool) (videoEngine, error) {
@@ -405,25 +420,21 @@ func (v *mpvVideo) Pause() {
 	}
 }
 
-func (v *mpvVideo) Seek(pos time.Duration) {
-	if v.cmds != nil {
-		v.cmds.Seek(pos)
-		return
-	}
-	if v.Player != nil {
-		v.buffer.reset(v.Player)
-		_ = v.Player.Seek(pos)
-	}
-}
+func (v *mpvVideo) Seek(pos time.Duration)     { v.seek(pos, false) }
+func (v *mpvVideo) SeekFast(pos time.Duration) { v.seek(pos, true) }
 
-func (v *mpvVideo) SeekFast(pos time.Duration) {
-	if v.cmds != nil {
-		v.cmds.SeekFast(pos)
-		return
+func (v *mpvVideo) seek(pos time.Duration, fast bool) {
+	v.seekID++
+	cmd := mpvCmd{kind: mpvCmdSeek, pos: pos, fast: fast}
+	// Rewind previews are followed by a final exact seek on release.
+	if fn, id := v.onSeekError, v.seekID; !fast && fn != nil {
+		cmd.onSeekError = func() { fn(id, pos) }
 	}
-	if v.Player != nil {
+	if v.cmds != nil {
+		v.cmds.enqueue(cmd)
+	} else if v.Player != nil {
 		v.buffer.reset(v.Player)
-		_ = v.Player.SeekFast(pos)
+		cmd.runSeek(v.Player)
 	}
 }
 
@@ -449,6 +460,7 @@ func (v *mpvVideo) SetRate(rate float64) {
 
 func (v *mpvVideo) Destroy() {
 	v.onState = nil
+	v.onSeekError = nil
 	v.destroyed.Store(true)
 	if v.cmds != nil {
 		v.cmds.Close()

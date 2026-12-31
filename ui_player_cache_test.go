@@ -161,7 +161,7 @@ func TestPlayerSliderCacheRanges(t *testing.T) {
 	p := &playerState{player: video, seekPos: 40, vp: videoplayer.State{Duration: 100 * time.Second}}
 	s := &shell{player: p}
 	tt := ui.NewTester(func() {
-		ui.Row().Style(style.Width(420), style.Height(22), style.Background(colVideoBG)).Children(func() { s.playerSeek(p) })
+		ui.Row().Style(style.Width(420), style.Height(22), style.Background(colVideoBG)).Children(func() { s.playerSeek(p, true) })
 	}, 420, 22)
 	r, ok := tt.Find("播放进度")
 	if !ok {

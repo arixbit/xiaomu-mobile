@@ -98,7 +98,9 @@ func (s *shell) setPlaybackInactive(inactive bool) {
 		s.pip.active = false
 		s.stopPiPFrames()
 		s.configurePiP(nil)
-		if p.canRecordPosition() {
+		if p.stall.seeking {
+			p.startPos = p.stall.target.Seconds()
+		} else if p.canRecordPosition() {
 			p.startPos = p.vp.Position.Seconds()
 			if p.vp.Ended {
 				p.startPos = 0
@@ -121,8 +123,12 @@ func (s *shell) setPlaybackInactive(inactive bool) {
 		if p.player != nil {
 			p.player.SetVolume(0)
 			p.player.Pause()
-			if restoreRate && !isSystemVideo(p.player) {
-				p.player.SetRate(p.rate)
+			if restoreRate {
+				if isSystemVideo(p.player) {
+					p.ratePending = true
+				} else {
+					p.player.SetRate(p.rate)
+				}
 			}
 		}
 		p.restorePlaybackBrightness()
