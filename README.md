@@ -90,13 +90,11 @@
 
 ### iPhone 与 iPad
 
-小幕不走 App Store，需要用自己的免费 Apple 账号签名安装，普通用户无需编译。推荐用 AltStore 或 SideStore 添加小幕的源地址，之后安装和更新都在里面完成，不用每次下载 IPA：
+小幕不走 App Store，用自己的免费 Apple 账号签名安装，普通用户不用编译。
 
-```
-https://ai.arixbit.me/xiaomu/altstore.json
-```
+按[图文教程](docs/ios-install.md)二选一，不要混着装。没有 AltStore 或 SideStore 就只用 Sideloadly，Windows 还要先装桌面版 iTunes 和 iCloud。已经有其中一个，就只往那个里面添加源 `https://ai.arixbit.me/xiaomu/altstore.json`。
 
-也可以到 [GitHub Releases](https://github.com/arixbit/xiaomu-mobile/releases) 展开所选版本的 **Assets（附件）**，下载 `xiaomu-<版本>.ipa`，用 Mac 或 Windows 电脑上的 Sideloadly 签名安装。如果附件加载完整后没有这个文件，该版本就没有公开的 iPhone / iPad 安装包。签名有效期为 7 天，请在到期前续签。详见 [首次安装、更新和免电脑方案的限制](docs/ios-sideload.md)。小幕真机安装、播放与续签待验证。
+签名大约 7 天有效。播放、续签和各条路径的限制见[维护者说明](docs/ios-sideload.md)。
 
 ## 快速上手
 
