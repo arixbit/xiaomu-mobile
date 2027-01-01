@@ -522,15 +522,18 @@ func (p *Proxy) writePlaylistWith(w http.ResponseWriter, resp *http.Response, pr
 
 func (p *Proxy) writeRewrittenWith(w http.ResponseWriter, ctx context.Context, playlistURL string, read *playlistRequest, body []byte, wrap func(string) string, resp *http.Response) {
 	if !bytes.HasPrefix(bytes.TrimSpace(body), []byte("#EXTM3U")) {
+		read.release()
 		http.Error(w, "upstream returned a page instead of an HLS playlist", http.StatusBadGateway)
 		return
 	}
-	complete := completeMediaResponse(resp)
-	if !complete && !playablePlaylist(string(body)) {
+	raw := string(body)
+	if !read.scoped && !playablePlaylist(raw, playlistURL) {
+		read.release()
 		http.Error(w, "upstream returned an incomplete HLS playlist", http.StatusBadGateway)
 		return
 	}
-	out := read.rewrite(ctx, playlistURL, body, wrap, complete)
+	complete := completeMediaResponse(resp)
+	out := read.rewrite(ctx, playlistURL, raw, wrap, complete)
 	if complete && ctx.Err() == nil {
 		p.storePlaylist(read.key, out, body)
 	}

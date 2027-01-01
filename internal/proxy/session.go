@@ -313,7 +313,7 @@ func (p *Proxy) serveSession(w http.ResponseWriter, r *http.Request) {
 	// Only the root inherits the session filename. Its HLS children can
 	// be nested playlists or byte ranges within a shared media file.
 	rootPlaylist := !isSub && playlist("", sess.filename)
-	read := &playlistRequest{key: prefix + target}
+	read := &playlistRequest{key: prefix + target, scoped: sess.life != nil}
 	if isPreview {
 		if sess.ads.enabled {
 			read.key = ""

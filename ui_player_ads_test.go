@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -1426,4 +1427,863 @@ func TestAdResumeByRateStartupTimeout(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestEpisodeClockSeekStateMatrix(t *testing.T) {
+	cutPlan := proxy.AdPlan{
+		Original: 1220 * time.Second,
+		Playable: 1200 * time.Second,
+		Cuts:     []proxy.AdCut{{Start: 200 * time.Second, End: 220 * time.Second, At: 200 * time.Second}},
+	}
+	newPlayer := func(t *testing.T, startPos float64, withCut bool) (*shell, *store.Store, *playerState, *testVideoEngine, playback.HistoryRef, func(int), func() float64) {
+		t.Helper()
+		s, st := testShellWithStore(t)
+		s.win = &mygo.Window{}
+		eng := &testVideoEngine{}
+		ref := playback.HistoryRef{Entry: testSiteEntry("fixture", "fixture"), VideoID: "matrix-" + t.Name(), Line: "cur", Episode: "ep1"}
+		p := &playerState{
+			opened:       &playback.Opened{SmartAdsEligible: true},
+			openedReady:  true,
+			recorder:     s.playback.NewRecorder(ref),
+			releaseAwake: func() {},
+			startPos:     startPos,
+		}
+		if withCut {
+			p.ads.plan = cutPlan
+		}
+		s.player = p
+		s.attachEngine(p, eng, true)
+		t.Cleanup(func() {
+			if p.player != nil {
+				s.teardownEngine(p)
+			}
+		})
+		report := func(sec int) {
+			eng.notify(videoplayer.State{Ready: true, Playing: true, Duration: 1200 * time.Second, Position: time.Duration(sec) * time.Second})
+		}
+		stored := func() float64 {
+			return s.playback.SiteEpisodePosition(0, ref.Entry.Site.Key, ref.VideoID, ref.Line, ref.Episode)
+		}
+		return s, st, p, eng, ref, report, stored
+	}
+
+	cases := []struct {
+		name     string
+		startPos float64
+		withCut  bool
+		run      func(t *testing.T, s *shell, st *store.Store, p *playerState, eng *testVideoEngine, ref playback.HistoryRef, report func(int), stored func() float64)
+	}{
+		{
+			name: "double_rewind_with_stale_prior_and_zero",
+			run: func(t *testing.T, s *shell, _ *store.Store, p *playerState, eng *testVideoEngine, _ playback.HistoryRef, report func(int), stored func() float64) {
+				report(355)
+				s.nudgePlayback(p, -playerNudgeStep)
+				s.nudgePlayback(p, -playerNudgeStep)
+				if eng.seek != 335*time.Second || eng.seeks != 2 {
+					t.Fatalf("seek=%v count=%d, want 335s count=2", eng.seek, eng.seeks)
+				}
+				report(345) // superseded prior target
+				if p.canRecordPosition() || p.seekPos != 335 || p.confirmedPosition() != 355*time.Second {
+					t.Fatalf("prior target leaked: rec=%t slider=%.0f confirmed=%v", p.canRecordPosition(), p.seekPos, p.confirmedPosition())
+				}
+				report(0) // transient zero must not start a relative clock
+				if p.canRecordPosition() || p.seekPos != 335 || p.ads.clock.offset != 0 {
+					t.Fatalf("zero leaked: rec=%t slider=%.0f offset=%v", p.canRecordPosition(), p.seekPos, p.ads.clock.offset)
+				}
+				report(335)
+				if !p.canRecordPosition() || p.seekPos != 335 || p.originalPosition() != 335 {
+					t.Fatalf("did not land cleanly: rec=%t slider=%.0f orig=%.0f", p.canRecordPosition(), p.seekPos, p.originalPosition())
+				}
+				s.teardownEngine(p)
+				if got := stored(); got != 335 {
+					t.Fatalf("stored=%.0f, want 335", got)
+				}
+			},
+		},
+		{
+			name: "quadruple_forward_with_delayed_prior_callbacks",
+			run: func(t *testing.T, s *shell, _ *store.Store, p *playerState, eng *testVideoEngine, _ playback.HistoryRef, report func(int), stored func() float64) {
+				report(355)
+				s.nudgePlayback(p, playerNudgeStep) // 365
+				s.nudgePlayback(p, playerNudgeStep) // 375
+				report(365)
+				s.nudgePlayback(p, playerNudgeStep) // 385
+				report(375)
+				s.nudgePlayback(p, playerNudgeStep) // 395
+				if eng.seek != 395*time.Second || eng.seeks != 4 || p.seekPos != 395 {
+					t.Fatalf("seek=%v count=%d slider=%.0f, want 395s/4", eng.seek, eng.seeks, p.seekPos)
+				}
+				if p.canRecordPosition() || p.confirmedPosition() != 355*time.Second {
+					t.Fatalf("unconfirmed target became confirmed: rec=%t confirmed=%v", p.canRecordPosition(), p.confirmedPosition())
+				}
+				report(395)
+				s.teardownEngine(p)
+				if got := stored(); got != 395 {
+					t.Fatalf("stored=%.0f, want 395", got)
+				}
+			},
+		},
+		{
+			name: "reverse_and_return_to_prior_target",
+			run: func(t *testing.T, s *shell, _ *store.Store, p *playerState, eng *testVideoEngine, _ playback.HistoryRef, report func(int), stored func() float64) {
+				report(355)
+				s.nudgePlayback(p, -playerNudgeStep) // 345
+				s.nudgePlayback(p, -playerNudgeStep) // 335
+				s.nudgePlayback(p, playerNudgeStep)  // back to 345
+				if eng.seek != 345*time.Second {
+					t.Fatalf("seek=%v, want 345s", eng.seek)
+				}
+				report(335) // superseded
+				if p.canRecordPosition() || p.seekPos != 345 || p.confirmedPosition() != 355*time.Second {
+					t.Fatalf("stale 335 broke guard: rec=%t slider=%.0f confirmed=%v", p.canRecordPosition(), p.seekPos, p.confirmedPosition())
+				}
+				report(345)
+				s.teardownEngine(p)
+				if got := stored(); got != 345 {
+					t.Fatalf("stored=%.0f, want 345", got)
+				}
+			},
+		},
+		{
+			name: "exit_after_two_unconfirmed_drags_keeps_last_confirmed",
+			run: func(t *testing.T, s *shell, _ *store.Store, p *playerState, eng *testVideoEngine, _ playback.HistoryRef, report func(int), stored func() float64) {
+				report(120)
+				report(355)
+				p.seekPlayback(eng, 900*time.Second)
+				report(355)
+				p.seekPlayback(eng, 410*time.Second)
+				if p.canRecordPosition() || p.seekPos != 410 || p.confirmedPosition() != 355*time.Second || p.originalPosition() != 355 {
+					t.Fatalf("state mismatch: rec=%t slider=%.0f confirmed=%v orig=%.0f", p.canRecordPosition(), p.seekPos, p.confirmedPosition(), p.originalPosition())
+				}
+				s.teardownEngine(p)
+				if got := stored(); got != 355 {
+					t.Fatalf("stored=%.0f, want 355", got)
+				}
+			},
+		},
+		{
+			name: "drag_then_land_resumes_recording",
+			run: func(t *testing.T, s *shell, _ *store.Store, p *playerState, eng *testVideoEngine, _ playback.HistoryRef, report func(int), stored func() float64) {
+				report(355)
+				p.seekPlayback(eng, 900*time.Second)
+				report(355)
+				p.seekPlayback(eng, 410*time.Second)
+				report(410)
+				if !p.canRecordPosition() || p.originalPosition() != 410 {
+					t.Fatalf("recording did not resume after landing: rec=%t orig=%.0f", p.canRecordPosition(), p.originalPosition())
+				}
+				s.teardownEngine(p)
+				if got := stored(); got != 410 {
+					t.Fatalf("stored=%.0f, want 410", got)
+				}
+			},
+		},
+		{
+			name:     "exit_during_initial_resume_drag_writes_no_row",
+			startPos: 120,
+			run: func(t *testing.T, s *shell, st *store.Store, p *playerState, eng *testVideoEngine, _ playback.HistoryRef, report func(int), _ func() float64) {
+				report(0) // triggers initial resume seek to 120
+				if eng.seek != 120*time.Second {
+					t.Fatalf("initial resume=%v, want 120s", eng.seek)
+				}
+				p.seekPlayback(eng, 900*time.Second)
+				if p.hasConfirmedPosition() || p.canRecordPosition() {
+					t.Fatal("unconfirmed initial seek should not be recordable")
+				}
+				s.teardownEngine(p)
+				rows, err := st.ListHistory(store.HistoryKindSite, 0)
+				if err != nil || len(rows) != 0 {
+					t.Fatalf("expected no persisted row, got rows=%v err=%v", rows, err)
+				}
+			},
+		},
+		{
+			name: "short_drag_and_bounds_clamp",
+			run: func(t *testing.T, s *shell, st *store.Store, p *playerState, eng *testVideoEngine, _ playback.HistoryRef, report func(int), stored func() float64) {
+				report(355)
+				p.seekPlayback(eng, 354*time.Second)
+				report(355)
+				report(0)
+				report(354)
+				if p.seekPos != 354 || p.originalPosition() != 354 {
+					t.Fatalf("short drag failed: slider=%.0f orig=%.0f", p.seekPos, p.originalPosition())
+				}
+				report(1195)
+				s.nudgePlayback(p, playerNudgeStep)
+				if eng.seek != 1200*time.Second || p.seekPos != 1200 {
+					t.Fatalf("end clamp failed: seek=%v slider=%.0f", eng.seek, p.seekPos)
+				}
+				report(1200)
+				s.teardownEngine(p)
+				rows, err := st.ListHistory(store.HistoryKindSite, 0)
+				if err != nil || len(rows) != 1 || rows[0].Position != 1200 || rows[0].Duration != 1200 {
+					t.Fatalf("history=%v err=%v, want position=1200 duration=1200", rows, err)
+				}
+				if got := stored(); got != 0 {
+					t.Fatalf("completed episode resume=%.0f, want 0", got)
+				}
+			},
+		},
+		{
+			name: "rewind_to_zero_and_near_opening",
+			run: func(t *testing.T, s *shell, _ *store.Store, p *playerState, eng *testVideoEngine, _ playback.HistoryRef, report func(int), stored func() float64) {
+				report(355)
+				p.seekPlayback(eng, 0)
+				report(355)
+				if p.canRecordPosition() || p.confirmedPosition() != 355*time.Second || p.seekPos != 0 {
+					t.Fatalf("stale tick during seek-to-0: rec=%t confirmed=%v slider=%.0f", p.canRecordPosition(), p.confirmedPosition(), p.seekPos)
+				}
+				report(0)
+				if !p.canRecordPosition() || p.confirmedPosition() != 0 {
+					t.Fatalf("did not land at 0: rec=%t confirmed=%v", p.canRecordPosition(), p.confirmedPosition())
+				}
+				report(10)
+				s.nudgePlayback(p, -playerNudgeStep)
+				if eng.seek != 0 {
+					t.Fatalf("rewind from 10s got %v, want 0", eng.seek)
+				}
+				report(0)
+				s.teardownEngine(p)
+				if got := stored(); got != 0 {
+					t.Fatalf("stored=%.0f, want 0", got)
+				}
+			},
+		},
+		{
+			name: "unready_gap_preserves_seek_guard_and_display",
+			run: func(t *testing.T, s *shell, _ *store.Store, p *playerState, eng *testVideoEngine, _ playback.HistoryRef, report func(int), stored func() float64) {
+				report(355)
+				s.nudgePlayback(p, -playerNudgeStep)
+				eng.notify(videoplayer.State{}) // transient unready
+				if p.seekPos != 345 || !p.ads.clock.seekPending(p.ads.clock.now()) || p.confirmedPosition() != 355*time.Second {
+					t.Fatalf("unready lost seek state: slider=%.0f confirmed=%v", p.seekPos, p.confirmedPosition())
+				}
+				report(355)
+				report(0)
+				report(345)
+				s.teardownEngine(p)
+				if got := stored(); got != 345 {
+					t.Fatalf("stored=%.0f, want 345", got)
+				}
+			},
+		},
+		{
+			name: "keyframe_landing_then_immediate_clock_reset",
+			run: func(t *testing.T, s *shell, _ *store.Store, p *playerState, _ *testVideoEngine, _ playback.HistoryRef, report func(int), stored func() float64) {
+				report(355)
+				s.nudgePlayback(p, -playerNudgeStep) // 345
+				report(350)                          // keyframe landing
+				for sec := 0; sec <= 7; sec++ {
+					report(sec)
+				}
+				if p.seekPos != 357 || p.confirmedPosition() != 357*time.Second {
+					t.Fatalf("keyframe splice failed: slider=%.0f confirmed=%v", p.seekPos, p.confirmedPosition())
+				}
+				s.teardownEngine(p)
+				if got := stored(); got != 357 {
+					t.Fatalf("stored=%.0f, want 357", got)
+				}
+			},
+		},
+		{
+			name:    "filtered_cut_keeps_display_danmaku_and_original_consistent",
+			withCut: true,
+			run: func(t *testing.T, s *shell, _ *store.Store, p *playerState, eng *testVideoEngine, _ playback.HistoryRef, report func(int), stored func() float64) {
+				report(210) // playable 210 -> original 230
+				if p.originalPosition() != 230 {
+					t.Fatalf("orig=%.0f, want 230", p.originalPosition())
+				}
+				s.nudgePlayback(p, -playerNudgeStep) // playable 200 (orig 220)
+				s.nudgePlayback(p, playerNudgeStep)  // playable 210
+				s.nudgePlayback(p, playerNudgeStep)  // playable 220 (orig 240)
+				report(200)                          // stale prior target
+				if p.canRecordPosition() || p.seekPos != 220 || p.originalPosition() != 230 {
+					t.Fatalf("filtered pending leaked: rec=%t slider=%.0f orig=%.0f", p.canRecordPosition(), p.seekPos, p.originalPosition())
+				}
+				p.dmSiteTrack = true
+				dmPos, ok := p.danmakuTime(p.estimatedMediaPosition(p.ads.clock.now()))
+				if !ok || dmPos < 240*time.Second || dmPos > 242*time.Second {
+					t.Fatalf("danmaku time during pending seek = %v (ok=%t), want ~240s", dmPos, ok)
+				}
+				report(220)
+				if !p.canRecordPosition() || p.originalPosition() != 240 || eng.seek != 220*time.Second {
+					t.Fatalf("filtered landing mismatch: rec=%t orig=%.0f seek=%v", p.canRecordPosition(), p.originalPosition(), eng.seek)
+				}
+				s.teardownEngine(p)
+				if got := stored(); got != 240 {
+					t.Fatalf("stored=%.0f, want 240", got)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, st, p, eng, ref, report, stored := newPlayer(t, tc.startPos, tc.withCut)
+			tc.run(t, s, st, p, eng, ref, report, stored)
+		})
+	}
+}
+
+func TestPlayerLifecyclePendingSeekConsistency(t *testing.T) {
+	makeFilteredServer := func(t *testing.T) *httptest.Server {
+		t.Helper()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:10\n")
+			for i := 1; i <= 40; i++ {
+				if i == 21 {
+					fmt.Fprint(w, "#EXT-X-CUE-OUT:20\n#EXTINF:10,\ninsert/ad1.ts\n#EXTINF:10,\ninsert/ad2.ts\n#EXT-X-CUE-IN\n")
+				}
+				fmt.Fprintf(w, "#EXTINF:10,\nshow/ep%d.ts\n", i)
+			}
+			fmt.Fprint(w, "#EXT-X-ENDLIST\n")
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+
+	for _, mode := range []string{"bg_same_engine_pending", "bg_same_engine_expired", "bg_rebuilt_engine", "bg_after_landing"} {
+		t.Run(mode, func(t *testing.T) {
+			s, _ := testShellWithStore(t)
+			s.win = &mygo.Window{}
+			first, second := &testVideoEngine{}, &testVideoEngine{}
+			prevOpen := openPlayerVideo
+			t.Cleanup(func() { openPlayerVideo = prevOpen })
+			openPlayerVideo = func(_ *mygo.Window, _ string, _ bool, _ bool) (videoEngine, error) {
+				return second, nil
+			}
+			ref := playback.HistoryRef{Entry: testSiteEntry("fixture", "fixture"), VideoID: mode, Line: "cur", Episode: "ep1"}
+			p := &playerState{
+				opened:       &playback.Opened{SmartAdsEligible: true, URL: "http://127.0.0.1/fixture"},
+				openedReady:  true,
+				recorder:     s.playback.NewRecorder(ref),
+				releaseAwake: func() {},
+				startPos:     120,
+			}
+			s.player = p
+			s.attachEngine(p, first, true)
+			t.Cleanup(func() {
+				if p.player != nil {
+					s.teardownEngine(p)
+				}
+			})
+			report := func(e *testVideoEngine, sec int) {
+				e.notify(videoplayer.State{Ready: true, Playing: true, Duration: 1200 * time.Second, Position: time.Duration(sec) * time.Second})
+			}
+			report(first, 0)
+			report(first, 120)
+			report(first, 355)
+			s.nudgePlayback(p, playerNudgeStep) // 365
+			report(first, 355)                  // stale
+			if mode == "bg_after_landing" {
+				report(first, 365)
+			}
+			seeksBeforeBG := first.seeks
+			now := time.Now()
+			p.ads.clock.nowFn = func() time.Time { return now }
+			s.setPlaybackInactive(true)
+			storedAfterBG := s.playback.SiteEpisodePosition(0, ref.Entry.Site.Key, ref.VideoID, ref.Line, ref.Episode)
+			wantBGStore := 355.0
+			if mode == "bg_after_landing" {
+				wantBGStore = 365
+			}
+			if storedAfterBG != wantBGStore || p.startPos != 365 {
+				t.Fatalf("after bg: stored=%.0f (want %.0f), startPos=%.0f (want 365)", storedAfterBG, wantBGStore, p.startPos)
+			}
+			switch mode {
+			case "bg_same_engine_pending":
+				s.playbackForeground()
+				p.releaseAwake = func() {}
+				s.togglePlay(p)
+				if first.seeks != seeksBeforeBG {
+					t.Fatalf("pending same-engine resume duplicated seek: before=%d after=%d last=%v", seeksBeforeBG, first.seeks, first.seek)
+				}
+				report(first, 365)
+			case "bg_same_engine_expired":
+				now = now.Add(20 * time.Second)
+				s.playbackForeground()
+				p.releaseAwake = func() {}
+				s.togglePlay(p)
+				if first.seeks != seeksBeforeBG+1 || first.seek != 365*time.Second {
+					t.Fatalf("expired resume seek=%v count=%d (before %d), want 365s/%d", first.seek, first.seeks, seeksBeforeBG, seeksBeforeBG+1)
+				}
+				report(first, 365)
+			case "bg_rebuilt_engine":
+				first.notify(videoplayer.State{Error: "lost"})
+				s.playbackForeground()
+				if p.player != second {
+					t.Fatal("engine not rebuilt")
+				}
+				second.notify(videoplayer.State{Ready: true, Duration: 1200 * time.Second, Position: 0})
+				p.releaseAwake = func() {}
+				s.resumeInterruptedPlayback(p)
+				if second.seek != 365*time.Second || second.seeks != 1 {
+					t.Fatalf("rebuilt seek=%v count=%d, want 365s/1", second.seek, second.seeks)
+				}
+				report(second, 365)
+			case "bg_after_landing":
+				s.playbackForeground()
+				p.releaseAwake = func() {}
+				s.togglePlay(p)
+				if first.seeks != seeksBeforeBG {
+					t.Fatalf("landed resume sent extra seek: %v", first.seek)
+				}
+			}
+			s.teardownEngine(p)
+			if got := s.playback.SiteEpisodePosition(0, ref.Entry.Site.Key, ref.VideoID, ref.Line, ref.Episode); got != 365 {
+				t.Fatalf("final stored=%.0f, want 365", got)
+			}
+		})
+	}
+
+	for _, mode := range []string{"toggle_smart_ads", "restore_original", "switch_line", "switch_source", "failover", "close_player"} {
+		t.Run(mode, func(t *testing.T) {
+			up := makeFilteredServer(t)
+			s, _ := testShellWithStore(t)
+			s.win = &mygo.Window{}
+			entry := library.Entry{Site: config.Site{Key: "fixture", Kind: config.KindJSON, API: up.URL}}
+			o, err := s.playback.OpenEpisode(t.Context(), playback.EpisodeRequest{Platform: "ios", Entry: entry, Episode: catalog.Episode{ID: up.URL + "/v.m3u8"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			first, second := &testVideoEngine{}, &testVideoEngine{}
+			prevOpen := openPlayerVideo
+			t.Cleanup(func() { openPlayerVideo = prevOpen })
+			opens := 0
+			openPlayerVideo = func(_ *mygo.Window, _ string, _ bool, _ bool) (videoEngine, error) {
+				opens++
+				if opens == 1 {
+					return first, nil
+				}
+				return second, nil
+			}
+			ref := playback.HistoryRef{Entry: entry, VideoID: mode, Line: "lineA", Episode: "ep1"}
+			p := &playerState{
+				smartAds:       true,
+				startupTimeout: time.Hour,
+				releaseAwake:   func() {},
+				recorder:       s.playback.NewRecorder(ref),
+				sources:        []detailSource{{entry: entry, videoID: mode, label: "srcA"}, {entry: entry, videoID: mode + "-b", label: "srcB"}},
+				detail: catalog.Detail{Sources: []catalog.Source{
+					{Name: "lineA", Episodes: []catalog.Episode{{Name: "ep1"}, {Name: "ep2"}}},
+					{Name: "lineB", Episodes: []catalog.Episode{{Name: "ep1"}, {Name: "ep2"}}},
+				}},
+			}
+			s.player = p
+			if !s.applyOpenedEpisode(p, o, 0) {
+				t.Fatal(p.openErr)
+			}
+			res, err := http.Get(o.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = io.ReadAll(res.Body)
+			res.Body.Close()
+			first.notify(videoplayer.State{Ready: true, Playing: true, Duration: 400 * time.Second, Position: 0})
+			first.notify(videoplayer.State{Ready: true, Playing: true, Duration: 400 * time.Second, Position: 202 * time.Second})
+			if p.originalPosition() != 222 {
+				t.Fatalf("precondition orig=%.0f, want 222", p.originalPosition())
+			}
+			s.nudgePlayback(p, playerNudgeStep) // playable 212, original 232 (unconfirmed)
+			first.notify(videoplayer.State{Ready: true, Playing: true, Duration: 400 * time.Second, Position: 202 * time.Second})
+			if p.canRecordPosition() || p.originalPosition() != 222 {
+				t.Fatalf("precondition failed: rec=%t orig=%.0f", p.canRecordPosition(), p.originalPosition())
+			}
+			t.Cleanup(func() {
+				p.cancelStartupTimeout()
+				if p.cancel != nil {
+					p.cancel()
+				}
+				if p.player != nil {
+					s.teardownEngine(p)
+				}
+			})
+			switch mode {
+			case "toggle_smart_ads":
+				s.toggleSmartAds(p)
+				if p.startPos != 232 {
+					t.Fatalf("toggle startPos=%.0f, want 232", p.startPos)
+				}
+			case "restore_original":
+				if !s.restoreOriginal(p, nil, "原版") {
+					t.Fatal("restoreOriginal failed")
+				}
+				if p.startPos != 232 {
+					t.Fatalf("restore startPos=%.0f, want 232", p.startPos)
+				}
+				return
+			case "switch_line":
+				s.selectPlayerLine(p, 1)
+				if p.startPos != 212 || !p.contentStart || p.lineIdx != 1 {
+					t.Fatalf("switch_line startPos=%.0f contentStart=%t lineIdx=%d", p.startPos, p.contentStart, p.lineIdx)
+				}
+			case "switch_source":
+				keepPos := p.sourcePosition()
+				if keepPos != 212 {
+					t.Fatalf("sourcePosition=%.0f, want 212", keepPos)
+				}
+				s.teardownEngine(p)
+			case "failover":
+				p.autoFailover = true
+				if !s.handlePlaybackFailure(p, "超时", true, nil) {
+					t.Fatal("expected failover")
+				}
+				if p.startPos != 212 || !p.contentStart || p.lineIdx != 1 {
+					t.Fatalf("failover startPos=%.0f contentStart=%t lineIdx=%d", p.startPos, p.contentStart, p.lineIdx)
+				}
+			case "close_player":
+				s.closePlayer()
+			}
+			if got := s.playback.SiteEpisodePosition(0, entry.Site.Key, ref.VideoID, ref.Line, ref.Episode); got != 222 {
+				t.Fatalf("stored=%.0f, want confirmed 222", got)
+			}
+		})
+	}
+
+	t.Run("switch_episode_resets_seek_state_and_isolates_old_engine", func(t *testing.T) {
+		s, _ := testShellWithStore(t)
+		s.win = &mygo.Window{}
+		first, second := &testVideoEngine{}, &testVideoEngine{}
+		p := &playerState{
+			opened:         &playback.Opened{SmartAdsEligible: true},
+			startupTimeout: time.Hour,
+			releaseAwake:   func() {},
+			detail:         catalog.Detail{Sources: []catalog.Source{{Name: "line", Episodes: []catalog.Episode{{Name: "ep1"}, {Name: "ep2"}}}}},
+		}
+		s.player = p
+		s.attachEngine(p, first, true)
+		first.notify(videoplayer.State{Ready: true, Playing: true, Duration: 600 * time.Second, Position: 300 * time.Second})
+		s.nudgePlayback(p, playerNudgeStep)
+		s.switchPlayerEpisode(1)
+		if p.cancel != nil {
+			defer p.cancel()
+		}
+		p.cancelStartupTimeout()
+		if p.seekPos != 0 || p.epIdx != 1 {
+			t.Fatalf("after episode switch: seekPos=%.0f epIdx=%d", p.seekPos, p.epIdx)
+		}
+		p.releaseAwake = func() {}
+		s.attachEngine(p, second, true)
+		defer s.teardownEngine(p)
+		first.notify(videoplayer.State{Ready: true, Playing: true, Duration: 600 * time.Second, Position: 310 * time.Second})
+		if p.seekPos != 0 || p.vp.Position != 0 {
+			t.Fatalf("stale engine callback leaked into next episode: seekPos=%.0f vp=%v", p.seekPos, p.vp.Position)
+		}
+	})
+}
+
+func TestEpisodeClockRelativeAndSparseMatrix(t *testing.T) {
+	t.Run("offset_90_sparse_ticks_never_regress", func(t *testing.T) {
+		for _, gap := range []int{15, 30, 44, 45, 50, 60, 75} {
+			t.Run(fmt.Sprintf("gap_%d", gap), func(t *testing.T) {
+				s, _ := testShellWithStore(t)
+				s.win = &mygo.Window{}
+				eng := &testVideoEngine{}
+				ref := playback.HistoryRef{Entry: testSiteEntry("fixture", "fixture"), VideoID: fmt.Sprintf("sparse-%d", gap), Line: "cur", Episode: "ep1"}
+				p := &playerState{opened: &playback.Opened{SmartAdsEligible: true}, recorder: s.playback.NewRecorder(ref), releaseAwake: func() {}}
+				s.player = p
+				s.attachEngine(p, eng, true)
+				report := func(sec int) {
+					eng.notify(videoplayer.State{Ready: true, Playing: true, Duration: 1200 * time.Second, Position: time.Duration(sec) * time.Second})
+				}
+				report(90)
+				for sec := 0; sec <= 100; sec++ {
+					report(sec)
+				}
+				report(100 + gap)
+				want := float64(190 + gap)
+				if p.seekPos != want || p.originalPosition() != want {
+					t.Fatalf("raw 100->%d: slider=%.0f orig=%.0f, want %.0f", 100+gap, p.seekPos, p.originalPosition(), want)
+				}
+				s.teardownEngine(p)
+				if got := s.playback.SiteEpisodePosition(0, ref.Entry.Site.Key, ref.VideoID, ref.Line, ref.Episode); got != want {
+					t.Fatalf("stored=%.0f, want %.0f", got, want)
+				}
+			})
+		}
+	})
+
+	t.Run("elapsed_time_and_rate_explain_large_sparse_relative_jump", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			gap     time.Duration
+			elapsed time.Duration
+			rate    float64
+		}{
+			{"1x_95s", 95 * time.Second, 95 * time.Second, 1},
+			{"2x_100s", 100 * time.Second, 50 * time.Second, 2},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				now := time.Unix(1000, 0)
+				c := episodeClock{nowFn: func() time.Time { return now }}
+				prev := videoplayer.State{Ready: true, Playing: true, Duration: 1200 * time.Second, Position: 90 * time.Second}
+				report := func(raw time.Duration, dt time.Duration) clockObservation {
+					now = now.Add(dt)
+					st := prev
+					st.Position = raw
+					obs := c.observe(prev, st, now, tc.rate)
+					st.Position = obs.display
+					prev = st
+					return obs
+				}
+				for sec := 0; sec <= 100; sec++ {
+					report(time.Duration(sec)*time.Second, time.Second)
+				}
+				obs := report(100*time.Second+tc.gap, tc.elapsed)
+				want := 190*time.Second + tc.gap
+				if obs.display != want || c.offset != 90*time.Second {
+					t.Fatalf("got display=%v offset=%v, want %v offset=90s", obs.display, c.offset, want)
+				}
+			})
+		}
+	})
+
+	t.Run("duration_overflow_guard_recovers_main_clock", func(t *testing.T) {
+		now := time.Unix(2000, 0)
+		c := episodeClock{nowFn: func() time.Time { return now }}
+		prev := videoplayer.State{Ready: true, Playing: true, Duration: 260 * time.Second, Position: 90 * time.Second}
+		for sec := 0; sec <= 100; sec++ {
+			st := prev
+			st.Position = time.Duration(sec) * time.Second
+			obs := c.observe(prev, st, now, 1)
+			st.Position = obs.display
+			prev = st
+		}
+		st := prev
+		st.Position = 195 * time.Second
+		obs := c.observe(prev, st, now, 1)
+		if obs.display != 195*time.Second || c.offset != 0 {
+			t.Fatalf("duration overflow guard failed: display=%v offset=%v", obs.display, c.offset)
+		}
+	})
+
+	t.Run("offset_90_and_355_main_recovery_and_multi_reset", func(t *testing.T) {
+		for _, base := range []int{90, 355} {
+			for _, at := range []int{20, 60, 61, 75, 90, 150} {
+				var c episodeClock
+				st := videoplayer.State{Ready: true, Playing: true, Duration: 1200 * time.Second, Position: time.Duration(base) * time.Second}
+				report := func(n int) {
+					prev := st
+					st.Position = time.Duration(n) * time.Second
+					c.normalize(prev, &st)
+				}
+				for n := 0; n <= at; n++ {
+					report(n)
+				}
+				back := base + at - 3
+				report(back)
+				got := st.Position
+				report(back + 1)
+				if got != time.Duration(back)*time.Second || st.Position != time.Duration(back+1)*time.Second || c.offset != 0 {
+					t.Fatalf("base=%d at=%d: got %v,%v offset=%v", base, at, got, st.Position, c.offset)
+				}
+			}
+		}
+
+		s, _ := testShellWithStore(t)
+		s.win = &mygo.Window{}
+		eng := &testVideoEngine{}
+		ref := playback.HistoryRef{Entry: testSiteEntry("fixture", "fixture"), VideoID: "multi-reset", Line: "cur", Episode: "ep1"}
+		p := &playerState{opened: &playback.Opened{SmartAdsEligible: true}, recorder: s.playback.NewRecorder(ref), releaseAwake: func() {}}
+		s.player = p
+		s.attachEngine(p, eng, true)
+		report := func(sec int) {
+			eng.notify(videoplayer.State{Ready: true, Playing: true, Duration: 1200 * time.Second, Position: time.Duration(sec) * time.Second})
+		}
+		report(355)
+		for sec := 0; sec <= 100; sec++ {
+			report(sec)
+		}
+		for sec := 0; sec <= 100; sec++ {
+			report(sec)
+		}
+		for sec := 0; sec <= 10; sec++ {
+			report(sec)
+		}
+		if p.seekPos != 565 || p.originalPosition() != 565 {
+			t.Fatalf("multi-reset got slider=%.0f orig=%.0f, want 565", p.seekPos, p.originalPosition())
+		}
+		s.teardownEngine(p)
+		if got := s.playback.SiteEpisodePosition(0, ref.Entry.Site.Key, ref.VideoID, ref.Line, ref.Episode); got != 565 {
+			t.Fatalf("stored=%.0f, want 565", got)
+		}
+	})
+}
+
+func TestEpisodeClockDeterministicFuzzInvariants(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 2027))
+	plan := proxy.AdPlan{
+		Original: 1220 * time.Second,
+		Playable: 1200 * time.Second,
+		Cuts:     []proxy.AdCut{{Start: 200 * time.Second, End: 220 * time.Second, At: 200 * time.Second}},
+	}
+	for trial := range 200 {
+		s, st := testShellWithStore(t)
+		s.win = &mygo.Window{}
+		eng := &testVideoEngine{}
+		ref := playback.HistoryRef{Entry: testSiteEntry("fixture", "fixture"), VideoID: fmt.Sprintf("fuzz-%d", trial), Line: "cur", Episode: "ep1"}
+		p := &playerState{
+			opened:       &playback.Opened{SmartAdsEligible: true},
+			openedReady:  true,
+			recorder:     s.playback.NewRecorder(ref),
+			releaseAwake: func() {},
+			ads:          adPlayback{plan: plan},
+		}
+		s.player = p
+		s.attachEngine(p, eng, true)
+		now := time.Unix(5000, 0)
+		p.ads.clock.nowFn = func() time.Time { return now }
+
+		allowedOrig := map[float64]bool{}
+		var trace []string
+		hasConfirmed := false
+		lastConfirmed := time.Duration(0)
+		seeking := false
+		expectedTarget := time.Duration(0)
+		var originBeforeSeek time.Duration
+		var priorTargets []time.Duration
+		relativeMode := false
+
+		report := func(ready bool, sec int, label string) {
+			trace = append(trace, label)
+			prevConfirmed := p.confirmedPosition()
+			wasSeeking := p.ads.clock.seekPending(now)
+			eng.notify(videoplayer.State{Ready: ready, Playing: true, Duration: 1200 * time.Second, Position: time.Duration(sec) * time.Second})
+			if !ready {
+				if wasSeeking && p.seekPos != expectedTarget.Seconds() {
+					t.Fatalf("trial=%d unready clobbered display: got %.0f want %.0f trace=%v", trial, p.seekPos, expectedTarget.Seconds(), trace)
+				}
+				return
+			}
+			nowSeeking := p.ads.clock.seekPending(now)
+			if nowSeeking {
+				if p.canRecordPosition() {
+					t.Fatalf("trial=%d recordable while seeking trace=%v", trial, trace)
+				}
+				if hasConfirmed && p.vp.Position != lastConfirmed {
+					t.Fatalf("trial=%d vp.Position changed while seeking: got %v want %v trace=%v", trial, p.vp.Position, lastConfirmed, trace)
+				}
+				if p.originalPosition() != plan.ToOriginal(p.confirmedPosition()).Seconds() {
+					t.Fatalf("trial=%d originalPosition mismatch while seeking trace=%v", trial, trace)
+				}
+				seeking = true
+			} else {
+				cur := p.confirmedPosition()
+				if !wasSeeking && relativeMode && p.ads.clock.offset > 0 && cur < prevConfirmed {
+					t.Fatalf("trial=%d relative clock regressed: %v -> %v trace=%v", trial, prevConfirmed, cur, trace)
+				}
+				hasConfirmed = true
+				lastConfirmed = cur
+				allowedOrig[plan.ToOriginal(cur).Seconds()] = true
+				seeking = false
+				priorTargets = nil
+				relativeMode = p.ads.clock.offset > 0
+			}
+		}
+
+		// Start confirmed at a deterministic position.
+		startSec := 250 + rng.IntN(200)
+		report(true, startSec, fmt.Sprintf("init(%d)", startSec))
+
+		steps := 25 + rng.IntN(10)
+		for range steps {
+			now = now.Add(time.Second)
+			switch rng.IntN(10) {
+			case 0, 1:
+				delta := playerNudgeStep
+				if rng.IntN(2) == 0 {
+					delta = -playerNudgeStep
+				}
+				base := time.Duration(p.seekPos * float64(time.Second))
+				if seeking {
+					base = expectedTarget
+				}
+				want := p.playbackTarget(base + delta)
+				if !seeking {
+					originBeforeSeek = lastConfirmed
+				} else {
+					priorTargets = append(priorTargets, expectedTarget)
+				}
+				expectedTarget = want
+				seeking = true
+				trace = append(trace, fmt.Sprintf("nudge(%v->%v)", delta, want))
+				s.nudgePlayback(p, delta)
+				if eng.seek != want {
+					t.Fatalf("trial=%d nudge sent %v want %v trace=%v", trial, eng.seek, want, trace)
+				}
+			case 2:
+				target := time.Duration(rng.IntN(1201)) * time.Second
+				if !seeking {
+					originBeforeSeek = lastConfirmed
+				} else {
+					priorTargets = append(priorTargets, expectedTarget)
+				}
+				expectedTarget = target
+				seeking = true
+				trace = append(trace, fmt.Sprintf("seek(%v)", target))
+				p.seekPlayback(eng, target)
+			case 3:
+				if seeking {
+					report(true, int(originBeforeSeek.Seconds()), fmt.Sprintf("staleOrigin(%d)", int(originBeforeSeek.Seconds())))
+				}
+			case 4:
+				if seeking && len(priorTargets) > 0 {
+					pt := int(priorTargets[rng.IntN(len(priorTargets))].Seconds())
+					report(true, pt, fmt.Sprintf("stalePrior(%d)", pt))
+				}
+			case 5:
+				if seeking {
+					report(true, 0, "zero()")
+				}
+			case 6:
+				report(false, 0, "unready()")
+			case 7:
+				if seeking {
+					land := int(expectedTarget.Seconds())
+					report(true, land, fmt.Sprintf("land(%d)", land))
+				} else if p.ads.clock.offset > 0 {
+					nextRaw := min(1199, int(p.ads.clock.lastRaw.Seconds())+1+rng.IntN(40))
+					report(true, nextRaw, fmt.Sprintf("rel(%d)", nextRaw))
+				} else {
+					next := min(1199, int(lastConfirmed.Seconds())+1+rng.IntN(5))
+					report(true, next, fmt.Sprintf("tick(%d)", next))
+				}
+			case 8:
+				if seeking {
+					if off := rng.IntN(5) - 2; off != 0 {
+						kf := max(0, min(1200, int(expectedTarget.Seconds())+off))
+						report(true, kf, fmt.Sprintf("kf(%d)", kf))
+					}
+				} else {
+					if p.ads.clock.offset > 0 {
+						next := int(lastConfirmed.Seconds()) - 3
+						if next > 0 {
+							report(true, next, fmt.Sprintf("mainRecover(%d)", next))
+						}
+					}
+				}
+			case 9:
+				if !seeking && lastConfirmed >= 100*time.Second && p.ads.clock.offset == 0 {
+					report(true, 0, "spliceReset()")
+				}
+			}
+		}
+
+		// Verify persisted history after teardown.
+		s.teardownEngine(p)
+		rows, err := st.ListHistory(store.HistoryKindSite, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) > 0 {
+			saved := rows[0].Position
+			if !allowedOrig[saved] {
+				t.Fatalf("trial=%d saved unconfirmed position %.0f, allowed=%v trace=%v", trial, saved, allowedOrig, trace)
+			}
+			wantSaved := plan.ToOriginal(lastConfirmed).Seconds()
+			if saved != wantSaved {
+				t.Fatalf("trial=%d saved %.0f, want last confirmed %.0f trace=%v", trial, saved, wantSaved, trace)
+			}
+		}
+	}
 }

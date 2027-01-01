@@ -813,3 +813,202 @@ func TestSessionIncompleteAcceptedPlaylistDoesNotLock(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionPlaylistIntegrityMatrix(t *testing.T) {
+	t.Run("invalid_responses_return_502_without_locking_or_caching", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			status int
+			body   string
+			child  bool
+		}{
+			{"202_empty", http.StatusAccepted, "#EXTM3U\n#EXT-X-TARGETDURATION:10\n", false},
+			{"202_dangling_extinf", http.StatusAccepted, "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\n", false},
+			{"202_truncated_uri", http.StatusAccepted, "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\nshow/clip%2", false},
+			{"202_invalid_key_uri", http.StatusAccepted, "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-KEY:METHOD=AES-128,URI=\"key%2\"\n#EXTINF:10,\nshow/ep1.ts\n", false},
+			{"202_unclosed_key_quote", http.StatusAccepted, "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.key\n#EXTINF:10,\nshow/ep1.ts\n", false},
+			{"202_non_http_uri", http.StatusAccepted, "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\nftp://example.com/seg.ts\n", false},
+			{"200_dangling_extinf", http.StatusOK, "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\n", false},
+			{"200_dangling_before_endlist", http.StatusOK, "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\nshow/ep1.ts\n#EXTINF:10,\n#EXT-X-ENDLIST\n", false},
+			{"200_truncated_uri", http.StatusOK, "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\nshow/clip%2\n#EXT-X-ENDLIST\n", false},
+			{"200_master_no_variant", http.StatusOK, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\n", false},
+			{"200_multi_master_dangling", http.StatusOK, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=500000\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\n", false},
+			{"200_bad_map_uri", http.StatusOK, "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-MAP:URI=\"init%2\"\n#EXTINF:10,\nshow/ep1.ts\n#EXT-X-ENDLIST\n", false},
+			{"200_empty_key_uri", http.StatusOK, "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-KEY:METHOD=AES-128,URI=\"\"\n#EXTINF:10,\nshow/ep1.ts\n#EXT-X-ENDLIST\n", false},
+			{"200_oversize", http.StatusOK, "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\nshow/ep1.ts\n#" + strings.Repeat("x", playlistLimit) + "\n#EXT-X-ENDLIST\n", false},
+			{"203_master_no_variant", http.StatusNonAuthoritativeInfo, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\n", false},
+			{"203_dangling_extinf", http.StatusNonAuthoritativeInfo, "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\n", false},
+			{"200_valid_master_invalid_child", http.StatusOK, "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\n", true},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var hits atomic.Int32
+				up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+					if tc.child && r.URL.Path == "/resource" {
+						fmt.Fprint(w, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\n/child.m3u8\n")
+						return
+					}
+					if hits.Add(1) == 1 {
+						w.WriteHeader(tc.status)
+						if tc.name == "200_oversize" {
+							w.(http.Flusher).Flush()
+						}
+						fmt.Fprint(w, tc.body)
+						return
+					}
+					fmt.Fprint(w, markedVODFixture())
+				}))
+				defer up.Close()
+				p, err := StartSessions()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer p.Close()
+				id, u := p.RegisterSession(SessionConfig{URL: up.URL + "/resource", SmartAds: true})
+				get := func(uri string) *httptest.ResponseRecorder {
+					w := httptest.NewRecorder()
+					p.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, uri, nil))
+					return w
+				}
+				target := u
+				if tc.child {
+					master := get(u)
+					if master.Code != http.StatusOK {
+						t.Fatalf("master status=%d", master.Code)
+					}
+					links := fixtureURIs(master.Body.String())
+					if len(links) != 1 {
+						t.Fatalf("master links=%v", links)
+					}
+					target = links[0]
+				}
+				first := get(target)
+				_, early := p.AdPlan(id)
+				p.mu.RLock()
+				cached := len(p.playlists)
+				p.mu.RUnlock()
+				if first.Code != http.StatusBadGateway || early || cached != 0 {
+					t.Fatalf("first code=%d earlyDecided=%t cached=%d, want 502/false/0", first.Code, early, cached)
+				}
+				second := get(target)
+				plan, ready := p.AdPlan(id)
+				if second.Code != http.StatusOK || !ready || len(plan.Cuts) != 1 || len(fixtureURIs(second.Body.String())) != 40 {
+					t.Fatalf("retry code=%d ready=%t cuts=%d segs=%d, want 200/true/1/40", second.Code, ready, len(plan.Cuts), len(fixtureURIs(second.Body.String())))
+				}
+			})
+		}
+	})
+
+	t.Run("valid_hls_structures_stay_deliverable", func(t *testing.T) {
+		raw := markedVODFixture()
+		cases := []struct {
+			name      string
+			status    int
+			body      string
+			wantSegs  int
+			wantCuts  int
+			wantCache bool
+		}{
+			{"202_locks_original", http.StatusAccepted, raw, 42, 0, false},
+			{"200_filters", http.StatusOK, raw, 40, 1, false},
+			{"203_filters", http.StatusNonAuthoritativeInfo, raw, 40, 1, false},
+			{"live_no_endlist", http.StatusOK, strings.TrimSuffix(raw, endTag), 42, 0, false},
+			{
+				name:   "encrypted_map_byterange_query_and_data_key",
+				status: http.StatusOK,
+				body: "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:10\n" +
+					"#EXT-X-KEY:METHOD=AES-128,URI=\"data:application/octet-stream;base64,AAAA\"\n" +
+					"#EXT-X-MAP:URI=\"init.mp4?token=1\"\n" +
+					"#EXTINF:10,\n#EXT-X-BYTERANGE:1000@0\nhttps://cdn.example/seg.m4s?sig=abc\n" +
+					"#EXTINF:10,\nseg2.m4s?part=2\n#EXT-X-ENDLIST\n",
+				wantSegs:  2,
+				wantCuts:  0,
+				wantCache: true,
+			},
+			{
+				name:      "multi_variant_master",
+				status:    http.StatusOK,
+				body:      "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=500000\nlow.m3u8?q=1\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nhigh.m3u8?q=2\n",
+				wantSegs:  2,
+				wantCuts:  0,
+				wantCache: true,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+					if tc.status == http.StatusAccepted && r.Header.Get("X-Second") == "" {
+						w.WriteHeader(http.StatusAccepted)
+					} else {
+						w.WriteHeader(tc.status)
+					}
+					fmt.Fprint(w, tc.body)
+				}))
+				defer up.Close()
+				p, err := StartSessions()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer p.Close()
+				id, u := p.RegisterSession(SessionConfig{URL: up.URL + "/resource", SmartAds: true})
+				w := httptest.NewRecorder()
+				p.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, u, nil))
+				plan, ready := p.AdPlan(id)
+				segs := len(fixtureURIs(w.Body.String()))
+				p.mu.RLock()
+				cached := len(p.playlists)
+				p.mu.RUnlock()
+				if w.Code != http.StatusOK || !ready || segs != tc.wantSegs || len(plan.Cuts) != tc.wantCuts {
+					t.Fatalf("code=%d ready=%t segs=%d cuts=%d, want 200/true/%d/%d", w.Code, ready, segs, len(plan.Cuts), tc.wantSegs, tc.wantCuts)
+				}
+				if (cached > 0) != tc.wantCache {
+					t.Fatalf("cached=%d wantCache=%t", cached, tc.wantCache)
+				}
+				if tc.status == http.StatusAccepted {
+					w2 := httptest.NewRecorder()
+					req2 := httptest.NewRequestWithContext(t.Context(), http.MethodGet, u, nil)
+					req2.Header.Set("X-Second", "1")
+					p.ServeHTTP(w2, req2)
+					if w2.Code != http.StatusOK || len(fixtureURIs(w2.Body.String())) != 42 {
+						t.Fatalf("202 original did not stay locked: code=%d segs=%d", w2.Code, len(fixtureURIs(w2.Body.String())))
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("preview_and_206_probe_do_not_lock_session", func(t *testing.T) {
+		raw := markedVODFixture()
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			http.ServeContent(w, r, "resource", time.Time{}, strings.NewReader(raw))
+		}))
+		defer up.Close()
+		p, err := StartSessions()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.Close()
+		id, u := p.RegisterSession(SessionConfig{URL: up.URL + "/resource", SmartAds: true})
+		prev := httptest.NewRecorder()
+		p.ServeHTTP(prev, httptest.NewRequestWithContext(t.Context(), http.MethodGet, u+"?preview=1", nil))
+		if _, ready := p.AdPlan(id); prev.Code != http.StatusOK || ready {
+			t.Fatalf("preview locked session: code=%d ready=%t", prev.Code, ready)
+		}
+		probeReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, u, nil)
+		probeReq.Header.Set("Range", "bytes=64-127")
+		probe := httptest.NewRecorder()
+		p.ServeHTTP(probe, probeReq)
+		if _, ready := p.AdPlan(id); probe.Code != http.StatusPartialContent || ready {
+			t.Fatalf("206 probe locked session: code=%d ready=%t", probe.Code, ready)
+		}
+		full := httptest.NewRecorder()
+		p.ServeHTTP(full, httptest.NewRequestWithContext(t.Context(), http.MethodGet, u, nil))
+		plan, ready := p.AdPlan(id)
+		if full.Code != http.StatusOK || !ready || len(plan.Cuts) != 1 || len(fixtureURIs(full.Body.String())) != 40 {
+			t.Fatalf("final full fetch code=%d ready=%t cuts=%d segs=%d", full.Code, ready, len(plan.Cuts), len(fixtureURIs(full.Body.String())))
+		}
+	})
+}

@@ -4,14 +4,94 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 )
 
+func validPlaylistURI(base, ref string) bool {
+	if ref == "" || strings.ContainsAny(ref, " \t\r\n") {
+		return false
+	}
+	ru, err := url.Parse(ref)
+	if err != nil {
+		return false
+	}
+	resolved := ru
+	if !ru.IsAbs() {
+		bu, err := url.Parse(base)
+		if err != nil || bu.Scheme == "" || bu.Host == "" {
+			return false
+		}
+		resolved = bu.ResolveReference(ru)
+	}
+	return resolved.Host != "" && (resolved.Scheme == "http" || resolved.Scheme == "https")
+}
+
+func validTagURIs(base, line string) bool {
+	rest := line
+	for {
+		lower := strings.ToLower(rest)
+		idx := strings.Index(lower, "uri=")
+		if idx < 0 {
+			return true
+		}
+		if idx > 0 {
+			prev := rest[idx-1]
+			if prev != ',' && prev != ':' && prev != ' ' && prev != '\t' {
+				rest = rest[idx+4:]
+				continue
+			}
+		}
+		val := rest[idx+4:]
+		val = strings.TrimLeft(val, " \t")
+		if val == "" {
+			return false
+		}
+		if val[0] == '"' || val[0] == '\'' {
+			quote := val[0]
+			end := strings.IndexByte(val[1:], quote)
+			if end < 0 {
+				return false
+			}
+			ref := val[1 : 1+end]
+			ru, err := url.Parse(ref)
+			if ref == "" || err != nil {
+				return false
+			}
+			if ru.Scheme == "" || ru.Scheme == "http" || ru.Scheme == "https" {
+				if !validPlaylistURI(base, ref) {
+					return false
+				}
+			}
+			rest = val[1+end+1:]
+			continue
+		}
+		end := strings.IndexAny(val, ", \t")
+		ref := val
+		if end >= 0 {
+			ref = val[:end]
+			rest = val[end:]
+		} else {
+			rest = ""
+		}
+		ru, err := url.Parse(ref)
+		if ref == "" || err != nil {
+			return false
+		}
+		if ru.Scheme == "" || ru.Scheme == "http" || ru.Scheme == "https" {
+			if !validPlaylistURI(base, ref) {
+				return false
+			}
+		}
+	}
+}
+
 // playablePlaylist checks that a playlist begins with #EXTM3U, contains at
-// least one media or variant URI, and has no dangling #EXTINF/#EXT-X-STREAM-INF.
-func playablePlaylist(raw string) bool {
+// least one syntactically valid media or variant URI, has valid tag URIs, and
+// has no dangling #EXTINF or #EXT-X-STREAM-INF entries.
+func playablePlaylist(raw, base string) bool {
 	sawHeader := false
 	expectURI := false
 	uris := 0
@@ -28,13 +108,29 @@ func playablePlaylist(raw string) bool {
 			continue
 		}
 		if strings.HasPrefix(trim, "#") {
-			if strings.HasPrefix(trim, "#EXTINF:") || strings.HasPrefix(trim, "#EXT-X-STREAM-INF:") {
+			switch {
+			case trim == "#EXTINF" || strings.HasPrefix(trim, "#EXTINF:") ||
+				trim == "#EXT-X-STREAM-INF" || strings.HasPrefix(trim, "#EXT-X-STREAM-INF:"):
 				if expectURI {
 					return false
 				}
 				expectURI = true
+			case trim == "#EXT-X-ENDLIST":
+				if expectURI {
+					return false
+				}
+			case strings.HasPrefix(trim, "#EXT-X-KEY:") ||
+				strings.HasPrefix(trim, "#EXT-X-MAP:") ||
+				strings.HasPrefix(trim, "#EXT-X-MEDIA:") ||
+				strings.HasPrefix(trim, "#EXT-X-I-FRAME-STREAM-INF:"):
+				if !validTagURIs(base, trim) {
+					return false
+				}
 			}
 			continue
+		}
+		if !validPlaylistURI(base, trim) {
+			return false
 		}
 		uris++
 		expectURI = false
@@ -115,6 +211,7 @@ type playlistRequest struct {
 	revision   uint64
 	session    *proxySession
 	child      bool
+	scoped     bool // Lifetime/Spider sandboxed playlist neutralized by wrapSub
 	probe      bool // unknown root Range, defer discovery until response headers or prefix
 	gate       chan struct{}
 }
@@ -259,25 +356,24 @@ func (r *playlistRequest) directMedia(complete, leadingRange bool) {
 	r.release()
 }
 
-func (r *playlistRequest) rewrite(ctx context.Context, base string, body []byte, wrap func(string) string, complete bool) string {
+func (r *playlistRequest) rewrite(ctx context.Context, base, raw string, wrap func(string) string, complete bool) string {
 	s := r.session
 	if s == nil || !s.ads.enabled {
-		return rewriteM3U8(string(body), base, wrap)
+		return rewriteM3U8(raw, base, wrap)
 	}
 	s.mu.RLock()
 	decided := s.ads.decided
 	s.mu.RUnlock()
 	if decided {
-		return rewriteM3U8(string(body), base, wrap)
+		return rewriteM3U8(raw, base, wrap)
 	}
 	if !complete {
-		// Once a playable original playlist has been handed to the player on a
-		// formal request, lock this session to the original timeline without
+		// Once a validated original playlist is ready to hand to the player on
+		// a formal request, lock this session to the original timeline without
 		// filtering or caching it as a complete 200/203 representation.
 		r.key = ""
-		raw := string(body)
 		output := rewriteM3U8(raw, base, wrap)
-		if ctx.Err() == nil && playablePlaylist(raw) {
+		if ctx.Err() == nil {
 			s.mu.Lock()
 			select {
 			case <-s.removed:
@@ -290,7 +386,6 @@ func (r *playlistRequest) rewrite(ctx context.Context, base string, body []byte,
 		}
 		return output
 	}
-	raw := string(body)
 	var variant string
 	if !r.child {
 		variant = singleVariant(raw, base)

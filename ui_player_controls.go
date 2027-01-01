@@ -98,13 +98,14 @@ func (s *shell) setPlaybackInactive(inactive bool) {
 		s.pip.active = false
 		s.stopPiPFrames()
 		s.configurePiP(nil)
-		if p.canRecordPosition() {
-			p.startPos = p.originalPosition()
+		if p.hasConfirmedPosition() && p.recorder != nil {
+			p.recorder.Finish(p.originalPosition(), p.originalDuration(), p.vp.Ended)
+		}
+		if carry, ok := p.resumeCarryPosition(); ok {
 			if p.vp.Ended {
 				p.startPos = 0
-			}
-			if p.recorder != nil {
-				p.recorder.Finish(p.originalPosition(), p.originalDuration(), p.vp.Ended)
+			} else {
+				p.startPos = p.ads.plan.ToOriginal(carry).Seconds()
 			}
 		}
 		p.backgroundPaused = true

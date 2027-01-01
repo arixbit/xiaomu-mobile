@@ -43,7 +43,7 @@ func (p *playerState) syncAdPlan() bool {
 }
 
 func (p *playerState) originalPosition() float64 {
-	return p.ads.plan.ToOriginal(p.vp.Position).Seconds()
+	return p.ads.plan.ToOriginal(p.confirmedPosition()).Seconds()
 }
 
 func (p *playerState) originalDuration() float64 {
@@ -58,8 +58,8 @@ func (p *playerState) resumePosition() time.Duration {
 }
 
 func (p *playerState) sourcePosition() float64 {
-	pos := p.vp.Position
-	if !p.canRecordPosition() {
+	pos, ok := p.resumeCarryPosition()
+	if !ok {
 		if p.contentStart {
 			return p.startPos
 		}
@@ -72,16 +72,17 @@ func (p *playerState) noteAdSkip(now time.Time) bool {
 	if !p.canRecordPosition() {
 		return false
 	}
+	pos := p.confirmedPosition()
 	changed := false
 	for i, c := range p.ads.plan.Cuts {
-		if c.At > p.vp.Position && !p.vp.Ended {
+		if c.At > pos && !p.vp.Ended {
 			break
 		}
 		if i < p.ads.noticed {
 			continue
 		}
 		p.ads.noticed = i + 1
-		if p.vp.Position-c.At > 4*time.Second {
+		if pos-c.At > 4*time.Second {
 			continue
 		}
 		p.skipNotice = &skipNoticeState{
@@ -188,8 +189,8 @@ func (s *shell) restoreOriginal(p *playerState, replay *float64, message string)
 	}
 	if replay != nil {
 		p.startPos = *replay
-	} else if p.canRecordPosition() {
-		p.startPos = p.originalPosition()
+	} else if carry, ok := p.resumeCarryPosition(); ok {
+		p.startPos = p.ads.plan.ToOriginal(carry).Seconds()
 	}
 	p.skipIntroDone = true
 	outroStart := p.ads.plan.Original.Seconds() - p.skipMarker.OutroSec
@@ -216,6 +217,9 @@ func (s *shell) restoreOriginal(p *playerState, replay *float64, message string)
 	} else if p.player != nil {
 		p.player.Destroy()
 		p.player = nil
+	}
+	if p.recorder != nil && p.hasConfirmedPosition() {
+		p.recorder.Finish(p.originalPosition(), p.originalDuration(), p.vp.Ended)
 	}
 	p.closeOpened()
 	p.ads = adPlayback{restored: p.ads.plan, startPaused: paused}
@@ -257,8 +261,8 @@ func (s *shell) toggleSmartAds(p *playerState) {
 	}
 	if p.opening && !p.live && p.mediaSession == nil || p.ads.pending || on && p.opened != nil && p.opened.SmartAdsEligible {
 		start := p.startPos
-		if p.canRecordPosition() {
-			start = p.originalPosition()
+		if carry, ok := p.resumeCarryPosition(); ok {
+			start = p.ads.plan.ToOriginal(carry).Seconds()
 		}
 		p.ads.startPaused = p.pausedForAdSwitch()
 		s.teardownEngine(p)
@@ -287,28 +291,84 @@ func (p *playerState) usesEpisodeClock() bool {
 	return p.opened != nil && p.opened.SmartAdsEligible && !p.live
 }
 
+func (p *playerState) hasConfirmedPosition() bool {
+	if p.ads.pending || p.vp.Error != "" || p.resumeTarget > 0 || p.needsResumeSeek() {
+		return false
+	}
+	if p.usesEpisodeClock() {
+		if p.ads.clock.hasConfirmed {
+			return true
+		}
+		return p.vp.Ready && !p.ads.clock.seekPending(p.ads.clock.now())
+	}
+	return p.vp.Ready
+}
+
+func (p *playerState) confirmedPosition() time.Duration {
+	if p.usesEpisodeClock() && p.ads.clock.hasConfirmed {
+		return p.ads.clock.confirmed
+	}
+	return p.vp.Position
+}
+
+func (p *playerState) resumeCarryPosition() (time.Duration, bool) {
+	if p.usesEpisodeClock() && !p.ads.pending && p.vp.Error == "" && p.ads.clock.seekPending(p.ads.clock.now()) {
+		return p.ads.clock.seekTarget, true
+	}
+	if p.hasConfirmedPosition() {
+		return p.confirmedPosition(), true
+	}
+	return 0, false
+}
+
+const maxPriorSeekTargets = 16
+
+type clockObservation struct {
+	display      time.Duration
+	confirmed    time.Duration
+	hasConfirmed bool
+	seeking      bool
+	landed       bool
+}
+
 // A discontinuity may temporarily restart the decoder clock at zero.
-// Keep one episode clock for the slider, gestures and recorder, even
-// when filtering is off. Never send a corrective seek to the decoder.
+// Keep one episode clock that separates raw decoder reports, the last
+// confirmed playback position, pending user seek targets, and UI display.
+// Never send a corrective seek to the decoder.
 type episodeClock struct {
-	offset     time.Duration
-	lastRaw    time.Duration
-	lastPos    time.Duration
-	hasLastPos bool
-	seekFrom   time.Duration
-	seekTarget time.Duration
-	seekUntil  time.Time
-	hasFrom    bool
-	sawZero    bool
-	holding    bool
+	nowFn func() time.Time
+
+	offset       time.Duration
+	lastRaw      time.Duration
+	lastRawAt    time.Time
+	confirmed    time.Duration
+	hasConfirmed bool
+
+	seekOrigin   time.Duration
+	hasOrigin    bool
+	seekTarget   time.Duration
+	seekUntil    time.Time
+	priorTargets []time.Duration
+	sawZero      bool
+	seekZeroRaw  time.Duration
+	holding      bool
+}
+
+func (c *episodeClock) now() time.Time {
+	if c.nowFn != nil {
+		return c.nowFn()
+	}
+	return time.Now()
 }
 
 func (c *episodeClock) clearSeek() {
-	c.seekFrom = 0
+	c.seekOrigin = 0
+	c.hasOrigin = false
 	c.seekTarget = 0
 	c.seekUntil = time.Time{}
-	c.hasFrom = false
+	c.priorTargets = nil
 	c.sawZero = false
+	c.seekZeroRaw = 0
 	c.holding = false
 }
 
@@ -316,147 +376,262 @@ func (c *episodeClock) seekPending(now time.Time) bool {
 	return !c.seekUntil.IsZero() && now.Before(c.seekUntil)
 }
 
+func (c *episodeClock) extendSeek(now time.Time) {
+	if c.seekPending(now) {
+		c.seekUntil = now.Add(15 * time.Second)
+	}
+}
+
 func (c *episodeClock) seek(target time.Duration) {
-	c.seekAt(c.lastPos, c.hasLastPos, target)
+	c.seekAt(c.confirmed, c.hasConfirmed, target)
+}
+
+func appendPriorTarget(priors []time.Duration, superseded, next time.Duration) []time.Duration {
+	out := priors[:0]
+	for _, p := range priors {
+		if p != next && p != superseded {
+			out = append(out, p)
+		}
+	}
+	if superseded != next {
+		out = append(out, superseded)
+	}
+	if len(out) > maxPriorSeekTargets {
+		out = append([]time.Duration(nil), out[len(out)-maxPriorSeekTargets:]...)
+	}
+	return out
 }
 
 func (c *episodeClock) seekAt(from time.Duration, hasFrom bool, target time.Duration) {
-	now := time.Now()
-	if c.seekPending(now) && c.hasFrom {
-		// Preserve the original pre-seek stream origin across consecutive nudges.
-		from, hasFrom = c.seekFrom, true
+	now := c.now()
+	var origin time.Duration
+	var hasOrigin bool
+	var priors []time.Duration
+	if c.seekPending(now) {
+		origin, hasOrigin = c.seekOrigin, c.hasOrigin
+		priors = appendPriorTarget(c.priorTargets, c.seekTarget, target)
+	} else {
+		if c.hasConfirmed {
+			origin, hasOrigin = c.confirmed, true
+		} else if hasFrom {
+			origin, hasOrigin = from, true
+		}
+		if c.offset > 0 && c.lastRaw != target {
+			priors = appendPriorTarget(nil, c.lastRaw, target)
+		}
 	}
-	*c = episodeClock{
-		lastPos:    from,
-		hasLastPos: hasFrom,
-		seekFrom:   from,
-		hasFrom:    hasFrom,
-		seekTarget: target,
-		seekUntil:  now.Add(15 * time.Second),
-	}
+	c.offset = 0
+	c.lastRaw = 0
+	c.lastRawAt = time.Time{}
+	c.seekOrigin = origin
+	c.hasOrigin = hasOrigin
+	c.seekTarget = target
+	c.seekUntil = now.Add(15 * time.Second)
+	c.priorTargets = priors
+	c.sawZero = false
+	c.seekZeroRaw = 0
+	c.holding = false
 }
 
 func (c *episodeClock) isStaleSeekPos(pos time.Duration) bool {
-	if !c.hasFrom || c.seekTarget == c.seekFrom {
-		return false
+	distTarget := (pos - c.seekTarget).Abs()
+	if c.hasOrigin && c.seekTarget != c.seekOrigin {
+		if c.seekTarget < c.seekOrigin {
+			margin := min(2*time.Second, (c.seekOrigin-c.seekTarget)/2)
+			if pos >= c.seekOrigin-margin {
+				return true
+			}
+		} else {
+			back := min(2*time.Second, (c.seekTarget-c.seekOrigin)/2)
+			fwd := min(4*time.Second, (c.seekTarget-c.seekOrigin)/2)
+			if pos >= c.seekOrigin-back && pos <= c.seekOrigin+fwd {
+				return true
+			}
+		}
 	}
-	if c.seekTarget < c.seekFrom {
-		margin := min(2*time.Second, (c.seekFrom-c.seekTarget)/2)
-		return pos >= c.seekFrom-margin
+	for _, prior := range c.priorTargets {
+		if prior != c.seekTarget && (pos-prior).Abs() <= distTarget {
+			return true
+		}
 	}
-	margin := min(3*time.Second, (c.seekTarget-c.seekFrom)/2)
-	return pos >= c.seekFrom-margin && pos <= c.seekFrom+margin
+	return false
 }
 
-func (c *episodeClock) normalize(prev videoplayer.State, st *videoplayer.State) {
+func (c *episodeClock) isMainClockRecovery(raw, duration time.Duration, now time.Time, rate float64, playing bool) bool {
+	if c.offset <= 0 || raw <= c.lastRaw || raw < c.offset-2*time.Second {
+		return false
+	}
+	curPos := c.offset + c.lastRaw
+	jump := raw - c.lastRaw
+	if playing && !c.lastRawAt.IsZero() && now.After(c.lastRawAt) {
+		if rate <= 0 {
+			rate = 1
+		}
+		expected := time.Duration(float64(now.Sub(c.lastRawAt)) * rate)
+		if expected >= 5*time.Second {
+			errRel := (jump - expected).Abs()
+			errMain := (raw - (curPos + expected)).Abs()
+			if errRel <= errMain && errRel <= max(10*time.Second, expected/4) {
+				return false
+			}
+		}
+	}
+	if duration > 0 && c.offset+raw > duration+5*time.Second && raw <= duration && curPos-raw <= min(30*time.Second, c.offset/2) {
+		return true
+	}
+	back := curPos - raw
+	if back <= 10*time.Second {
+		return jump >= c.offset-10*time.Second
+	}
+	maxEarlyBack := min(25*time.Second, c.offset/4)
+	return c.lastRaw <= 30*time.Second && back <= maxEarlyBack && jump >= c.offset-maxEarlyBack
+}
+
+func (c *episodeClock) confirm(raw, pos time.Duration, now time.Time) {
+	c.lastRaw = raw
+	c.lastRawAt = now
+	c.confirmed = pos
+	c.hasConfirmed = true
+}
+
+func (c *episodeClock) observe(prev, st videoplayer.State, now time.Time, rate float64) clockObservation {
 	if !st.Ready || st.Error != "" || st.Ended || st.Duration <= 0 {
 		c.offset = 0
 		c.lastRaw = 0
+		c.lastRawAt = time.Time{}
 		c.sawZero = false
+		c.seekZeroRaw = 0
 		c.holding = false
-		if st.Error != "" || st.Ended {
+		if st.Error != "" {
 			c.clearSeek()
-			c.lastPos = 0
-			c.hasLastPos = false
+			c.confirmed = 0
+			c.hasConfirmed = false
+			return clockObservation{display: st.Position}
 		}
-		return
-	}
-	now := time.Now()
-	// A seek can report unready, the old position, then zero, then the target.
-	// Hold the requested seek target until a real landing or relative reset arrives,
-	// while letting an intentional rewind to the opening seconds through immediately.
-	if c.seekPending(now) {
-		if !c.hasFrom && prev.Ready {
-			c.seekFrom = prev.Position
-			c.hasFrom = true
-		}
-		if c.seekTarget < 15*time.Second {
-			c.holding = false
-			c.lastRaw = st.Position
-			c.lastPos = st.Position
-			c.hasLastPos = true
-			if (st.Position-c.seekTarget).Abs() <= 2*time.Second || st.Position <= 5*time.Second {
-				c.clearSeek()
+		if st.Ended {
+			c.clearSeek()
+			pos := st.Position
+			if pos <= 0 && st.Duration > 0 {
+				pos = st.Duration
 			}
-			return
+			c.confirmed = pos
+			c.hasConfirmed = st.Ready
+			return clockObservation{display: pos, confirmed: pos, hasConfirmed: c.hasConfirmed}
 		}
-		tol := min(10*time.Second, max(2*time.Second, c.seekTarget-6*time.Second))
-		distTarget := (st.Position - c.seekTarget).Abs()
-		if st.Position > 5*time.Second && distTarget <= tol && !c.isStaleSeekPos(st.Position) {
-			c.clearSeek()
-			c.lastRaw = st.Position
-			c.lastPos = st.Position
-			c.hasLastPos = true
-			return
-		}
-		if st.Position <= 5*time.Second {
-			c.sawZero = true
-			c.lastRaw = st.Position
+		if c.seekPending(now) {
 			c.holding = true
-			st.Position = min(st.Duration, c.seekTarget)
-			return
+			disp := c.seekTarget
+			if st.Duration > 0 {
+				disp = min(st.Duration, disp)
+			}
+			return clockObservation{display: disp, confirmed: c.confirmed, hasConfirmed: c.hasConfirmed, seeking: true}
 		}
-		if c.sawZero && c.seekTarget >= 90*time.Second && st.Position > c.lastRaw && st.Position-c.lastRaw <= 5*time.Second && st.Position < 15*time.Second {
+		return clockObservation{display: st.Position, confirmed: c.confirmed, hasConfirmed: c.hasConfirmed}
+	}
+
+	// A seek can report unready, stale positions, superseded targets, zero,
+	// then the real landing. Hold the requested target for UI display while
+	// keeping confirmed equal to the last reliable decoder position.
+	if c.seekPending(now) {
+		if !c.hasOrigin && prev.Ready && !prev.Ended {
+			c.seekOrigin = prev.Position
+			c.hasOrigin = true
+			if !c.hasConfirmed {
+				c.confirmed = prev.Position
+				c.hasConfirmed = true
+			}
+		}
+		targetDisplay := min(st.Duration, c.seekTarget)
+		raw := st.Position
+		if c.seekTarget < 15*time.Second {
+			if !c.isStaleSeekPos(raw) && (raw <= 5*time.Second || (raw-c.seekTarget).Abs() <= max(2*time.Second, min(5*time.Second, c.seekTarget)) || raw < 15*time.Second) {
+				c.clearSeek()
+				c.confirm(raw, raw, now)
+				return clockObservation{display: raw, confirmed: raw, hasConfirmed: true, landed: true}
+			}
+			c.holding = true
+			return clockObservation{display: targetDisplay, confirmed: c.confirmed, hasConfirmed: c.hasConfirmed, seeking: true}
+		}
+		if raw <= 5*time.Second {
+			c.sawZero = true
+			c.seekZeroRaw = raw
+			c.lastRaw = raw
+			c.lastRawAt = now
+			c.holding = true
+			return clockObservation{display: targetDisplay, confirmed: c.confirmed, hasConfirmed: c.hasConfirmed, seeking: true}
+		}
+		if c.sawZero && c.seekTarget >= 90*time.Second && raw > c.seekZeroRaw && raw-c.seekZeroRaw <= 5*time.Second && raw < 15*time.Second {
 			target := c.seekTarget
 			c.clearSeek()
 			c.offset = target
-			c.lastRaw = st.Position
-			st.Position = min(st.Duration, c.offset+st.Position)
-			c.lastPos = st.Position
-			c.hasLastPos = true
-			return
+			pos := min(st.Duration, c.offset+raw)
+			c.confirm(raw, pos, now)
+			return clockObservation{display: pos, confirmed: pos, hasConfirmed: true, landed: true}
 		}
-		if !c.isStaleSeekPos(st.Position) && st.Position >= 15*time.Second &&
-			(!c.hasFrom || c.seekTarget == c.seekFrom || distTarget < (st.Position-c.seekFrom).Abs()) {
-			c.clearSeek()
-			c.lastRaw = st.Position
-			c.lastPos = st.Position
-			c.hasLastPos = true
-			return
+		if !c.isStaleSeekPos(raw) {
+			tol := min(10*time.Second, max(2*time.Second, c.seekTarget-6*time.Second))
+			distTarget := (raw - c.seekTarget).Abs()
+			landed := distTarget <= tol
+			if !landed && raw >= 15*time.Second {
+				closerThanOrigin := !c.hasOrigin || c.seekTarget == c.seekOrigin || distTarget < (raw-c.seekOrigin).Abs()
+				if raw >= c.seekTarget && closerThanOrigin {
+					landed = true
+				} else if raw < c.seekTarget && c.seekTarget-raw <= 30*time.Second && closerThanOrigin && (!c.hasOrigin || c.seekTarget != c.seekOrigin) {
+					landed = true
+				}
+			}
+			if landed {
+				c.clearSeek()
+				c.confirm(raw, raw, now)
+				return clockObservation{display: raw, confirmed: raw, hasConfirmed: true, landed: true}
+			}
 		}
 		c.holding = true
-		st.Position = min(st.Duration, c.seekTarget)
-		return
+		return clockObservation{display: targetDisplay, confirmed: c.confirmed, hasConfirmed: c.hasConfirmed, seeking: true}
 	}
 	if !c.seekUntil.IsZero() {
 		c.clearSeek()
 	}
 
-	// A relative clock may run for the rest of the episode. Drop the offset
-	// when the decoder jumps forward across the offset back onto the main
-	// episode timeline (nearest-timeline invariant), not on sparse relative ticks.
+	raw := st.Position
+	prevPos := prev.Position
+	if c.hasConfirmed {
+		prevPos = c.confirmed
+	}
 	if c.offset > 0 {
-		if st.Position-c.lastRaw >= c.offset/2 && st.Position >= c.offset-2*time.Second {
+		if c.isMainClockRecovery(raw, st.Duration, now, rate, prev.Playing && st.Playing) {
 			c.offset = 0
-			c.lastRaw = st.Position
-			c.lastPos = st.Position
-			c.hasLastPos = true
-			return
+			c.confirm(raw, raw, now)
+			return clockObservation{display: raw, confirmed: raw, hasConfirmed: true}
 		}
-		if prev.Ready && !prev.Ended && prev.Duration == st.Duration && c.lastRaw >= 90*time.Second && st.Position <= 5*time.Second {
-			c.offset = prev.Position
-			c.lastRaw = st.Position
-			st.Position = min(st.Duration, c.offset+st.Position)
-			c.lastPos = st.Position
-			c.hasLastPos = true
-			return
+		if prev.Ready && !prev.Ended && prev.Duration == st.Duration && c.lastRaw >= 90*time.Second && raw <= 5*time.Second {
+			c.offset = min(st.Duration, c.offset+c.lastRaw)
+			pos := min(st.Duration, c.offset+raw)
+			c.confirm(raw, pos, now)
+			return clockObservation{display: pos, confirmed: pos, hasConfirmed: true}
 		}
-		c.lastRaw = st.Position
-		st.Position = min(st.Duration, c.offset+st.Position)
-		c.lastPos = st.Position
-		c.hasLastPos = true
-		return
+		pos := min(st.Duration, c.offset+raw)
+		c.confirm(raw, pos, now)
+		return clockObservation{display: pos, confirmed: pos, hasConfirmed: true}
 	}
 	if prev.Ready && !prev.Ended && prev.Duration == st.Duration &&
-		prev.Position >= 90*time.Second && st.Position <= 5*time.Second {
-		c.offset = prev.Position
-		c.lastRaw = st.Position
-		st.Position = min(st.Duration, c.offset+st.Position)
-		c.lastPos = st.Position
-		c.hasLastPos = true
+		prevPos >= 90*time.Second && raw <= 5*time.Second {
+		c.offset = prevPos
+		pos := min(st.Duration, c.offset+raw)
+		c.confirm(raw, pos, now)
+		return clockObservation{display: pos, confirmed: pos, hasConfirmed: true}
+	}
+	c.confirm(raw, raw, now)
+	return clockObservation{display: raw, confirmed: raw, hasConfirmed: true}
+}
+
+func (c *episodeClock) normalize(prev videoplayer.State, st *videoplayer.State) {
+	obs := c.observe(prev, *st, c.now(), 1)
+	if !st.Ready || st.Error != "" || st.Ended || st.Duration <= 0 {
 		return
 	}
-	c.lastRaw = st.Position
-	c.lastPos = st.Position
-	c.hasLastPos = true
+	if obs.seeking && c.seekTarget < 15*time.Second {
+		return
+	}
+	st.Position = obs.display
 }

@@ -349,6 +349,12 @@ func (s *shell) openEpisode(p *playerState, keepStartPosition bool) {
 	p.seeked = false
 	p.resumeTarget = 0
 	p.vp = videoplayer.State{}
+	if !keepStartPosition {
+		p.seekPos = 0
+		if p.seekValue != nil && !p.seekDragging {
+			p.seekValue.Set(0)
+		}
+	}
 	s.resetEpisodeDanmaku(p)
 	var req playback.EpisodeRequest
 	var siteVideoID string
@@ -581,18 +587,33 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 			}
 			player.Pause()
 		}
-		wasHolding := p.ads.clock.holding
-		if p.usesEpisodeClock() {
-			p.ads.clock.normalize(p.vp, &st)
+		useClock := p.usesEpisodeClock()
+		now := time.Now()
+		if useClock {
+			now = p.ads.clock.now()
 		}
-		if p.vp == st && wasHolding == p.ads.clock.holding {
+		hadConfirmed := useClock && p.ads.clock.hasConfirmed
+		wasSeeking := useClock && p.ads.clock.seekPending(now)
+		wasHolding := p.ads.clock.holding
+		var obs clockObservation
+		if useClock {
+			obs = p.ads.clock.observe(p.vp, st, now, p.effectivePlaybackRate())
+			// Never copy an unconfirmed seek target into st.Position / p.vp.Position.
+			if obs.seeking {
+				if obs.hasConfirmed {
+					st.Position = obs.confirmed
+				}
+			} else if st.Ready && st.Error == "" && !st.Ended && st.Duration > 0 {
+				st.Position = obs.display
+			}
+		}
+		if p.vp == st && wasHolding == p.ads.clock.holding && wasSeeking == obs.seeking && (!obs.seeking || p.seekPos == obs.display.Seconds()) {
 			return
 		}
 		// A play request made while Android was preparing could not start it.
 		if p.player != nil && system && !p.vp.Ready && st.Ready && !st.Playing && p.playRequested() && !s.playbackInactive {
 			player.Play()
 		}
-		now := time.Now()
 		prev := p.vp
 		if st.Playing && !prev.Playing && p.playRequested() && !s.playbackInactive && p.rate > 0 && p.rate != 1 {
 			player.SetRate(p.rate)
@@ -608,18 +629,30 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 		p.updatePlaybackProgress(st, now)
 		p.updateScreenAwake(p.playRequested() && !s.playbackInactive && !s.pip.resigned, mygo.Power.KeepAwake)
 		s.syncPiP(p)
-		clockJumped := p.syncPlaybackClock(prev, st, now)
-		if !(!st.Ready && st.Error == "" && !st.Ended && p.usesEpisodeClock() && p.ads.clock.seekPending(now)) {
-			p.seekPos = st.Position.Seconds()
-			if p.seekValue != nil && !p.seekDragging {
-				p.seekValue.Set(p.seekPos)
-			}
+		var clockJumped bool
+		if useClock && obs.seeking {
+			p.anchorPos = obs.display
+			p.anchorAt = now
+			p.clockRateAdjust = 1
+		} else {
+			clockJumped = p.syncPlaybackClock(prev, st, now)
+		}
+		displayPos := st.Position.Seconds()
+		if useClock {
+			displayPos = obs.display.Seconds()
+		}
+		p.seekPos = displayPos
+		if p.seekValue != nil && !p.seekDragging {
+			p.seekValue.Set(p.seekPos)
 		}
 		if st.Ready && !p.backgroundPaused && p.needsResumeSeek() {
 			target := p.resumePosition()
 			p.seekPlayback(player, target)
+			if useClock && !hadConfirmed {
+				p.ads.clock.hasConfirmed = false
+			}
 			p.resumeTarget = target.Seconds()
-		} else if p.resumeTarget > 0 && !p.ads.clock.holding && st.Position.Seconds() >= p.resumeTarget-min(2, p.resumeTarget/2) {
+		} else if p.resumeTarget > 0 && !(useClock && obs.seeking) && ((useClock && obs.landed) || st.Position.Seconds() >= p.resumeTarget-min(2, p.resumeTarget/2)) {
 			p.resumeTarget = 0
 		}
 		skipped := p.noteAdSkip(now)
@@ -783,7 +816,13 @@ func (s *shell) applyPlayerSourceKeeping(p *playerState, ctx context.Context, de
 }
 
 func (p *playerState) canRecordPosition() bool {
-	return !p.ads.pending && !p.ads.clock.holding && !p.backgroundPaused && p.vp.Ready && p.vp.Error == "" && p.resumeTarget == 0 && !p.needsResumeSeek()
+	if p.backgroundPaused || !p.vp.Ready || !p.hasConfirmedPosition() {
+		return false
+	}
+	if p.usesEpisodeClock() && p.ads.clock.seekPending(p.ads.clock.now()) {
+		return false
+	}
+	return true
 }
 
 func (p *playerState) needsResumeSeek() bool {
@@ -824,7 +863,7 @@ func (s *shell) finishEpisode(p *playerState, thumbnail []byte, keepEngine bool)
 	p.bufferSpeed = bufferDownloadSample{}
 	p.updateScreenAwake(false, mygo.Power.KeepAwake)
 	if p.recorder != nil {
-		if p.canRecordPosition() {
+		if p.hasConfirmedPosition() {
 			p.recorder.FinishWithThumbnail(p.originalPosition(), p.originalDuration(), p.vp.Ended, thumbnail)
 		}
 		p.recorder = nil
@@ -859,7 +898,7 @@ func (s *shell) closePlayer() {
 		p.resumeLookupCancel()
 	}
 	if p.player != nil && p.recorder != nil && p.vp.Ready && p.vp.Error == "" && p.canRecordPosition() &&
-		p.vp.Position > 0 && !p.vp.Ended {
+		p.confirmedPosition() > 0 && !p.vp.Ended {
 		recorder, player := p.recorder, p.player
 		width, height := p.vp.Width, p.vp.Height
 		go logging.Guard("closePlayer", func() {
@@ -1292,11 +1331,18 @@ func (s *shell) resumeInterruptedPlayback(p *playerState) {
 	p.backgroundPaused = false
 	if p.player != nil && p.opened != nil && p.vp.Error == "" {
 		s.requestPlayback(p)
-		if target := p.resumePosition(); p.vp.Ready && !p.ads.pending && target > 0 && (p.vp.Position-target).Abs() > time.Second {
-			p.ads.clock.seekAt(p.vp.Position, true, target)
-			p.player.Seek(target)
-			p.resumeTarget = target.Seconds()
-			p.seeked = true
+		if target := p.resumePosition(); p.vp.Ready && !p.ads.pending && target > 0 {
+			if p.usesEpisodeClock() && p.ads.clock.seekPending(p.ads.clock.now()) && (p.ads.clock.seekTarget-target).Abs() <= time.Second {
+				// The current engine is already seeking to this target; keep waiting without duplicating Seek.
+				p.ads.clock.extendSeek(p.ads.clock.now())
+			} else if (p.confirmedPosition() - target).Abs() > time.Second {
+				hadConfirmed := p.hasConfirmedPosition()
+				p.seekPlayback(p.player, target)
+				if p.usesEpisodeClock() && !hadConfirmed {
+					p.ads.clock.hasConfirmed = false
+				}
+				p.resumeTarget = target.Seconds()
+			}
 		}
 		p.player.SetVolume(p.playerVolume())
 		p.player.Play()
@@ -1503,7 +1549,11 @@ func (s *shell) nudgePlayback(p *playerState, delta time.Duration) {
 	if p.player == nil {
 		return
 	}
-	target := time.Duration(p.seekPos*float64(time.Second)) + delta
+	base := time.Duration(p.seekPos * float64(time.Second))
+	if p.usesEpisodeClock() && p.ads.clock.seekPending(p.ads.clock.now()) {
+		base = p.ads.clock.seekTarget
+	}
+	target := p.playbackTarget(base + delta)
 	p.noteManualSeek(target)
 	p.seekPlayback(p.player, target)
 	p.controlsUntil = time.Now().Add(4 * time.Second)
