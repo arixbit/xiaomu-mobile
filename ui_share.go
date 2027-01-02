@@ -231,12 +231,13 @@ func (s *shell) openShareCard(title, picURL, episode string, customFetch func(co
 		}
 	}
 
+	c := ui.Current()
 	ctx, cancel := context.WithCancel(context.Background())
 	st.cancel = cancel
 	go logging.Guard("fetchSharePoster", func() {
 		qrBmp, err := cachedShareQRBitmap()
 		if err != nil {
-			s.update(func() {
+			s.postUI(c, func() {
 				if !s.share.open || s.share.gen != gen {
 					return
 				}
@@ -267,7 +268,7 @@ func (s *shell) openShareCard(title, picURL, episode string, customFetch func(co
 		}
 		// ui.Render shares MyGo's UI/reactive runtime with the window and must
 		// run on the UI thread between frames, never concurrently with a frame.
-		s.update(func() {
+		s.postUI(c, func() {
 			if !s.share.open || s.share.gen != gen || ctx.Err() != nil {
 				return
 			}
@@ -282,7 +283,7 @@ func (s *shell) openShareCard(title, picURL, episode string, customFetch func(co
 					return
 				}
 				pngBytes := buf.Bytes()
-				s.update(func() {
+				s.postUI(c, func() {
 					if !s.share.open || s.share.gen != gen {
 						return
 					}

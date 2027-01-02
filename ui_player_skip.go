@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/plugins/videoplayer"
@@ -76,7 +78,15 @@ func (s *shell) reloadPlayerSkipMarker(p *playerState) {
 	if scopeKey == "" || s.svc == nil {
 		return
 	}
-	if m, found, err := s.svc.GetSkipMarker(scopeKey); err == nil && found {
+	// Switching sources can race a save. A pending clear keeps the defaults.
+	s.skipWrites.mu.Lock()
+	pending, writing := s.skipWrites.latest[scopeKey]
+	s.skipWrites.mu.Unlock()
+	if writing {
+		if pending != nil {
+			p.skipMarker = *pending
+		}
+	} else if m, found, err := s.svc.GetSkipMarker(scopeKey); err == nil && found {
 		p.skipMarker = m
 	}
 	p.syncSkipDrafts()
@@ -229,11 +239,7 @@ func (s *shell) applySkipDraft(p *playerState, outro bool) {
 }
 
 func (s *shell) deleteSkipMarkerStore(scopeKey string) {
-	if s.svc != nil && scopeKey != "" {
-		go logging.Guard("deleteSkipMarker", func() {
-			_ = s.svc.DeleteSkipMarker(scopeKey)
-		})
-	}
+	s.queueSkipMarker(scopeKey, nil)
 }
 
 func (p *playerState) hasSkipMarkers() bool {
@@ -245,11 +251,52 @@ func (p *playerState) skipActive() bool {
 }
 
 func (s *shell) persistSkipMarker(m store.SkipMarker) {
-	if s.svc == nil || m.ScopeKey == "" {
+	s.queueSkipMarker(m.ScopeKey, &m)
+}
+
+// One writer per scope. Each edit replaces the pending snapshot (nil clears
+// it), so an older save cannot overtake a newer save or resurrect a deletion.
+type skipMarkerWrites struct {
+	mu     sync.Mutex
+	latest map[string]*store.SkipMarker
+}
+
+func (s *shell) queueSkipMarker(key string, m *store.SkipMarker) {
+	if s.svc == nil || key == "" {
+		return
+	}
+	w := &s.skipWrites
+	w.mu.Lock()
+	if w.latest == nil {
+		w.latest = make(map[string]*store.SkipMarker)
+	}
+	_, writing := w.latest[key]
+	w.latest[key] = m
+	w.mu.Unlock()
+	if writing {
 		return
 	}
 	go logging.Guard("saveSkipMarker", func() {
-		_ = s.svc.SaveSkipMarker(m)
+		for {
+			var err error
+			if m == nil {
+				err = s.svc.DeleteSkipMarker(key)
+			} else {
+				err = s.svc.SaveSkipMarker(*m)
+			}
+			if err != nil {
+				logging.Warn(context.Background(), "skip marker write failed")
+			}
+			w.mu.Lock()
+			next := w.latest[key]
+			if next == m {
+				delete(w.latest, key)
+				w.mu.Unlock()
+				return
+			}
+			w.mu.Unlock()
+			m = next
+		}
 	})
 }
 
@@ -380,7 +427,7 @@ func (p *playerState) noteManualSeek(target time.Duration) {
 // triggered a seek or episode change.
 func (s *shell) maybeApplyAutoSkip(p *playerState, st videoplayer.State, now time.Time) bool {
 	if p == nil || p.live || p.closing || s.playbackInactive || p.backgroundPaused ||
-		!st.Ready || st.Ended || st.Error != "" || p.seekDragging || p.resumeTarget > 0 || p.needsResumeSeek() || p.engineSeeking ||
+		!st.Ready || st.Ended || st.Error != "" || p.seekDragging || p.stall.seeking || p.resumeTarget > 0 || p.needsResumeSeek() || p.engineSeeking ||
 		(p.usesEpisodeClock() && p.ads.clock.seekPending(now)) {
 		return false
 	}
@@ -502,7 +549,7 @@ func (s *shell) playbackSpeedGrid(p *playerState, cols int) {
 				}
 			})
 			btn.OnClick(s.action(func() {
-				s.applyPlaybackRate(p, rate)
+				p.applyPlaybackRate(rate)
 				p.controlsUntil = time.Now().Add(4 * time.Second)
 			}))
 		}
@@ -657,16 +704,22 @@ func (s *shell) landscapeSettingsBody(p *playerState) {
 }
 
 func (s *shell) skipControlsBody(p *playerState, compact bool) {
-	dur := p.originalDuration()
-	pos := p.originalPosition()
-	introFrac, outroFrac, nowFrac := 0.0, 0.0, 0.0
-	if dur > 0 {
-		introFrac = min(0.45, max(0, p.skipMarker.IntroSec/dur))
-		outroFrac = min(0.45, max(0, p.skipMarker.OutroSec/dur))
-		nowFrac = min(0.99, max(0, pos/dur))
-	}
 	if !compact {
-		ui.Box().Style(style.Width(style.Fill), style.Height(6)).Draw(func(paint *ui.Painter, r ui.Rect) {
+		dur := p.originalDuration()
+		origPos := func(sec float64) time.Duration {
+			return p.ads.plan.ToOriginal(time.Duration(sec * float64(time.Second)))
+		}
+		introFrac := min(0.45, progressFraction(p.skipMarker.IntroSec, dur))
+		outroFrac := min(0.45, progressFraction(p.skipMarker.OutroSec, dur))
+		value := p.seekSignal()
+		track := ui.Box().Style(style.Width(style.Fill), style.Height(6)).Label("片头片尾进度")
+		if dur > 0 {
+			ui.Effect(func() {
+				value.Get()
+				track.Repaint()
+			})
+		}
+		track.Draw(func(paint *ui.Painter, r ui.Rect) {
 			y := r.Y + (r.H-4)/2
 			paint.Fill(ui.Rect{X: r.X, Y: y, W: r.W, H: 4}, style.RGBA(255, 255, 255, 0.12), 2)
 			if introFrac > 0 {
@@ -677,7 +730,10 @@ func (s *shell) skipControlsBody(p *playerState, compact bool) {
 				paint.Fill(ui.Rect{X: r.X + r.W - w, Y: y, W: w, H: 4}, colGold, 2)
 			}
 			if dur > 0 {
-				paint.Fill(ui.Rect{X: r.X + r.W*float32(nowFrac) - 1.5, Y: r.Y, W: 3, H: r.H}, style.RGB(255, 255, 255), 1.5)
+				const markerWidth float32 = 3
+				x := r.W*float32(progressFraction(origPos(value.Peek()).Seconds(), dur)) - markerWidth/2
+				x = max(0, min(x, r.W-markerWidth))
+				paint.Fill(ui.Rect{X: r.X + x, Y: r.Y, W: markerWidth, H: r.H}, style.RGB(255, 255, 255), markerWidth/2)
 			}
 		})
 		introMeta, introColor := "片头 未设", colMuted
@@ -692,7 +748,9 @@ func (s *shell) skipControlsBody(p *playerState, compact bool) {
 			ui.Text(introMeta).Style(style.FontSize(12), style.TextColor(introColor))
 			ui.Box().Style(style.Grow(1), style.Basis(0))
 			if dur > 0 {
-				ui.Text(formatClock(time.Duration(pos*float64(time.Second)))+" / "+formatClock(time.Duration(dur*float64(time.Second)))).Style(style.FontSize(11.5), style.TextColor(colFaint))
+				ui.Text(func() string {
+					return formatClock(origPos(value.Get())) + " / " + formatClock(time.Duration(dur*float64(time.Second)))
+				}).Style(style.FontSize(11.5), style.TextColor(colFaint))
 				ui.Box().Style(style.Grow(1), style.Basis(0))
 			}
 			ui.Text(outroMeta).Style(style.FontSize(12), style.TextColor(outroColor))

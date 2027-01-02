@@ -98,7 +98,7 @@ func (s *shell) setPlaybackInactive(inactive bool) {
 		s.pip.active = false
 		s.stopPiPFrames()
 		s.configurePiP(nil)
-		if p.hasConfirmedPosition() && p.recorder != nil {
+		if p.hasConfirmedPosition() && (!p.stall.seeking || p.usesEpisodeClock()) && p.recorder != nil {
 			p.recorder.Finish(p.originalPosition(), p.originalDuration(), p.vp.Ended)
 		}
 		if carry, ok := p.resumeCarryPosition(); ok {
@@ -114,13 +114,21 @@ func (s *shell) setPlaybackInactive(inactive bool) {
 		}
 		p.levelsReady = false
 		p.pictureTap = pictureTap{}
+		restoreRate := p.pictureInput.mode == pictureFastForward
 		p.pictureInput = pictureGesture{}
 		p.bufferAfter = time.Time{}
-		p.cancelStartupTimeout()
+		p.cancelPlaybackTimeout()
 		p.updateScreenAwake(false, mygo.Power.KeepAwake)
 		if p.player != nil {
 			p.player.SetVolume(0)
 			p.player.Pause()
+			if restoreRate {
+				if isSystemVideo(p.player) {
+					p.ratePending = true
+				} else {
+					p.player.SetRate(p.rate)
+				}
+			}
 		}
 		p.restorePlaybackBrightness()
 	} else {

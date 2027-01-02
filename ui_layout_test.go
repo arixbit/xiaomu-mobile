@@ -6,6 +6,9 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -19,6 +22,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/danmaku"
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
 	"github.com/arixbit/xiaomu-mobile/internal/importer"
+	"github.com/arixbit/xiaomu-mobile/internal/playback"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
 
@@ -539,17 +543,23 @@ func TestFullscreenControlsAndPanelsStayReachable(t *testing.T) {
 			}
 		}
 	}
-	if err := tt.Click("倍速"); err != nil {
+	if err := tt.Click("更多"); err != nil {
 		t.Fatal(err)
 	}
-	if s.player.panel != panelMore || s.player.landscapeMoreTab != landscapeMoreSettings {
-		t.Fatalf("tapping 倍速 in landscape should open the 设置 drawer tab, panel=%d tab=%d", s.player.panel, s.player.landscapeMoreTab)
+	if err := tt.Click("播放设置"); err != nil {
+		t.Fatal(err)
 	}
 	if err := tt.Click("1.25x"); err != nil {
 		t.Fatal(err)
 	}
 	if s.player.rate != 1.25 {
 		t.Fatalf("speed choice did not apply: rate %v", s.player.rate)
+	}
+	if err := tt.Click("倍速"); err != nil {
+		t.Fatal(err)
+	}
+	if s.player.rate != 1.5 || s.player.panel != panelMore || s.player.landscapeMoreTab != landscapeMoreSettings {
+		t.Fatalf("shortcut from 1.25x changed the drawer or missed 1.5x: rate=%v panel=%d tab=%d", s.player.rate, s.player.panel, s.player.landscapeMoreTab)
 	}
 	if err := tt.Click("关闭面板"); err != nil {
 		t.Fatal(err)
@@ -576,6 +586,117 @@ func TestFullscreenControlsAndPanelsStayReachable(t *testing.T) {
 	}
 	if s.player.locked || !tt.HasText("更多") {
 		t.Fatal("unlocking should restore playback controls")
+	}
+}
+
+func TestLandscapeRateButtonCyclesInPlace(t *testing.T) {
+	engine := &testVideoEngine{}
+	p := &playerState{fullscreen: true, rate: 1, player: engine}
+	p.seekPos, p.vp.Duration = 4200, 90*time.Minute
+	p.vp.Ready, p.vp.Playing = true, true
+	s := &shell{player: p}
+	tt := ui.NewTester(func() {
+		p.controlsUntil = ui.Current().Now().Add(time.Second)
+		s.view()
+	}, 568, 320)
+	tt.SetInsets(0, 30, 16, 20)
+	button := assertMinTouchTarget(t, "landscape", tt, "倍速")["倍速"]
+	seek, seekOK := tt.Find("播放进度")
+	clock, clockOK := tt.Find("1:10:00/1:30:00")
+	dm, dmOK := tt.Find("弹幕")
+	if !seekOK || !clockOK || !dmOK || seek.W <= 14 || clock.X+clock.W > dm.X {
+		t.Fatalf("compact transport bar: seek=%+v clock=%+v danmaku=%+v", seek, clock, dm)
+	}
+	views := engine.views
+	for _, want := range []float64{1.5, 2, 0.5, 0.75, 1, 1.5} {
+		tt.ClickAt(button.Center())
+		tt.Advance(1100 * time.Millisecond)
+		if p.rate != want || engine.rate != want || !tt.HasExactText(playerRateText(want)) {
+			t.Fatalf("want %vx, got player=%v engine=%v panel=%d", want, p.rate, engine.rate, p.panel)
+		}
+		if got, ok := tt.Find("倍速"); !ok || got != button || p.panel != panelNone || engine.views != views {
+			t.Fatalf("speed tap moved controls or rebuilt video: before=%+v after=%+v panel=%d views=%d/%d", button, got, p.panel, engine.views, views)
+		}
+	}
+}
+
+func TestLandscapeDanmakuButtonTogglesAndSaves(t *testing.T) {
+	s, db := testShellWithStore(t)
+	s.serversRead = true
+	p := &playerState{fullscreen: true, rate: 1, player: &testVideoEngine{}, dmPrefs: defaultDanmakuPrefs()}
+	s.player = p
+	tt := ui.NewTester(s.view, 844, 390)
+	synctest.Test(t, func(t *testing.T) {
+		for _, comments := range [][]danmaku.Comment{nil, {{Text: "示例弹幕"}}} {
+			s.setDanmakuComments(p, comments)
+			s.refresh()
+			tt.Frame()
+			for _, want := range []bool{true, false} {
+				// Tap repeatedly without waiting for the previous save.
+				for range 5 {
+					if err := tt.Click("弹"); err != nil {
+						t.Fatal(err)
+					}
+					if _, visible := tt.Find("弹幕画面"); visible != p.dmPrefs.Enabled || tt.Checked("弹幕") != visible || p.panel != panelNone {
+						t.Fatalf("enabled=%v overlay=%v panel=%d", p.dmPrefs.Enabled, visible, p.panel)
+					}
+				}
+				var next playerState
+				s.loadDanmakuPrefs(&next)
+				synctest.Wait()
+				var saved bool
+				found, err := db.GetSetting(app.SettingDanmakuEnabled, &saved)
+				if err != nil || !found || saved != want || next.dmPrefs.Enabled != want || p.dmPrefs.Enabled != want {
+					t.Fatalf("want %v after rapid taps, enabled=%v reloaded=%v saved=%v err=%v", want, p.dmPrefs.Enabled, next.dmPrefs.Enabled, saved, err)
+				}
+			}
+		}
+	})
+}
+
+func TestLandscapeDanmakuButtonWhileLoading(t *testing.T) {
+	var requests atomic.Int32
+	delay, release := context.WithCancel(t.Context())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		<-delay.Done()
+		fmt.Fprint(w, `<i><d p="1,1,25,16777215">示例弹幕</d></i>`)
+	}))
+	defer server.Close()
+	defer release()
+
+	p := &playerState{
+		fullscreen: true, rate: 1, panel: panelMore, player: &testVideoEngine{},
+		episodeCtx: t.Context(), opened: &playback.Opened{Danmaku: server.URL + "/comments.xml"},
+	}
+	s := &shell{player: p, svc: app.NewService(nil), serversRead: true}
+	s.loadDanmaku(p, p.opened)
+	tt := ui.NewTester(s.view, 844, 390)
+	tap := func() {
+		t.Helper()
+		if err := tt.Click("弹"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tap()
+	waitUI(t, tt, func() bool { return requests.Load() > 0 })
+	if !tt.HasExactText(danmakuStatusText("", 0, nil)) || tt.HasExactText("弹幕已关闭") {
+		t.Fatal("the drawer should show matching instead of disabled")
+	}
+	tap()
+	if !tt.HasExactText("弹幕已关闭") {
+		t.Fatal("turning off during loading should immediately update the drawer")
+	}
+	tap()
+	tap()
+	release()
+	waitUI(t, tt, func() bool { return len(p.dmRaw) == 1 })
+	if p.dmPrefs.Enabled || tt.HasExactText("弹幕画面") {
+		t.Fatal("a late result reopened danmaku")
+	}
+	tap()
+	if !tt.HasExactText("弹幕画面") || p.panel != panelMore || requests.Load() != 1 {
+		t.Fatalf("expected to reuse comments in the open drawer, panel=%d requests=%d", p.panel, requests.Load())
 	}
 }
 
@@ -1174,10 +1295,12 @@ func TestLiveSourceDeleteViaSettings(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s.deleteLiveSource(sources[0].ID)
 		synctest.Wait()
+		if !s.settings.liveBusy || len(s.settings.liveSources) != 1 {
+			t.Fatal("delete result changed the mounted view before the UI processed it")
+		}
 	})
-	s.refresh()
 	tt.Frame()
-	if tt.HasText("测试频道表") || !tt.HasText("已删除直播源") {
+	if s.settings.liveBusy || tt.HasText("测试频道表") || !tt.HasText("已删除直播源") {
 		t.Fatal("deleting should immediately update the management sheet")
 	}
 	if sources, err = a.Service.LiveSources(); err != nil || len(sources) != 0 {

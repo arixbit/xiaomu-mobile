@@ -1,10 +1,9 @@
 // The player page （播放页）.
-// Portrait: a back button and a slim bar (play, progress, danmaku,
-// speed, fullscreen) sit over the 16:9 stage. Below it are the title, a danmaku
-// capsule, episodes and sources. Fullscreen is landscape: play stays in
+// Portrait: a back button and a slim bar (play, progress, fullscreen)
+// sit over the 16:9 stage. Fullscreen is landscape: play stays in
 // the center, with 10-second skips beside it and the lock on the right.
-// Danmaku on the stage only toggles once
-// comments are loaded; matching lives on the portrait page and in
+// The landscape bar toggles danmaku and cycles speed in place.
+// Danmaku matching lives on the portrait page and in
 // the landscape drawer. Both players use playback.Open. Live channels
 // use the same stage without episodes, sources or danmaku.
 package main
@@ -39,7 +38,6 @@ const (
 	panelNone = iota
 	panelDanmaku
 	panelEpisodes
-	panelSpeed
 	panelMore
 )
 
@@ -119,9 +117,11 @@ type playerState struct {
 	startPos            float64
 	seeked              bool
 	rate                float64
+	ratePending         bool
 	seekPos             float64
 	seekValue           *ui.Signal[float64]
 	seekDragging        bool
+	refreshAfterSeek    bool
 	dmLayer             ui.Element
 	episodeCtx          context.Context
 	cancel              context.CancelFunc
@@ -149,6 +149,8 @@ type playerState struct {
 	openGeneration    uint64
 	engineGeneration  uint64
 	openedReady       bool
+	started           bool
+	stall             playbackStall
 	recoveryRequested bool
 
 	// Auto-failover & source health.
@@ -186,6 +188,7 @@ type playerState struct {
 	dmQuery      string
 	dmEp         string
 	dmQueryKey   string
+	dmLoading    bool
 	dmSearching  bool
 	dmPicking    bool
 	dmOffset     float64 // seconds, session-only
@@ -286,7 +289,9 @@ func (p *playerState) ownsPlayerRequest(ctx context.Context, generation uint64) 
 
 func (p *playerState) beginPlayerRequest() context.Context {
 	p.openGeneration++
-	p.cancelStartupTimeout()
+	p.started = false
+	p.cancelPlaybackTimeout()
+	p.stall = playbackStall{}
 	if p.cancel != nil {
 		p.cancel()
 	}
@@ -354,10 +359,7 @@ func (s *shell) openEpisode(p *playerState, keepStartPosition bool) {
 	p.engineSeeking = false
 	p.nonClockUnconfirmed = false
 	if !keepStartPosition {
-		p.seekPos = 0
-		if p.seekValue != nil && !p.seekDragging {
-			p.seekValue.Set(0)
-		}
+		p.setSeekPosition(0)
 	}
 	s.resetEpisodeDanmaku(p)
 	var req playback.EpisodeRequest
@@ -517,6 +519,7 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 	p.engineSeeking = false
 	p.nonClockUnconfirmed = false
 	p.player = player
+	p.ratePending = false
 	if autoplay {
 		p.bufferAfter = time.Now().Add(playerStartBufferDelay)
 		if p.volumeAdjusted {
@@ -526,8 +529,29 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 	p.updateScreenAwake(autoplay && !s.pip.resigned, mygo.Power.KeepAwake)
 	s.loadPlaybackLevels(p)
 	win := s.win
+	if video, ok := player.(*mpvVideo); ok {
+		video.onSeekError = func(id uint64, pos time.Duration) {
+			s.update(func() {
+				if s.player != p || p.player != video || p.engineGeneration != engineGeneration ||
+					p.closing || video.seekID != id || !p.stall.seeking || p.stall.target != pos {
+					return
+				}
+				if p.started && p.playRequested() && p.failoverTimer != nil {
+					p.failoverTimer.Stop()
+					p.stall.offerRetry = true
+				} else if !p.backgroundPaused && p.resumeTarget == 0 {
+					p.stall.seeking = false
+					if p.usesEpisodeClock() {
+						p.ads.clock.clearSeek()
+					}
+					p.engineSeeking = false
+					p.setSeekPosition(p.confirmedPosition())
+				}
+			})
+		}
+	}
 	player.OnState(func(st videoplayer.State) {
-		// OnState is on the UI thread. Position-only updates stay local to the slider and overlay.
+		// OnState is on the UI thread. Position-only updates don't rebuild the page.
 		if s.player != p || p.player != player || p.engineGeneration != engineGeneration || p.closing {
 			return
 		}
@@ -640,7 +664,7 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 				displayPos = st.Position.Seconds()
 			}
 		}
-		if p.vp == st && wasHolding == p.ads.clock.holding && wasSeeking == obs.seeking &&
+		if p.vp == st && !p.stall.seeking && wasHolding == p.ads.clock.holding && wasSeeking == obs.seeking &&
 			wasEngineSeeking == p.engineSeeking && (!(obs.seeking || p.engineSeeking) || p.seekPos == displayPos) {
 			return
 		}
@@ -649,31 +673,32 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 			player.Play()
 		}
 		prev := p.vp
-		if st.Playing && !prev.Playing && p.playRequested() && !s.playbackInactive && p.rate > 0 && p.rate != 1 {
-			player.SetRate(p.rate)
+		if rate := p.effectivePlaybackRate(); st.Playing && !prev.Playing && p.playRequested() && !s.playbackInactive && rate > 0 && rate != 1 {
+			player.SetRate(rate)
 		}
 		if system && st.Ready && !prev.Ready && !p.live {
 			go logging.Guard("prepareResumeFrame", prepareResumeFrame)
 		}
-		if st.Ready && st.Error == "" {
-			p.cancelStartupTimeout()
-			s.recordSourceSuccessOnce(p)
-		}
+		retryVisible := p.stall.offerRetry
+		s.playbackProgress(p, st, now, useClock && obs.seeking, useClock && obs.landed)
 		wasBuffering := p.playRequested() && !p.bufferAfter.IsZero() && !now.Before(p.bufferAfter)
 		p.updatePlaybackProgress(st, now)
 		p.updateScreenAwake(p.playRequested() && !s.playbackInactive && !s.pip.resigned, mygo.Power.KeepAwake)
 		s.syncPiP(p)
+		if useClock && obs.seeking {
+			p.setSeekPosition(obs.display)
+		} else if p.engineSeeking && !p.stall.seeking {
+			p.setSeekPosition(time.Duration(displayPos * float64(time.Second)))
+		} else if !p.stall.seeking {
+			p.setSeekPosition(st.Position)
+		}
 		var clockJumped bool
-		if (useClock && obs.seeking) || p.engineSeeking {
-			p.anchorPos = time.Duration(displayPos * float64(time.Second))
+		if (useClock && obs.seeking) || p.engineSeeking || p.stall.seeking {
+			p.anchorPos = time.Duration(p.seekPos * float64(time.Second))
 			p.anchorAt = now
 			p.clockRateAdjust = 1
 		} else {
 			clockJumped = p.syncPlaybackClock(prev, st, now)
-		}
-		p.seekPos = displayPos
-		if p.seekValue != nil && !p.seekDragging {
-			p.seekValue.Set(p.seekPos)
 		}
 		if st.Ready && !p.backgroundPaused && p.needsResumeSeek() {
 			target := p.resumePosition()
@@ -682,7 +707,8 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 				p.ads.clock.hasConfirmed = false
 			}
 			p.resumeTarget = target.Seconds()
-		} else if p.resumeTarget > 0 && !(useClock && obs.seeking) && !p.engineSeeking && ((useClock && obs.landed) || st.Position.Seconds() >= p.resumeTarget-min(2, p.resumeTarget/2)) {
+		} else if !p.stall.seeking && p.resumeTarget > 0 && !(useClock && obs.seeking) && !p.engineSeeking &&
+			((useClock && obs.landed) || st.Position.Seconds() >= p.resumeTarget-min(2, p.resumeTarget/2)) {
 			p.resumeTarget = 0
 		}
 		skipped := p.noteAdSkip(now)
@@ -703,7 +729,7 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 		}
 		if skipped || playerLayoutChanged(prev, st) {
 			s.refresh()
-		} else if p.controlsChanged != nil && !p.seekDragging && (prev.Playing != st.Playing || wasBuffering != isBuffering) {
+		} else if p.controlsChanged != nil && !p.seekDragging && (prev.Playing != st.Playing || wasBuffering != isBuffering || retryVisible != p.stall.offerRetry) {
 			p.controlsChanged.Notify()
 		}
 	})
@@ -809,6 +835,18 @@ func (s *shell) applyPlayerSourceKeeping(p *playerState, ctx context.Context, de
 		p.openErr = detailErrorText(err)
 		return false
 	}
+	li, ei, matched := findSourceEpisode(detail, keepEp)
+	if !matched && keepEp != "" && p.failoverUsed {
+		// Never start episode one as a substitute during automatic failover.
+		if undo := p.failoverUndo; undo != nil {
+			p.srcIdx, p.lineIdx, p.epIdx = undo.srcIdx, undo.lineIdx, undo.epIdx
+			p.startPos, p.needsSourceDetail = undo.startPos, false
+			p.failoverUndo = nil
+		}
+		p.opening = false
+		p.openErr = "备用源没有当前集，请重试或手动换源"
+		return false
+	}
 	p.needsSourceDetail = false
 	p.detail = detail
 	p.lineIdx, p.epIdx, p.startPos = 0, 0, 0
@@ -830,14 +868,9 @@ func (s *shell) applyPlayerSourceKeeping(p *playerState, ctx context.Context, de
 			return true
 		}
 	}
-	if keepEp != "" {
-		for li, line := range detail.Sources {
-			if ei := episodeIndexByName(line.Episodes, keepEp); ei >= 0 {
-				p.lineIdx, p.epIdx, p.startPos = li, ei, keepPos
-				p.contentStart = true
-				break
-			}
-		}
+	if matched {
+		p.lineIdx, p.epIdx, p.startPos = li, ei, keepPos
+		p.contentStart = true
 	}
 	p.epRevealed = -1
 	p.epRangeSet = false
@@ -845,8 +878,19 @@ func (s *shell) applyPlayerSourceKeeping(p *playerState, ctx context.Context, de
 	return true
 }
 
+func findSourceEpisode(detail catalog.Detail, name string) (int, int, bool) {
+	if name != "" {
+		for li, line := range detail.Sources {
+			if ei := episodeIndexByName(line.Episodes, name); ei >= 0 {
+				return li, ei, true
+			}
+		}
+	}
+	return 0, 0, false
+}
+
 func (p *playerState) canRecordPosition() bool {
-	if p.backgroundPaused || !p.vp.Ready || !p.hasConfirmedPosition() || p.engineSeeking {
+	if p.backgroundPaused || p.stall.seeking || !p.vp.Ready || !p.hasConfirmedPosition() || p.engineSeeking {
 		return false
 	}
 	if p.usesEpisodeClock() && p.ads.clock.seekPending(p.ads.clock.now()) {
@@ -886,7 +930,7 @@ func (p *playerState) closeOpened() {
 }
 
 func (s *shell) finishEpisode(p *playerState, thumbnail []byte, keepEngine bool) {
-	p.cancelStartupTimeout()
+	p.cancelPlaybackTimeout()
 	p.pictureTap = pictureTap{}
 	p.pictureInput = pictureGesture{}
 	p.bufferAfter = time.Time{}
@@ -968,7 +1012,11 @@ func (s *shell) finishClosePlayer(p *playerState, thumbnail []byte) {
 func (s *shell) loadDanmakuPrefs(p *playerState) {
 	prefs := defaultDanmakuPrefs()
 	get := func(key string, out any) { _, _ = s.svc.GetSetting(key, out) }
-	get(app.SettingDanmakuEnabled, &prefs.Enabled)
+	if pending := s.pendingDMEnabled.Load(); pending != nil {
+		prefs.Enabled = *pending
+	} else {
+		get(app.SettingDanmakuEnabled, &prefs.Enabled)
+	}
 	get(app.SettingDanmakuSize, &prefs.Size)
 	get(app.SettingDanmakuOpacity, &prefs.Opacity)
 	get(app.SettingDanmakuSpeed, &prefs.Speed)
@@ -990,7 +1038,7 @@ func (s *shell) resetEpisodeDanmaku(p *playerState) {
 	p.dmStatus = danmakuStatusText("", 0, nil)
 	p.dmSource, p.dmSuggested, p.dmCandidates = danmaku.Episode{}, nil, nil
 	p.dmListTitle, p.dmQueryKey = "", ""
-	p.dmSearching, p.dmPicking = false, false
+	p.dmLoading, p.dmSearching, p.dmPicking = false, false, false
 	p.dmCounts, p.dmCounting = nil, 0
 	s.setDanmakuComments(p, nil)
 }
@@ -1011,6 +1059,12 @@ func (s *shell) loadDanmaku(p *playerState, opened *playback.Opened) {
 		p.dmStatus = "弹幕已关闭"
 		return
 	}
+	p.dmStatus = danmakuStatusText("", 0, nil)
+	// Toggling visibility while a match is in flight reuses this episode's request.
+	if p.dmLoading {
+		return
+	}
+	p.dmLoading = true
 	ep, _ := p.currentEpisode()
 	title, epName, preferred := p.danmakuTitle(), ep.Name, p.dmSeriesID
 	index := -1
@@ -1019,13 +1073,20 @@ func (s *shell) loadDanmaku(p *playerState, opened *playback.Opened) {
 	}
 	useSource := p.dmSeriesTitle == "" && opened.Danmaku != ""
 	episodeCtx, listTitle := p.episodeCtx, p.dmListTitle
+	finish := func() bool {
+		if s.player != p || p.episodeCtx != episodeCtx || p.opened != opened {
+			return false
+		}
+		p.dmLoading = false
+		return len(p.dmRaw) == 0
+	}
 	go logging.Guard("loadDanmaku", func() {
 		ctx, cancel := context.WithTimeout(episodeCtx, 60*time.Second)
 		defer cancel()
 		if useSource {
 			if comments, err := s.svc.DanmakuLoadSource(ctx, opened.Danmaku); err == nil && len(comments) > 0 {
 				s.update(func() {
-					if s.player == p && p.episodeCtx == episodeCtx && p.opened == opened && len(p.dmRaw) == 0 {
+					if finish() {
 						s.setDanmakuComments(p, comments)
 						p.dmSiteTrack = true
 						p.dmSource, p.dmStatus = danmaku.Episode{Anime: title, Name: epName}, ""
@@ -1036,7 +1097,7 @@ func (s *shell) loadDanmaku(p *playerState, opened *playback.Opened) {
 		}
 		result, err := s.svc.DanmakuMatchSeries(ctx, title, epName, index, preferred)
 		s.update(func() {
-			if s.player != p || p.episodeCtx != episodeCtx || p.opened != opened || len(p.dmRaw) > 0 || p.dmListTitle != listTitle {
+			if !finish() || p.dmListTitle != listTitle {
 				return
 			}
 			p.dmListTitle = title
@@ -1066,14 +1127,29 @@ func (s *shell) refilterDanmaku(p *playerState) {
 
 // --- view ---
 
+// A rotated or split window can be too short for the portrait stage and tabs.
+// Only an explicit fullscreen request changes orientation and back navigation.
+func (p *playerState) wideStage(c *ui.Context) bool {
+	size := c.Size().Get()
+	if p.fullscreen || size.Width <= size.Height {
+		return p.fullscreen
+	}
+	in := c.SafeArea().Get()
+	return size.Width*9/16+64 > size.Height-in.Top-in.Bottom
+}
+
 func (s *shell) playerView() {
 	p := s.player
-	if p.fullscreen {
+	if p.wideStage(ui.Current()) {
 		s.playerStage(p, true)
 		return
 	}
 	if s.player != p {
 		return
+	}
+	// A hidden landscape drawer must not keep swallowing picture gestures.
+	if p.panel == panelEpisodes || p.panel == panelMore {
+		p.panel = panelNone
 	}
 	// The page padding has already cleared the status inset, so the
 	// 16:9 stage starts on the gradient rather than under the clock.
@@ -1149,8 +1225,11 @@ func (s *shell) playerStage(p *playerState, fullscreen bool) {
 				s.playerStageNotice(p)
 			} else if p.player != nil {
 				playerVideo(p, pictureWidth, max(0, height-frameTop-frameBottom))
-				if p.dmPrefs.Enabled && !p.live {
-					p.danmakuOverlay()
+				if !p.live {
+					ui.Show(func() bool {
+						controls.Get()
+						return p.dmPrefs.Enabled
+					}, p.danmakuOverlay)
 				}
 			}
 			playerScrims()
@@ -1184,7 +1263,18 @@ func (s *shell) playerStage(p *playerState, fullscreen bool) {
 					p.showPictureGesture()
 					return
 				}
-				buffering := !blocked && p.showBuffering(tick.Notify)
+				buffering := !blocked && !p.locked && p.stall.offerRetry && p.playRequested()
+				if buffering {
+					stageCenter().Children(func() {
+						label := "缓冲较慢，重试"
+						if p.stall.seeking {
+							label = "跳转未完成，重试"
+						}
+						ui.Button(label).OnClick(s.action(func() { s.retryStalledPlayback(p) }))
+					})
+				} else {
+					buffering = !blocked && p.showBuffering(tick.Notify)
+				}
 				if p.locked {
 					s.playerLockButton(p)
 					return
@@ -1227,9 +1317,6 @@ func (s *shell) playerStage(p *playerState, fullscreen bool) {
 				}
 			}
 			s.playerBottomBar(p, fullscreen)
-			if fullscreen && p.panel == panelSpeed {
-				s.fullscreenPanel(p)
-			}
 		})
 		if !p.locked {
 			s.stageActionToast(p, fullscreen, c.Now())
@@ -1288,12 +1375,25 @@ func (p *playerState) controlsVisible(now time.Time) bool {
 	return p.panel != panelNone || p.backgroundPaused || !p.vp.Playing || now.Before(p.controlsUntil)
 }
 
-// requestPlayback marks playback as actively requested and arms startup
-// timeout protection when the current engine is not yet ready.
 func (s *shell) requestPlayback(p *playerState) {
 	p.bufferAfter = time.Now().Add(playerStartBufferDelay)
-	if !p.vp.Ready && p.vp.Error == "" && p.failoverTimer == nil {
-		s.armStartupTimeout(p, p.openGeneration)
+	if p.ratePending {
+		p.ratePending = false
+		p.player.SetRate(p.rate)
+	}
+	if !p.started {
+		if p.vp.Error == "" {
+			s.armStartupTimeout(p, p.openGeneration)
+		}
+	} else {
+		s.watchPlayback(p)
+		target, seeking := p.confirmedPosition(), p.stall.seeking
+		if p.usesEpisodeClock() && p.ads.clock.seekPending(p.ads.clock.now()) {
+			target, seeking = p.ads.clock.seekTarget, true
+		} else if p.stall.seeking {
+			target = p.stall.target
+		}
+		p.trackPosition(time.Now(), target, seeking)
 	}
 }
 
@@ -1310,7 +1410,7 @@ func (s *shell) togglePlay(p *playerState) {
 	}
 	if p.playRequested() {
 		p.bufferAfter = time.Time{}
-		p.cancelStartupTimeout()
+		p.cancelPlaybackTimeout()
 		p.player.Pause()
 	} else {
 		s.requestPlayback(p)
@@ -1332,6 +1432,8 @@ func (p *playerState) playbackNeedsRecovery() bool {
 func (s *shell) recoverInterruptedPlayback(p *playerState) {
 	p.recoveryRequested = false
 	p.openErr = ""
+	p.started = false
+	p.stall = playbackStall{}
 	p.vp = videoplayer.State{}
 	p.engineSeeking = false
 	p.nonClockUnconfirmed = false
@@ -1415,7 +1517,7 @@ func (s *shell) playerTitleRow(p *playerState, fullscreen bool, right float32) {
 		row.Style(style.Top(landscapeHeaderTop), style.Padding(0, 14))
 	}
 	row.Children(func() {
-		if fullscreen {
+		if p.fullscreen {
 			back := playerCircleButton(landscapeHeaderSize, "退出全屏", func() {
 				ui.Text("‹").Style(style.FontSize(22), style.TextColor(colText))
 			})
@@ -1585,6 +1687,8 @@ func (s *shell) nudgePlayback(p *playerState, delta time.Duration) {
 	base := time.Duration(p.seekPos * float64(time.Second))
 	if p.usesEpisodeClock() && p.ads.clock.seekPending(p.ads.clock.now()) {
 		base = p.ads.clock.seekTarget
+	} else if p.stall.seeking {
+		base = p.stall.target
 	}
 	target := p.playbackTarget(base + delta)
 	p.noteManualSeek(target)
@@ -1596,37 +1700,44 @@ func (s *shell) playerBottomBar(p *playerState, fullscreen bool) {
 	c := ui.Current()
 	insets := c.SafeArea().Get()
 	right, bottom, left := insets.Right, insets.Bottom, insets.Left
+	usable := c.Size().Peek().Width - left - right
+	// In narrow split windows the same actions are available in 选集 and 更多.
+	showSkip := fullscreen && !p.live && usable >= 510
 	bar := ui.Row().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Padding(6, 12, 8, 12), style.Gap(6), style.Align(style.Center)).PassThrough(true)
 	if fullscreen {
 		bar.Style(style.Left(left+14), style.Right(right+14), style.Bottom(bottom+12), style.Gap(4))
+		// Leave room for the seek track beside two hour-long timestamps.
+		if !p.live && usable < 568 {
+			bar.Style(style.Padding(6, 0, 8, 0), style.Gap(2))
+		}
 	} else if !p.live {
 		bar.Style(style.Left(left), style.Right(right), style.Padding(6, 4, 8, 4), style.Gap(4))
 	}
 	bar.Children(func() {
-		if fullscreen && !p.live {
+		if showSkip {
 			s.playerSkip(p, -1)
 		}
 		s.playerPlayButton(p)
-		if fullscreen && !p.live {
+		if showSkip {
 			s.playerSkip(p, 1)
 		}
-		s.playerSeek(p)
-		if fullscreen && !p.live {
-			s.playerDanmakuButton(p)
-			rateOn := (p.rate > 0 && math.Abs(p.rate-1) >= 0.01) || (p.panel == panelMore && p.landscapeMoreTab == landscapeMoreSettings)
-			rateFG := colText
-			if rateOn {
-				rateFG = colAccentLt
+		s.playerSeek(p, !fullscreen || usable >= 350)
+		if fullscreen && !p.live && usable >= 420 {
+			// Keep the video mounted and the current drawer in place on repeated taps.
+			refreshControls := func() {
+				p.controlsUntil = c.Now().Add(4 * time.Second)
+				p.controlsChanged.Notify()
 			}
-			rate := ui.Text(playerRateText(p.rate)).Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(rateFG), style.Padding(8, 4), style.NoShrink(true)).Role(ui.RoleButton).Label("倍速").OnClick(s.action(func() {
-				if p.panel == panelMore && p.landscapeMoreTab == landscapeMoreSettings {
-					p.panel = panelNone
-				} else {
-					p.panel = panelMore
-					p.landscapeMoreTab = landscapeMoreSettings
-				}
-			}))
-			_ = rate
+			playerDanmakuButton(p.dmPrefs.Enabled).OnClick(func() {
+				s.toggleDanmaku(p)
+				refreshControls()
+			})
+			playerRateButton(p.rate).OnClick(func() {
+				p.cycleRate()
+				refreshControls()
+			})
+		}
+		if fullscreen && !p.live {
 			epFG := colText
 			if p.panel == panelEpisodes {
 				epFG = colAccentLt
@@ -1650,11 +1761,11 @@ func (s *shell) playerBottomBar(p *playerState, fullscreen bool) {
 			}))
 		}
 		fsLabel := "全屏"
-		if fullscreen {
+		if p.fullscreen {
 			fsLabel = "退出全屏"
 		}
 		playerGlyphButton(fsLabel, iconFullscreen, false).OnClick(s.action(func() {
-			if fullscreen {
+			if p.fullscreen {
 				s.exitFullscreen(p)
 			} else {
 				s.enterFullscreen(p)
@@ -1700,7 +1811,23 @@ func (s *shell) playerSkip(p *playerState, dir int) {
 	}
 }
 
-func (s *shell) playerSeek(p *playerState) {
+// The settings pane still shows progress when the transport controls hide.
+// Share one display position, including drag previews, for the whole session.
+func (p *playerState) seekSignal() *ui.Signal[float64] {
+	if p.seekValue == nil {
+		p.seekValue = ui.NewSignal(p.seekPos)
+	}
+	return p.seekValue
+}
+
+func (p *playerState) setSeekPosition(pos time.Duration) {
+	p.seekPos = pos.Seconds()
+	if p.seekValue != nil && !p.seekDragging {
+		p.seekValue.Set(p.seekPos)
+	}
+}
+
+func (s *shell) playerSeek(p *playerState, showClock bool) {
 	if p.live {
 		ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0))
 		return
@@ -1711,12 +1838,12 @@ func (s *shell) playerSeek(p *playerState) {
 	}
 	ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(gap), style.Align(style.Center)).Children(func() {
 		hi := max(p.vp.Duration.Seconds(), 1)
-		value := ui.NewSignal(p.seekPos)
-		p.seekValue = value
+		value := p.seekSignal()
 		ui.OnCleanup(func() {
-			if p.seekValue == value {
-				p.seekValue = nil
+			if p.seekDragging {
 				p.seekDragging = false
+				p.refreshAfterSeek = false
+				value.Set(p.seekPos)
 				p.resumeTailAdvance()
 			}
 		})
@@ -1779,7 +1906,10 @@ func (s *shell) playerSeek(p *playerState) {
 					value.Set(p.seekPos)
 					p.resumeTailAdvance()
 				}
-				if p.controlsChanged != nil {
+				if p.refreshAfterSeek {
+					p.refreshAfterSeek = false
+					s.refresh()
+				} else if p.controlsChanged != nil {
 					p.controlsChanged.Notify()
 				}
 			}
@@ -1789,38 +1919,46 @@ func (s *shell) playerSeek(p *playerState) {
 				commit()
 			}
 		})
+		if !showClock {
+			return
+		}
 		ui.Text(func() string {
 			return formatClock(time.Duration(value.Get()*float64(time.Second))) + "/" + formatClock(p.vp.Duration)
 		}).Style(style.FontSize(11), style.TextColor(style.RGBA(255, 255, 255, 0.85)), style.NoShrink(true))
 	})
 }
 
-func (s *shell) playerDanmakuButton(p *playerState) {
-	ready := len(p.dmRaw) > 0
-	on := ready && p.dmPrefs.Enabled
+func playerBarButton(label string) ui.Element {
+	return ui.Column().Style(style.Width(44), style.Height(44), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).
+		Role(ui.RoleButton).Label(label)
+}
+
+func playerDanmakuButton(on bool) ui.Element {
 	color := colText
 	if on {
-		color = colAccent
+		color = colAccentLt
 	}
-	btn := ui.Box().Style(style.Width(44), style.Height(44), style.NoShrink(true)).Role(ui.RoleButton).Label("弹幕")
-	if !ready {
-		btn.Style(ui.LiveOpacity(0.45))
-	}
+	btn := playerBarButton("弹幕").Role(ui.RoleCheckBox).Checked(on)
 	btn.Children(func() {
-		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).PassThrough(true).Children(func() {
-			ui.Text("弹").Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(color))
-		})
+		ui.Text("弹").Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(color)).PassThrough(true)
 	})
-	btn.OnClick(s.action(func() {
-		if ready {
-			s.toggleDanmaku(p)
-		}
-	}))
+	return btn
+}
+
+func playerRateButton(rate float64) ui.Element {
+	color := colText
+	if rate > 0 && math.Abs(rate-1) >= 0.01 {
+		color = colAccentLt
+	}
+	btn := playerBarButton("倍速")
+	btn.Children(func() {
+		ui.Text(playerRateText(rate)).Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(color), style.SingleLine(true)).PassThrough(true)
+	})
+	return btn
 }
 
 func playerGlyphButton(label string, draw iconDraw, filled bool) ui.Element {
-	btn := ui.Column().Style(style.Width(44), style.Height(44), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).
-		Role(ui.RoleButton).Label(label)
+	btn := playerBarButton(label)
 	btn.Children(func() {
 		if filled {
 			iconFill(20, colText, draw)
@@ -1839,7 +1977,7 @@ func playerCircleButton(size float32, label string, glyph func()) ui.Element {
 	return btn
 }
 
-var playerRateCycle = []float64{1, 1.25, 1.5, 2, 0.5, 0.75}
+var playerRateCycle = []float64{0.5, 0.75, 1, 1.5, 2}
 
 var playerRateLabels = map[float64]string{0.5: "0.5x", 0.75: "0.75x", 1: "1.0x", 1.25: "1.25x", 1.5: "1.5x", 2: "2.0x"}
 
@@ -1850,26 +1988,28 @@ func playerRateText(rate float64) string {
 	return rateLabel(rate)
 }
 
-func (s *shell) cycleRate(p *playerState) {
+func (p *playerState) cycleRate() {
+	// The settings grid also offers 1.25x. Advance from there to 1.5x.
 	next := playerRateCycle[0]
-	for i, rate := range playerRateCycle {
-		if rate == p.rate {
-			next = playerRateCycle[(i+1)%len(playerRateCycle)]
+	for _, rate := range playerRateCycle {
+		if rate > p.rate {
+			next = rate
 			break
 		}
 	}
-	s.applyPlaybackRate(p, next)
-	p.controlsUntil = time.Now().Add(4 * time.Second)
+	p.applyPlaybackRate(next)
+	p.dmLayer.Repaint()
 }
 
-func (s *shell) applyPlaybackRate(p *playerState, rate float64) {
+func (p *playerState) applyPlaybackRate(rate float64) {
 	p.setPlaybackRate(rate)
-	if p.player != nil {
-		// A positive native rate resumes playback when paused.
-		if rate > 0 && !p.playRequested() && !p.vp.Ended && p.vp.Error == "" {
-			s.requestPlayback(p)
+	if p.player != nil && !p.vp.Ended && p.vp.Error == "" {
+		// System players may resume on SetRate. Apply even a return to 1x
+		// on the next explicit play request, without disturbing the pause.
+		p.ratePending = p.backgroundPaused || !p.playRequested() && isSystemVideo(p.player)
+		if !p.ratePending {
+			p.player.SetRate(rate)
 		}
-		p.player.SetRate(rate)
 	}
 }
 
@@ -1894,10 +2034,30 @@ func (s *shell) exitFullscreen(p *playerState) {
 
 func (s *shell) toggleDanmaku(p *playerState) {
 	p.dmPrefs.Enabled = !p.dmPrefs.Enabled
-	s.saveSetting(app.SettingDanmakuEnabled, p.dmPrefs.Enabled)
-	if p.dmPrefs.Enabled && len(p.dmRaw) == 0 && p.opened != nil {
+	s.saveDanmakuEnabled(p.dmPrefs.Enabled)
+	if len(p.dmRaw) == 0 && p.opened != nil {
 		s.loadDanmaku(p, p.opened)
 	}
+}
+
+// Only the first tap starts a writer. Later taps replace its pending value
+// so an older save cannot overwrite the final choice.
+func (s *shell) saveDanmakuEnabled(enabled bool) {
+	pending := &s.pendingDMEnabled
+	if s.svc == nil || pending.Swap(&enabled) != nil {
+		return
+	}
+	go logging.Guard("saveDanmakuEnabled", func() {
+		for {
+			value := pending.Load()
+			if err := s.svc.SetSetting(app.SettingDanmakuEnabled, *value); err != nil {
+				logging.Warn(context.Background(), "danmaku toggle write failed")
+			}
+			if pending.CompareAndSwap(value, nil) {
+				return
+			}
+		}
+	})
 }
 
 func (p *playerState) portraitTabs() []int {
@@ -2355,24 +2515,6 @@ func (s *shell) landscapeHeaderTab(label, accessLabel string, active bool, onTap
 	tab.OnClick(s.action(onTap))
 }
 
-// fullscreenPanel keeps the standalone speed selector over the picture.
-func (s *shell) fullscreenPanel(p *playerState) {
-	c := ui.Current()
-	insets := c.SafeArea().Get()
-	right, bottom := insets.Right, insets.Bottom
-	catch := ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Bottom(0))
-	catch.OnClick(s.action(func() { p.panel = panelNone }))
-	panel := ui.Column().Style(style.Position(style.Absolute), style.Right(right+14), style.Top(64), style.Bottom(bottom+78), style.Width(340), style.MaxWidth(style.Percent(86)), style.Padding(8, 12, 12, 12), style.Gap(8), style.Overflow(style.Clip))
-	panel.Children(func() {
-		s.panelHeader(p, "倍速", 30)
-		pageScroll().Scrollbars(false).Children(func() {
-			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-				s.panelBody(p)
-			})
-		})
-	})
-}
-
 const danmakuMatchTitle = "弹幕匹配"
 
 // portraitDanmaku renders danmaku matching and settings in the portrait 弹幕 pane.
@@ -2382,18 +2524,6 @@ func (s *shell) portraitDanmaku(p *playerState) {
 	right, left := insets.Right, insets.Left
 	ui.Column().Key("portrait-danmaku").Style(style.Width(style.Fill), style.Padding(2, 16+right, 12, 16+left), style.Gap(10)).Children(func() {
 		s.danmakuMatchBody(p, false)
-	})
-}
-
-func (s *shell) panelHeader(p *playerState, title string, buttonSize float32) {
-	ui.Row().Style(style.Width(style.Fill), style.Height(landscapeHeaderSize), style.NoShrink(true), style.Align(style.Center)).Children(func() {
-		ui.Text(title).Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(colText), style.Grow(1), style.Basis(0))
-		close := playerCircleButton(buttonSize, "关闭面板", func() {
-			ui.Text("✕").Style(style.FontSize(14), style.TextColor(colText))
-		})
-		close.OnClick(s.action(func() {
-			p.panel = panelNone
-		}))
 	})
 }
 
@@ -2421,14 +2551,6 @@ func (s *shell) panelBody(p *playerState) {
 					s.refresh()
 				}
 			})
-		}
-	case panelSpeed:
-		for _, rate := range playerRateCycle {
-			rate := rate
-			optRow(playerRateText(rate), "", rate == p.rate).OnClick(s.action(func() {
-				s.applyPlaybackRate(p, rate)
-				p.panel = panelNone
-			}))
 		}
 	}
 }
@@ -2797,7 +2919,7 @@ func (s *shell) pickDanmakuCandidate(p *playerState, cand danmaku.Episode) {
 			s.useDanmaku(p, cand, comments, title)
 			if !p.dmPrefs.Enabled {
 				p.dmPrefs.Enabled = true
-				s.saveSetting(app.SettingDanmakuEnabled, true)
+				s.saveDanmakuEnabled(true)
 			}
 			if p.panel == panel {
 				p.panel = panelNone

@@ -1,13 +1,12 @@
 <p align="center">
-  <img src="resources/icon.png" width="120" alt="小幕图标">
+  <img src="resources/icon.png" width="96" alt="小幕图标">
 </p>
 
-<h1 align="center">小幕移动版 Xiaomu Mobile</h1>
-
-<p align="center">一个入口，聚合你的所有片源。</p>
+<h1 align="center">小幕移动版 Xiaomu&nbsp;Mobile</h1>
 
 <p align="center">
-  小幕移动版是一款原生手机播放器。导入自备的 TVBox 配置或 IPTV 频道表后，可以跨站搜索、选集、续播和看直播。横屏播放时，可以边看片边选集或调弹幕。小幕不内置片源或默认配置，片源由使用者自己提供。
+  Android、iPhone 和 iPad 上的开源播放器<br>
+  搜片 · 追剧 · 多平台弹幕 · 直播 · 媒体库
 </p>
 
 <p align="center">
@@ -18,30 +17,70 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/arixbit/xiaomu-mobile" alt="开源协议"></a>
 </p>
 
-**小幕桌面版**　移动版从桌面版移植了片源解析、本地播放代理和弹幕核心，并为触屏重新设计了界面。两端各自独立安装、运行和发版。想在 macOS、Windows 或 Linux 上使用，见 [小幕桌面版](https://github.com/arixbit/xiaomu-desktop)。
+<p align="center">
+  <a href="#下载与安装">下载与安装</a> ·
+  <a href="#快速上手">快速上手</a> ·
+  <a href="#更多截图">更多截图</a> ·
+  <a href="https://github.com/arixbit/xiaomu-desktop">桌面版</a>
+</p>
 
-## 功能
+<table>
+  <tr><th>首页</th><th>片库</th><th>影片详情</th></tr>
+  <tr>
+    <td width="33%"><a href="docs/screenshots/home-continue.webp?raw=true"><img src="docs/screenshots/home-continue.webp" width="100%" alt="首页显示续播进度、实时热门和底栏右侧的搜索按钮"></a></td>
+    <td width="33%"><a href="docs/screenshots/library-variety.webp?raw=true"><img src="docs/screenshots/library-variety.webp" width="100%" alt="片库上方是追剧进度，下方是豆瓣综艺榜单"></a></td>
+    <td width="33%"><a href="docs/screenshots/detail.webp?raw=true"><img src="docs/screenshots/detail.webp" width="100%" alt="详情页展示海报、继续播放按钮、剧情简介和分集"></a></td>
+  </tr>
+</table>
 
-- **自备片源**　粘贴配置链接或扫码导入 TVBox 配置，可保存和切换多套配置。
-- **跨站搜索**　在主页输入片名，各来源的结果陆续显示，同名影片会合并展示。
-- **选集与续播**　在播放页换来源、切线路或选集。首页「继续观看」可以接着上次的进度播放。
-- **触屏播放**　横竖屏均支持左右拖动画面调进度，左侧上下滑调亮度，右侧上下滑调音量。右侧长按临时 2 倍速，左侧长按连续回退。前台播放时保持屏幕常亮。横屏提供 10 秒快进、快退和锁屏。
-- **画中画**　视频播放时切到桌面或其他应用，系统允许时自动进入小窗。关闭小窗或无法进入时，后台播放会暂停。点返回退出播放页仍会停止播放。
-- **弹幕匹配**　可按片名和集数手动搜索，结果显示来源图标与可加载数量。在同一次播放中选好弹幕后，连播和手动换集都会自动查找同一来源的对应分集。没有匹配时可手动改选。
-- **Emby / Jellyfin 媒体库**　连接自己的服务器，直接浏览电影、剧集和自定义分类。观看进度会出现在首页「继续观看」。
-- **IPTV 直播**　导入自备的 M3U 或 TXT 频道表，按分组浏览和收藏频道。
+**小幕不内置片源或默认配置。** 导入自己的 TVBox 配置、IPTV 频道表，或连接 Emby / Jellyfin 媒体库，即可开始播放。
 
-**快速上手**　在「设置 → 影视源」添加自备配置并切换当前片源，再回到「主页」搜索片名。在「设置 → 直播源」可以添加、启停或删除频道表，也可以在「直播」页直接导入。
+> **小幕桌面版** · macOS / Windows / Linux
+>
+> 和移动版一样，桌面版也能跨站搜片、选集和看弹幕。在电脑上还可以播放本地视频、加载外挂字幕、切换音轨，或直接浏览 SMB 和 WebDAV 共享目录。
+>
+> [桌面版仓库](https://github.com/arixbit/xiaomu-desktop) · [下载桌面版](https://github.com/arixbit/xiaomu-desktop/releases/latest)
 
-**测试版范围**　小幕移动版专注于在线播放，产品范围不含本地视频播放、字幕功能和手动切换音轨。测试版暂不提供备份与恢复界面或日志导出。
+## 核心功能
 
-**媒体库（开发版）**　在「设置 → 媒体库」添加 Emby 或 Jellyfin 账号，登录后底栏显示「媒体库」，点进去可浏览电影和剧集。「片库」里可以查看追剧和豆瓣榜单。支持直播放。小幕记录的进度显示在首页「继续观看」，点卡片可重新连接原服务器和账号。服务端转码暂未开放。
+- **跨站搜索**　输入一次片名就能搜索多个站点。可以合并同名结果，也可以按来源分组查看。
+- **追剧与续播**　从首页热门和片库榜单挑片，点星标加入「我的追剧」。下次点首页「继续观看」就能接着看。
+- **播放中换源**　不退出播放器就能切换线路和来源。可设置起播超时时间，播放失败时自动尝试其他线路或来源。
+- **多平台弹幕**　按片名和集数匹配，比较不同来源的弹幕数量。选定来源后，换集时自动查找对应分集。
+- **IPTV 直播**　按分组浏览频道、搜台名、收藏常看的频道。多份频道表可以分别启用或停用。
+- **私人媒体库（开发版）**　按 Emby 或 Jellyfin 的分类浏览电影和剧集。支持直接播放，暂不支持服务端转码。
+
+## 横竖屏播放
+
+竖屏时，在画面下方选集、换源或调倍速。横屏时，点「选集」打开右侧面板，视频在左侧继续播放。每部剧都可以单独设置片头和片尾时长，连播时自动跳过。
+
+[![横屏播放时左侧保留画面和进度条，右侧选集面板高亮第 8 集](docs/screenshots/episodes-landscape.webp)](docs/screenshots/episodes-landscape.webp?raw=true)
+
+<details>
+<summary>播放手势与画中画</summary>
+
+- **调整进度**　左右拖动预览目标时间，松手跳转。长按右侧临时以 2 倍速播放，长按左侧连续回退。
+- **亮度和音量**　在画面左侧上下滑动调亮度，右侧上下滑动调音量。
+- **横屏控制**　可快进或快退 10 秒，也可以锁定控件，避免误触。
+- **画中画**　播放时切到桌面或其他应用，系统允许时会自动进入小窗。关闭小窗或无法进入时，后台播放会暂停。点返回退出播放页会停止播放。
+
+</details>
+
+## 多平台弹幕
+
+片源没有自带弹幕时，小幕会尝试自动匹配。也可以在竖屏画面下方点「弹幕」，或在横屏点「⋯ → 弹幕」手动搜索。下图中，《三国演义》第 1 集匹配到了腾讯视频、爱奇艺、优酷和哔哩哔哩四个来源。
+
+[![《三国演义》第 1 集横屏实拍，左侧弹幕随画面滚动，右侧列出四个平台的弹幕数量和切换按钮](docs/screenshots/danmaku-landscape.webp)](docs/screenshots/danmaku-landscape.webp?raw=true)
+
+点「使用」就能切换来源。同一次播放中，手动换集或自动连播都会优先匹配选定的平台。弹幕太密时可以调低密度、缩小字号或降低不透明度。开启「防挡字幕」可以给画面底部留出空间，弹幕快了或慢了则可调整「延迟偏移」。
 
 ## 下载与安装
 
+移动版免费提供 Android APK 和未签名的 iOS IPA，手机和平板都可以安装。
+
 ### Android
 
-安卓版本需要 Android 8.0 或以上版本和 ARM64 设备。最新安装包见 [GitHub Releases](https://github.com/arixbit/xiaomu-mobile/releases)。
+安卓版本需要 Android 8.0 或以上版本和 ARM64 设备。
 
 1. 到 [GitHub Releases](https://github.com/arixbit/xiaomu-mobile/releases) 下载 APK。发布页附有 `SHA256SUMS` 校验文件。
 2. 在手机上打开 APK，按系统提示安装。如果系统询问，允许当前浏览器或文件管理器安装此来源的应用。
@@ -51,61 +90,118 @@
 
 ### iPhone 与 iPad
 
-小幕不走 App Store，需要用自己的免费 Apple 账号签名安装，普通用户无需编译。推荐用 AltStore 或 SideStore 添加小幕的源地址，之后安装和更新都在里面完成，不用每次下载 IPA：
+小幕不走 App Store，用自己的免费 Apple 账号签名安装，普通用户不用编译。
 
-```
-https://ai.arixbit.me/xiaomu/altstore.json
-```
+按[图文教程](docs/ios-install.md)二选一，不要混着装。没有 AltStore 或 SideStore 就只用 Sideloadly，Windows 还要先装桌面版 iTunes 和 iCloud。已经有其中一个，就只往那个里面添加源 `https://ai.arixbit.me/xiaomu/altstore.json`。
 
-也可以到 [GitHub Releases](https://github.com/arixbit/xiaomu-mobile/releases) 展开所选版本的 **Assets（附件）**，下载 `xiaomu-<版本>.ipa`，用 Mac 或 Windows 电脑上的 Sideloadly 签名安装。如果附件加载完整后没有这个文件，该版本就没有公开的 iPhone / iPad 安装包。签名有效期为 7 天，请在到期前续签。详见 [首次安装、更新和免电脑方案的限制](docs/ios-sideload.md)。小幕真机安装、播放与续签待验证。
+签名大约 7 天有效。播放、续签和各条路径的限制见[维护者说明](docs/ios-sideload.md)。
 
-## 界面预览
+## 快速上手
 
-### 首页与片库
+- **电影和剧集**　在「设置 → 影视源 → 导入配置」粘贴 TVBox 链接、扫码或选择本地 JSON 文件。可保存多套配置并切换。点底栏右侧的放大镜搜片名。
+- **电视直播**　在「直播 → 导入频道表」粘贴 M3U 或 TXT 地址。导入后，已启用的频道表会一起显示在「直播」页。
+- **私人媒体库**　在「设置 → 媒体库 → 添加账号」登录 Emby 或 Jellyfin。底栏会出现「媒体库」，设置入口移到页面右上角。
 
-首页可以接着上次的进度播放，也能浏览实时热门。片库里的「我的追剧」集中显示已追剧目的进度，「豆瓣榜单」可按电影、电视、综艺、动画和纪录片浏览。
-
-<table>
-  <tr><th>首页</th><th>片库</th></tr>
-  <tr>
-    <td width="50%"><a href="docs/screenshots/home.webp?raw=true"><img src="docs/screenshots/home.webp" alt="小幕首页，继续观看展示横版电影剧照，实时热门的海报延伸到毛玻璃导航下方"></a></td>
-    <td width="50%"><a href="docs/screenshots/library.webp?raw=true"><img src="docs/screenshots/library.webp" alt="小幕片库，我的追剧展示三张完整卡片和右侧可横滑的第四张，下面是豆瓣榜单"></a></td>
-  </tr>
-</table>
-
-### 横屏播放与选集
-
-![播放画面里一列火车驶过山湖，弹幕叠在画面上，右侧选集面板高亮第 3 集](docs/screenshots/episodes-landscape.webp)
-
-### 竖屏播放
-
-<table>
-  <tr><th>选集与换源</th><th>弹幕匹配</th></tr>
-  <tr>
-    <td width="50%"><a href="docs/screenshots/episodes-portrait.webp?raw=true"><img src="docs/screenshots/episodes-portrait.webp" alt="竖屏播放页展开选集、可选源和线路，当前第 3 集、示例源 A 和线路一已高亮"></a></td>
-    <td width="50%"><a href="docs/screenshots/danmaku-portrait.webp?raw=true"><img src="docs/screenshots/danmaku-portrait.webp" alt="竖屏上方是山湖列车的播放画面，下方展示当前弹幕来源、总数和其他匹配结果"></a></td>
-  </tr>
-</table>
-
-### Emby 媒体库
-
-在设置里连接 Emby 或 Jellyfin 后，底栏会出现「媒体库」。点进去就能按服务器原有的电影、剧集和自定义分类浏览。
-
-<a href="docs/screenshots/emby-media-library.webp?raw=true"><img src="docs/screenshots/emby-media-library.webp" width="330" alt="小幕 Android 真机展示 Emby 媒体库的动画电影、华语电影、番剧和剧集分类，底栏高亮媒体库"></a>
-
-首页和片库预览使用豆瓣电影 Top 250 的片名与封面，「继续观看」使用横版剧照。榜单顺序和观看进度为示例。媒体库为 Android 真机连接 Emby 后的截图。播放页使用生成的演示画面和示例弹幕。见[封面与剧照来源](docs/screenshots/credits.md)。
+只导入你信任的配置。部分点播规则需要运行第三方代码，Android 上的 JAR 还需在「影视源 → 站点」手动校验并授权。iOS 不支持 JAR。
 
 ## 常见问题
 
-**安装后没有影片？** 小幕的片源由用户自己提供。导入配置后，先确认配置可以访问并含有可用站点，再到主页搜索。
+**能看到海报，为什么不能播放？** 热门和榜单提供影片信息，播放需要自备片源。请检查「设置 → 影视源」里是否已启用配置，并确认其中有可用站点。
 
-**播放卡住或失败？** 在播放页换一条线路或来源，也可以重新选择当前分集。片源是否可播取决于来源本身和设备支持的媒体格式。
+**支持哪些点播规则？** 支持 XML/JSON CMS、drpy2 JS、XBPQ 等规则。drpy2 的可用性取决于具体规则与宿主依赖。Android 刷新配置后，若 JAR 包内容或声明的校验值发生变化，需要重新确认授权。
 
-**弹幕没显示？** 先检查播放页的「弹」按钮，再到弹幕匹配页手动搜索。集数留空可搜索全部分集。候选数量会随着请求完成逐项显示。
+**点播一直在加载？** 可以在播放页的「片源」里换线路或来源。开启「播放失败自动换源」后，起播超时时小幕会先尝试同一来源的其他线路，再尝试其他来源。实际能否播放还取决于片源和设备支持的格式。
 
-**怎么更新？** 安卓在「设置 → 检查更新」里直接下载，再按系统提示覆盖安装。第一次可能要允许小幕安装应用。也可从 [GitHub Releases](https://github.com/arixbit/xiaomu-mobile/releases) 手动下载。
+**弹幕没显示？** 在竖屏「弹幕」里检查「显示弹幕」开关，再按片名和集数搜索。集数留空可搜索全部分集。横屏时点「⋯ → 弹幕」也能匹配。
 
-**我的数据存在哪？** 配置、历史、收藏和播放偏好保存在本机。搜索、播放和弹幕匹配会访问对应服务。小幕不做遥测。
+**怎么更新？** 在[「设置 → 关于小幕」](docs/screenshots/about.webp?raw=true)查看当前版本。安卓在「设置 → 检查更新」里直接下载，再按系统提示覆盖安装。第一次可能要允许小幕安装应用。也可从 [GitHub Releases](https://github.com/arixbit/xiaomu-mobile/releases) 手动下载。
+
+**可以播放本地文件吗？** 移动版可以导入本地配置文件，暂不支持播放本地视频、加载外挂字幕或手动切换音轨。需要这些功能，可以使用[小幕桌面版](https://github.com/arixbit/xiaomu-desktop)。
+
+**我的数据存在哪？** 配置、历史、收藏和播放偏好保存在本机。搜索、播放和弹幕匹配会访问对应服务。小幕不做遥测。测试版暂不提供备份恢复和日志导出入口。
+
+## 更多截图
+
+以下截图来自 Android 测试版 v0.1.16，点图可放大。[截图与素材说明](docs/screenshots/credits.md)
+
+<details>
+<summary>搜片、选集与切换片源</summary>
+
+<table>
+  <tr><th>按片聚合</th><th>分集进度</th><th>切换片源</th></tr>
+  <tr>
+    <td width="33%"><a href="docs/screenshots/search.webp?raw=true"><img src="docs/screenshots/search.webp" alt="跨站搜索合并同名结果，标出上次可用的来源和响应时间"></a></td>
+    <td width="33%"><a href="docs/screenshots/search-detail.webp?raw=true"><img src="docs/screenshots/search-detail.webp" alt="详情页高亮上次看到的第 11 集，可从该集继续播放"></a></td>
+    <td width="33%"><a href="docs/screenshots/detail-sources.webp?raw=true"><img src="docs/screenshots/detail-sources.webp" alt="详情页的片源列表和当前来源可选的两条线路"></a></td>
+  </tr>
+</table>
+
+片库里的豆瓣榜单可以按 [电影](docs/screenshots/library-movie.webp?raw=true) · [电视](docs/screenshots/library-tv.webp?raw=true) · [综艺](docs/screenshots/library-variety.webp?raw=true) · [动画](docs/screenshots/library-animation.webp?raw=true) · [纪录片](docs/screenshots/library-documentary.webp?raw=true) 浏览。
+
+</details>
+
+<details>
+<summary>竖屏播放与弹幕设置</summary>
+
+<table>
+  <tr><th>选集</th><th>播放设置</th><th>弹幕匹配</th></tr>
+  <tr>
+    <td width="33%"><a href="docs/screenshots/episodes-portrait.webp?raw=true"><img src="docs/screenshots/episodes-portrait.webp" alt="竖屏画面下方的分集列表，当前播放第 8 集"></a></td>
+    <td width="33%"><a href="docs/screenshots/settings-portrait.webp?raw=true"><img src="docs/screenshots/settings-portrait.webp" alt="竖屏播放设置中的倍速、片头片尾时长和本剧自动跳过开关"></a></td>
+    <td width="33%"><a href="docs/screenshots/danmaku-portrait.webp?raw=true"><img src="docs/screenshots/danmaku-portrait.webp" alt="按片名和集数搜索弹幕，下方可调密度、字号、不透明度和延迟"></a></td>
+  </tr>
+</table>
+
+[查看竖屏换源界面](docs/screenshots/sources-portrait.webp?raw=true)
+
+</details>
+
+<details>
+<summary>横屏控制、换源与倍速</summary>
+
+[![横屏播放时的快进、快退、锁定、倍速和选集控件](docs/screenshots/player-landscape.webp)](docs/screenshots/player-landscape.webp?raw=true)
+
+<table>
+  <tr><th>横屏换源</th><th>横屏设置</th></tr>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/sources-landscape.webp?raw=true"><img src="docs/screenshots/sources-landscape.webp" alt="右侧片源列表显示当前来源和响应时间"></a></td>
+    <td width="50%"><a href="docs/screenshots/settings-landscape.webp?raw=true"><img src="docs/screenshots/settings-landscape.webp" alt="横屏侧栏显示播放倍速和片头片尾设置"></a></td>
+  </tr>
+</table>
+
+</details>
+
+<details>
+<summary>直播频道、设置与播放偏好</summary>
+
+<table>
+  <tr><th>直播频道</th><th>设置</th><th>播放偏好</th></tr>
+  <tr>
+    <td width="33%"><a href="docs/screenshots/live.webp?raw=true"><img src="docs/screenshots/live.webp" alt="按卫视频道分组浏览台标、线路数和收藏按钮"></a></td>
+    <td width="33%"><a href="docs/screenshots/settings.webp?raw=true"><img src="docs/screenshots/settings.webp" alt="管理影视源、直播源、媒体库和网盘账号的设置页"></a></td>
+    <td width="33%"><a href="docs/screenshots/playback.webp?raw=true"><img src="docs/screenshots/playback.webp" alt="弹幕密度、自动下一集、起播超时、自动换源和网盘画质偏好"></a></td>
+  </tr>
+</table>
+
+[网盘账号授权](docs/screenshots/cloud.webp?raw=true)
+
+</details>
+
+<details>
+<summary>配置导入与媒体库登录</summary>
+
+<table>
+  <tr><th>影视源</th><th>直播源</th><th>媒体库</th></tr>
+  <tr>
+    <td width="33%"><a href="docs/screenshots/import-config.webp?raw=true"><img src="docs/screenshots/import-config.webp" alt="通过剪贴板、扫码或本地文件导入点播配置"></a></td>
+    <td width="33%"><a href="docs/screenshots/import-live.webp?raw=true"><img src="docs/screenshots/import-live.webp" alt="粘贴频道表地址或扫码导入直播源"></a></td>
+    <td width="33%"><a href="docs/screenshots/media-login.webp?raw=true"><img src="docs/screenshots/media-login.webp" alt="添加服务器账号的空白登录表单"></a></td>
+  </tr>
+</table>
+
+[早期版本连接 Emby 后的媒体库实拍](docs/screenshots/emby-media-library.webp?raw=true)
+
+</details>
 
 ## 参与开发
 
@@ -117,12 +213,13 @@ https://ai.arixbit.me/xiaomu/altstore.json
 go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.20
 mygo doctor
 sh scripts/mygo-android.sh dev -platform android
-sh scripts/mygo-android.sh build -platform android
-sh scripts/mygo-ios.sh simulator
-sh scripts/mygo-ios.sh
-go test ./...
-go vet ./...
+sh scripts/build-test.sh android-arm64
+sh scripts/build-test.sh ios-simulator
+sh scripts/build-test.sh ios-arm64
+sh scripts/check-local.sh
 ```
+
+日常测试包、设备安装、外置卷与归档见[本地构建规范](docs/local-build.md)。三个测试目标均需 Git 和 Python 3，成功后按返回的 JSON 取本次路径。打包不会自动安装。Android 的 dev 命令会操作设备，只在授权调试时运行。
 
 Android 构建需要 SDK、NDK 和 JDK。仓库脚本会应用针对当前 MyGo 版本的 Android 补丁。
 
@@ -141,18 +238,6 @@ iOS 构建需要 macOS 与 Xcode。模拟器和真机都用 `scripts/mygo-ios.sh
 - [小幕桌面版](https://github.com/arixbit/xiaomu-desktop)提供了片源解析、本地代理、弹幕核心与交互参考。
 - [MyGo](https://github.com/egoist/mygo)与 Egoist 提供了原生界面和移动端构建工具。
 - 弹幕来源标识来自社区图标集，见[平台标识来源与许可](docs/danmaku-platform-marks.md)。
-
-## 详细功能说明
-
-<details>
-<summary>展开查看详细功能说明</summary>
-
-- **配置与规则**　点播主要使用用户导入的 TVBox 配置。移动版实现了 XML/JSON CMS、drpy2 JS、XBPQ 等规则，drpy2 的可用性取决于具体规则与宿主依赖。在 Android 上使用自备 JAR 前，请到「设置 → 影视源 → 站点」手动校验并授权，刷新后若包内容或声明的校验值发生变化，需重新确认。iOS 不支持 JAR 蜘蛛。
-- **播放与手势**　横拖时先预览目标时间，松手才跳转。左右长按分别临时快进和回退，松手恢复原倍速。横屏打开选集或弹幕设置时，右侧面板与视频并排显示。
-- **弹幕**　可以使用片源提供的弹幕，也可按片名和集数匹配。支持弹幕密度、字号、不透明度、延迟偏移和防挡字幕。也可以配置自己的弹弹play兼容服务。
-- **直播**　支持自备 M3U 和 TXT 频道列表。
-
-</details>
 
 ## 许可证
 

@@ -1,5 +1,7 @@
 # 在 iPhone 或 iPad 上安装小幕
 
+用户安装请看[图文教程](ios-install.md)。这篇保留给维护者，记下各条路径的限制。
+
 打开[小幕 GitHub Releases](https://github.com/arixbit/xiaomu-mobile/releases)，选一个版本，展开 **Assets（附件）**，找 `xiaomu-<版本>.ipa`。普通用户只需下载这个文件，不用编译。用电脑安装就把它存到电脑，用手机安装就存到「文件」里。
 
 - **找不到 IPA？** 如果 GitHub 提示加载失败，先刷新重试。附件已完整显示却没有 IPA，说明这个版本没有公开真机包。可以查看其他版本或等待发布。

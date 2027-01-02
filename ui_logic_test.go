@@ -393,15 +393,34 @@ func TestLiveFailureText(t *testing.T) {
 	}
 }
 
+func TestConfigURLSummary(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"", ""},
+		{"   ", ""},
+		{"local://abc123/config.json", ""},
+		{"https://example.com/path/a.json", "example.com/path/a.json"},
+		{"https://user:pass@example.com/sub/c.json?token=secret#frag", "example.com/sub/c.json"},
+		{"://bad", ""},
+	}
+	for _, tc := range cases {
+		if got := configURLSummary(tc.raw); got != tc.want {
+			t.Errorf("configURLSummary(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
+
 func TestConfigRowsOf(t *testing.T) {
 	rows := configRowsOf([]store.Config{
-		{ID: 1, Name: "主配置", IsCurrent: true},
-		{ID: 2, Name: "  ", LastError: "拉取失败"},
+		{ID: 1, Name: "主配置", URL: "https://example.com/sub/main.json?key=secret", IsCurrent: true},
+		{ID: 2, Name: "  ", URL: "local://deadbeef/config.json", LastError: "拉取失败"},
 	})
-	if rows[0].Name != "主配置" || !rows[0].IsCurrent || rows[0].LastError != "" {
+	if rows[0].Name != "主配置" || !rows[0].IsCurrent || rows[0].LastError != "" || rows[0].Address != "example.com/sub/main.json" || rows[0].Local {
 		t.Errorf("row0 = %+v", rows[0])
 	}
-	if rows[1].Name != "未命名配置" || rows[1].LastError != "拉取失败" {
+	if rows[1].Name != "未命名配置" || rows[1].LastError != "拉取失败" || rows[1].Address != "" || !rows[1].Local {
 		t.Errorf("row1 = %+v", rows[1])
 	}
 }

@@ -211,7 +211,9 @@ func (s *shell) restoreOriginal(p *playerState, replay *float64, message string)
 	p.forceResume = true
 	p.openGeneration++
 	p.engineGeneration++
-	p.cancelStartupTimeout()
+	p.started = false
+	p.cancelPlaybackTimeout()
+	p.stall = playbackStall{}
 	if video, ok := p.player.(*mpvVideo); ok && s.pip.separateLayer && s.pip.active {
 		_ = video.Stop()
 	} else if p.player != nil {
@@ -314,8 +316,13 @@ func (p *playerState) confirmedPosition() time.Duration {
 }
 
 func (p *playerState) resumeCarryPosition() (time.Duration, bool) {
-	if p.usesEpisodeClock() && !p.ads.pending && p.vp.Error == "" && p.ads.clock.seekPending(p.ads.clock.now()) {
-		return p.ads.clock.seekTarget, true
+	if !p.ads.pending && p.vp.Error == "" {
+		if p.usesEpisodeClock() && p.ads.clock.seekPending(p.ads.clock.now()) {
+			return p.ads.clock.seekTarget, true
+		}
+		if p.stall.seeking {
+			return p.stall.target, true
+		}
 	}
 	if p.hasConfirmedPosition() {
 		return p.confirmedPosition(), true

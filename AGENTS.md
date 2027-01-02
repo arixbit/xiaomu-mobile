@@ -62,6 +62,15 @@ entitlement（APNs、iCloud、App Groups 等），否则重签名后可能装不
 浏览内容并直接播放。服务端转码暂未开放。
 备份恢复 UI 不做（格式预留）、导出日志 UI 不做（本地日志保留）。
 
+## 本地开发、打包与安装
+
+所有 Agent 先读 [本地构建规范](docs/local-build.md)。常规检查用 `sh scripts/check-local.sh`。
+每次要新包用 `sh scripts/build-test.sh android-arm64`、`ios-arm64` 或 `ios-simulator`。
+只打包不安装、不启动。安装须有明确授权，按规范用 `--hold` 和本次准确 ID，
+通过标准输入向 `scripts/install-test.sh` 传自己的凭据。禁止按 latest 或扫描目录选包。
+多台设备先确认目标，不卸载、不清数据、不换签名。未签名 IPA 交给用户自签。
+禁止擅改共享配置、移动缓存、删除锁或批量清理。正式归档只收已验证的同次组合。
+
 ## 发布与 CNB 镜像同步
 
 发布操作先阅读 `docs/release.md`。GitHub 是移动端权威发布源，CNB 只保存经过验证的公开下载副本。
@@ -76,7 +85,6 @@ CNB 仓库地址是 `https://cnb.cool/arixbit/xiaomu-releases`。移动端 Relea
 - 将已验证文件的同字节副本上传到 CNB，不重新打包、不替换校验文件
 - 验证 CNB 匿名下载和文件哈希
 - 官网和移动端更新源切换到 CNB 前完成端到端验证
-- 发布后记录每个 CNB 附件的 `download_count`
 - 保留 GitHub 历史 Release 和已有安装包
 - 不把 CNB 访问令牌写入仓库、日志或文档
 

@@ -56,6 +56,7 @@ func (g pictureGesture) showing() bool {
 type picturePlayback interface {
 	Seek(time.Duration)
 	SetRate(float64)
+	Play()
 	Pause()
 }
 
@@ -265,12 +266,14 @@ func (p *playerState) finishPictureGesture(now time.Time, engine picturePlayback
 				if _, ok := engine.(fastSeeker); ok && p.pictureInput.target != p.pictureInput.from {
 					p.seekPlayback(engine, p.pictureInput.target)
 				}
-				// Setting a positive rate also resumes the player after rewind.
-				if p.playRequested() {
-					p.bufferAfter = now.Add(playerStartBufferDelay)
-				}
 			}
 			engine.SetRate(p.rate)
+			// Only rewind paused the engine. Restoring speed after a right
+			// hold must never override an intervening pause.
+			if p.pictureInput.mode == pictureRewind && p.playRequested() && !p.backgroundPaused {
+				p.bufferAfter = now.Add(playerStartBufferDelay)
+				engine.Play()
+			}
 		}
 	}
 	p.pictureInput = pictureGesture{}
@@ -307,10 +310,10 @@ func (p *playerState) seekPlaybackWith(engine picturePlayback, pos time.Duration
 	if p.bufferAfter.After(now) {
 		p.bufferAfter = now.Add(playerStartBufferDelay)
 	}
-	p.seekPos = pos.Seconds()
-	if p.seekValue != nil && !p.seekDragging {
-		p.seekValue.Set(p.seekPos)
+	if !fast {
+		p.trackPosition(now, pos, true)
 	}
+	p.setSeekPosition(pos)
 	p.anchorPos = pos
 	p.anchorAt = now
 	p.clockRateAdjust = 1

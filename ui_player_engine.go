@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"log/slog"
 	"runtime"
 	"slices"
 	"sync"
@@ -19,7 +21,6 @@ import (
 // intent, resume point and screen wake assertion across startup failures.
 type videoEngine interface {
 	picturePlayback
-	Play()
 	SetVolume(float64)
 	Destroy()
 	OnState(func(videoplayer.State))
@@ -39,6 +40,10 @@ func openSystemVideo(win *mygo.Window, url string, autoplay bool) (*systemVideo,
 
 func (v *systemVideo) view() ui.Element            { return ui.WebView(v.Player) }
 func (v *systemVideo) resumeFrame(w, h int) []byte { return captureResumeFrame(w, h) }
+
+type mpvSnapshotter interface {
+	Snapshot() mpv.Snapshot
+}
 
 type mpvController interface {
 	Play() error
@@ -67,12 +72,13 @@ const (
 )
 
 type mpvCmd struct {
-	kind  mpvCmdKind
-	pos   time.Duration
-	fast  bool
-	value float64
-	snap  mpv.Snapshot
-	at    time.Time
+	kind        mpvCmdKind
+	pos         time.Duration
+	fast        bool
+	value       float64
+	snap        mpv.Snapshot
+	at          time.Time
+	onSeekError func()
 }
 
 // mpvCommandQueue serializes libmpv mutations and stats queries off the UI
@@ -88,14 +94,14 @@ type mpvCommandQueue struct {
 	done   chan struct{}
 }
 
-func newMPVCommandQueue(ctrl mpvController, buffer *rebufferPolicy) *mpvCommandQueue {
+func newMPVCommandQueue(ctrl mpvController, buffer *rebufferPolicy, audioOutput string) *mpvCommandQueue {
 	q := &mpvCommandQueue{
 		ctrl:   ctrl,
 		buffer: buffer,
 		wake:   make(chan struct{}, 1),
 		done:   make(chan struct{}),
 	}
-	go logging.Guard("mpvCommands", q.run)
+	go logging.Guard("mpvCommands", func() { q.run(audioOutput == androidVODAudioOutput) })
 	return q
 }
 
@@ -132,9 +138,32 @@ func (q *mpvCommandQueue) enqueue(cmd mpvCmd) {
 	}
 }
 
-func (q *mpvCommandQueue) run() {
+func (q *mpvCommandQueue) setSpeed(rate float64) bool {
+	// Report a blocked native call without launching a competing player command.
+	slow := time.AfterFunc(2*time.Second, func() {
+		logging.Warn(context.Background(), "mpv speed change still pending", slog.Float64("rate", rate))
+	})
+	defer slow.Stop()
+	if err := q.ctrl.SetSpeed(rate); err != nil {
+		logging.Warn(context.Background(), "mpv speed change failed", slog.Float64("rate", rate))
+		return false
+	}
+	return true
+}
+
+func selectedAudioChannels(tracks []mpv.Track) int {
+	for _, track := range tracks {
+		if track.Type == mpv.TrackAudio && track.Selected {
+			return track.Channels
+		}
+	}
+	return 0
+}
+
+func (q *mpvCommandQueue) run(checkChannels bool) {
 	defer close(q.done)
 	var pausedIntent bool
+	var retryNormalSpeed bool
 	for {
 		q.mu.Lock()
 		if len(q.queue) == 0 {
@@ -157,22 +186,36 @@ func (q *mpvCommandQueue) run() {
 			if q.buffer != nil {
 				q.buffer.reset(q.ctrl)
 			}
-			if cmd.fast {
-				_ = q.ctrl.SeekFast(cmd.pos)
-			} else {
-				_ = q.ctrl.Seek(cmd.pos)
-			}
+			cmd.runSeek(q.ctrl)
 		case mpvCmdVolume:
 			_ = q.ctrl.SetVolume(cmd.value)
 		case mpvCmdRate:
-			// The native rate control also resumes after a hold-to-rewind pause.
-			if err := q.ctrl.SetSpeed(cmd.value); err == nil {
-				if s := q.ctrl.Snapshot(); (s.Paused || pausedIntent) && !s.EOF {
-					pausedIntent = false
-					_ = q.ctrl.Play()
-				}
+			retryNormalSpeed = false
+			if !q.setSpeed(cmd.value) {
+				retryNormalSpeed = cmd.value == 1
+			} else if q.buffer != nil {
+				q.buffer.rateChanged(q.ctrl, cmd.value)
 			}
 		case mpvCmdRebuffer:
+			// OpenSL ES only outputs stereo. Once the selected track is known,
+			// keep surround on AudioTrack without reloading it on speed changes.
+			if checkChannels {
+				channels := selectedAudioChannels(cmd.snap.Tracks)
+				checkChannels = channels <= 0
+				if channels > 2 {
+					if err := q.ctrl.SetPropertyString("ao", "audiotrack,opensles"); err != nil {
+						logging.Warn(context.Background(), "mpv multichannel output switch failed")
+					}
+				}
+			}
+			// The page reapplies non-default rates on resume. Retry a rejected
+			// 1x only once, when a playing snapshot still reports another rate.
+			if retryNormalSpeed && !pausedIntent && cmd.snap.State == mpv.StatePlaying && cmd.snap.Speed > 0 {
+				retryNormalSpeed = false
+				if cmd.snap.Speed != 1 {
+					q.setSpeed(1)
+				}
+			}
 			if q.buffer != nil {
 				q.buffer.update(q.ctrl, cmd.snap, cmd.at)
 			}
@@ -183,6 +226,22 @@ func (q *mpvCommandQueue) run() {
 		case mpvCmdClose:
 			_ = q.ctrl.Close()
 			return
+		}
+	}
+}
+
+func (cmd mpvCmd) runSeek(ctrl mpvController) {
+	var err error
+	if cmd.fast {
+		err = ctrl.SeekFast(cmd.pos)
+	} else {
+		err = ctrl.Seek(cmd.pos)
+	}
+	if err != nil {
+		// Native errors may include the stream URL.
+		logging.Warn(context.Background(), "mpv seek failed", slog.Bool("fast", cmd.fast))
+		if cmd.onSeekError != nil {
+			cmd.onSeekError()
 		}
 	}
 }
@@ -218,14 +277,16 @@ func mpvSeekFlags(s mpv.Snapshot) (seeking, buffering bool) {
 
 type mpvVideo struct {
 	*mpv.Player
-	cmds      *mpvCommandQueue
-	destroyed atomic.Bool
-	onState   func(videoplayer.State) // UI thread only
-	seeking   bool                    // UI thread only
-	buffering bool                    // UI thread only
-	cached    *ui.Signal[[]mpv.CacheRange]
-	buffer    rebufferPolicy
-	pipMu     sync.Mutex // serialize overlapping PiP enter/leave transitions
+	cmds        *mpvCommandQueue
+	destroyed   atomic.Bool
+	onState     func(videoplayer.State) // UI thread only
+	seeking     bool                    // UI thread only
+	buffering   bool                    // UI thread only
+	seekID      uint64
+	onSeekError func(uint64, time.Duration)
+	cached      *ui.Signal[[]mpv.CacheRange]
+	buffer      rebufferPolicy
+	pipMu       sync.Mutex // serialize overlapping PiP enter/leave transitions
 }
 
 func openVideo(win *mygo.Window, url string, autoplay, live bool) (videoEngine, error) {
@@ -256,7 +317,7 @@ func openMPV(win *mygo.Window, url string, opts mpv.OpenOptions, live bool) (*mp
 	// iOS reports a suspend even while PiP is visible. The shell handles
 	// lock and background pauses there, independently of the GLES guard.
 	pauseOnLock := runtime.GOOS != "ios"
-	extra := mpvExtraOptions(live, opts.NetworkAcceleration)
+	extra := mpvExtraOptions(runtime.GOOS, live, opts.NetworkAcceleration)
 	if runtime.GOOS == "ios" {
 		extra["screenshot-sw"] = "yes"
 	}
@@ -289,7 +350,7 @@ func openMPV(win *mygo.Window, url string, opts mpv.OpenOptions, live bool) (*mp
 		return nil, err
 	}
 	v.Player = player
-	v.cmds = newMPVCommandQueue(player, &v.buffer)
+	v.cmds = newMPVCommandQueue(player, &v.buffer, extra["ao"])
 	if err := player.Open(url, opts); err != nil {
 		v.destroyed.Store(true)
 		v.cmds.Close()
@@ -381,25 +442,21 @@ func (v *mpvVideo) Pause() {
 	}
 }
 
-func (v *mpvVideo) Seek(pos time.Duration) {
-	if v.cmds != nil {
-		v.cmds.Seek(pos)
-		return
-	}
-	if v.Player != nil {
-		v.buffer.reset(v.Player)
-		_ = v.Player.Seek(pos)
-	}
-}
+func (v *mpvVideo) Seek(pos time.Duration)     { v.seek(pos, false) }
+func (v *mpvVideo) SeekFast(pos time.Duration) { v.seek(pos, true) }
 
-func (v *mpvVideo) SeekFast(pos time.Duration) {
-	if v.cmds != nil {
-		v.cmds.SeekFast(pos)
-		return
+func (v *mpvVideo) seek(pos time.Duration, fast bool) {
+	v.seekID++
+	cmd := mpvCmd{kind: mpvCmdSeek, pos: pos, fast: fast}
+	// Rewind previews are followed by a final exact seek on release.
+	if fn, id := v.onSeekError, v.seekID; !fast && fn != nil {
+		cmd.onSeekError = func() { fn(id, pos) }
 	}
-	if v.Player != nil {
+	if v.cmds != nil {
+		v.cmds.enqueue(cmd)
+	} else if v.Player != nil {
 		v.buffer.reset(v.Player)
-		_ = v.Player.SeekFast(pos)
+		cmd.runSeek(v.Player)
 	}
 }
 
@@ -419,17 +476,13 @@ func (v *mpvVideo) SetRate(rate float64) {
 		return
 	}
 	if v.Player != nil {
-		// The native rate control also resumes after a hold-to-rewind pause.
-		if err := v.SetSpeed(rate); err == nil {
-			if s := v.Snapshot(); s.Paused && !s.EOF {
-				v.Play()
-			}
-		}
+		_ = v.SetSpeed(rate)
 	}
 }
 
 func (v *mpvVideo) Destroy() {
 	v.onState = nil
+	v.onSeekError = nil
 	v.seeking, v.buffering = false, false
 	v.destroyed.Store(true)
 	if v.cmds != nil {

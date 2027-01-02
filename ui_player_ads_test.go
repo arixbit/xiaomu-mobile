@@ -302,6 +302,7 @@ func TestAdClocks(t *testing.T) {
 		t.Fatal("matched comments", got)
 	}
 	p.ads = adPlayback{restored: plan}
+	p.stall = playbackStall{}
 	if _, ok := p.danmakuTime(10 * time.Second); ok {
 		t.Fatal("programme comments during insert")
 	}
@@ -342,7 +343,7 @@ func TestAdLineSwitchFlushesOriginal(t *testing.T) {
 				p.failoverUndo = &failoverUndoState{lineIdx: 1, startPos: 212}
 				s.revertFailover(p)
 			}
-			defer p.cancelStartupTimeout()
+			defer p.cancelPlaybackTimeout()
 			defer p.cancel()
 			if got := s.playback.SiteEpisodePosition(0, e.Site.Key, ref.VideoID, ref.Line, ref.Episode); got != 232 {
 				t.Fatalf("old line %.0fs, want 232s", got)
@@ -368,7 +369,7 @@ func TestAdTailAdvanceOnlyOnce(t *testing.T) {
 	gen := p.engineGeneration
 	defer func() {
 		p.cancelTailAdvance()
-		p.cancelStartupTimeout()
+		p.cancelPlaybackTimeout()
 		if p.cancel != nil {
 			p.cancel()
 		}
@@ -403,7 +404,7 @@ func TestAdToggleFlushesHistory(t *testing.T) {
 		t.Fatal("initial position must be confirmed")
 	}
 	s.toggleSmartAds(p)
-	defer p.cancelStartupTimeout()
+	defer p.cancelPlaybackTimeout()
 	if p.cancel != nil {
 		defer p.cancel()
 	}
@@ -430,7 +431,7 @@ func TestAdTailSlider(t *testing.T) {
 			eng.notify(videoplayer.State{Ready: true, Ended: true, Position: 400 * time.Second, Duration: 400 * time.Second})
 			defer func() {
 				p.cancelTailAdvance()
-				p.cancelStartupTimeout()
+				p.cancelPlaybackTimeout()
 				if p.cancel != nil {
 					p.cancel()
 				}
@@ -452,7 +453,7 @@ func TestAdTailSlider(t *testing.T) {
 				return
 			}
 			tt := ui.NewTester(func() {
-				s.playerSeek(p)
+				s.playerSeek(p, true)
 				// Tester advances its own clock, separate from the engine callback.
 				now := ui.Current().Now()
 				p.skipNotice.expiresAt = now.Add(skipNoticeDuration)
@@ -710,7 +711,7 @@ func TestAdToggleWhileOpening(t *testing.T) {
 	}
 	s.player = p
 	s.toggleSmartAds(p)
-	defer p.cancelStartupTimeout()
+	defer p.cancelPlaybackTimeout()
 	if p.cancel != nil {
 		defer p.cancel()
 	}
@@ -842,7 +843,7 @@ func TestAdAcceptedPlaylistCompletesReady(t *testing.T) {
 	for _, n := range []int{0, 1, 2, 3} {
 		eng.notify(videoplayer.State{Ready: true, Playing: true, Duration: 400 * time.Second, Position: time.Duration(n) * time.Second})
 	}
-	if p.ads.pending || !p.vp.Ready || eng.seeks != 1 || eng.seek != 40*time.Second || p.failoverTimer != nil {
+	if p.ads.pending || !p.vp.Ready || eng.seeks != 1 || eng.seek != 40*time.Second || p.failoverTimer == nil {
 		t.Fatalf("status=%d pending=%t ready=%t seeks=%d seek=%v timer=%v", res.StatusCode, p.ads.pending, p.vp.Ready, eng.seeks, eng.seek, p.failoverTimer)
 	}
 	eng.notify(videoplayer.State{Ready: true, Playing: true, Duration: 400 * time.Second, Position: 40 * time.Second})
@@ -852,6 +853,10 @@ func TestAdAcceptedPlaylistCompletesReady(t *testing.T) {
 	rows, err := st.ListHistory(store.HistoryKindSite, 0)
 	if err != nil || len(rows) != 1 || rows[0].Position != 40 || rows[0].Duration != 400 {
 		t.Fatalf("history=%v err=%v", rows, err)
+	}
+	eng.notify(videoplayer.State{Ready: true, Playing: true, Duration: 400 * time.Second, Position: 41 * time.Second})
+	if !p.started || p.failoverTimer != nil {
+		t.Fatalf("forward progress did not confirm startup: started=%t timer=%v", p.started, p.failoverTimer)
 	}
 }
 
@@ -1001,14 +1006,24 @@ func TestAdPausedOriginalManualPlayStartupTimeout(t *testing.T) {
 		t.Fatal("resume before ready should re-arm startup timeout")
 	}
 	second.notify(videoplayer.State{Ready: true, Playing: true, Duration: 420 * time.Second})
+	if p.failoverTimer == nil {
+		t.Fatal("ready without forward progress should keep startup timeout armed")
+	}
+	resume := time.Duration(p.startPos * float64(time.Second))
+	second.notify(videoplayer.State{Ready: true, Playing: true, Duration: 420 * time.Second, Position: resume})
+	if p.failoverTimer == nil {
+		t.Fatal("resume seek landing alone should keep startup timeout armed")
+	}
+	second.notify(videoplayer.State{Ready: true, Playing: true, Duration: 420 * time.Second, Position: resume + time.Second})
 	if p.failoverTimer != nil {
-		t.Fatal("ready should cancel startup timeout")
+		t.Fatal("forward progress should cancel startup timeout")
 	}
 	s.handleStartupTimeout(p, oldGen, oldToken)
 	if p.openErr != "" || p.player != second {
 		t.Fatal("stale startup timeout affected active session")
 	}
 
+	p.started = false
 	p.vp.Ready = false
 	s.armStartupTimeout(p, p.openGeneration)
 	if p.failoverTimer == nil {
@@ -1114,7 +1129,7 @@ func TestAdTailReplayNotCutByAutoOutroSkip(t *testing.T) {
 	t.Run("tail_ad_replay_completes_last_10s", func(t *testing.T) {
 		_, p, second := run(t, 41)
 		defer func() {
-			p.cancelStartupTimeout()
+			p.cancelPlaybackTimeout()
 			if p.cancel != nil {
 				p.cancel()
 			}
@@ -1131,7 +1146,7 @@ func TestAdTailReplayNotCutByAutoOutroSkip(t *testing.T) {
 	t.Run("mid_ad_replay_keeps_auto_outro_skip", func(t *testing.T) {
 		_, p, second := run(t, 21)
 		defer func() {
-			p.cancelStartupTimeout()
+			p.cancelPlaybackTimeout()
 			if p.cancel != nil {
 				p.cancel()
 			}
@@ -1345,14 +1360,19 @@ func TestAdResumeByRateStartupTimeout(t *testing.T) {
 		return s, p, eng
 	}
 
-	t.Run("portrait_settings_rate_click_arms_once_and_cancels_on_ready", func(t *testing.T) {
+	t.Run("portrait_settings_rate_click_preserves_pause_and_explicit_play_arms_once", func(t *testing.T) {
 		s, p, eng := newPaused(t)
 		tt := ui.NewTester(func() { s.portraitSettingsPane(p) }, 390, 400)
 		if err := tt.Click("1.5x"); err != nil {
 			t.Fatal(err)
 		}
+		if p.playRequested() || p.failoverTimer != nil || p.rate != 1.5 {
+			t.Fatalf("rate=%.1f play=%t hasTimer=%t", p.rate, p.playRequested(), p.failoverTimer != nil)
+		}
+		p.releaseAwake = func() {}
+		s.togglePlay(p)
 		if !p.playRequested() || p.vp.Ready || p.failoverTimer == nil {
-			t.Fatalf("rate=%.1f play=%t ready=%t hasTimer=%t", p.rate, p.playRequested(), p.vp.Ready, p.failoverTimer != nil)
+			t.Fatalf("explicit play missing timeout: play=%t ready=%t hasTimer=%t", p.playRequested(), p.vp.Ready, p.failoverTimer != nil)
 		}
 		firstTimer, firstGen, firstToken := p.failoverTimer, p.openGeneration, p.failoverToken
 		if err := tt.Click("2.0x"); err != nil {
@@ -1361,16 +1381,19 @@ func TestAdResumeByRateStartupTimeout(t *testing.T) {
 		if p.failoverTimer != firstTimer || p.failoverToken != firstToken {
 			t.Fatal("changing rate while already awaiting startup replaced timer")
 		}
-		p.releaseAwake = func() {}
 		eng.notify(videoplayer.State{Ready: true, Playing: true, Duration: 420 * time.Second})
+		if p.failoverTimer == nil {
+			t.Fatal("ready without forward progress canceled startup timeout")
+		}
+		eng.notify(videoplayer.State{Ready: true, Playing: true, Duration: 420 * time.Second, Position: time.Second})
 		if p.failoverTimer != nil {
-			t.Fatal("ready did not cancel startup timeout")
+			t.Fatal("forward progress did not cancel startup timeout")
 		}
 		if err := tt.Click("1.0x"); err != nil {
 			t.Fatal(err)
 		}
 		if p.failoverTimer != nil {
-			t.Fatal("changing rate after ready should not re-arm startup timeout")
+			t.Fatal("changing rate after startup should not re-arm startup timeout")
 		}
 		s.handleStartupTimeout(p, firstGen, firstToken)
 		if p.openErr != "" || p.player != eng {
@@ -1378,21 +1401,11 @@ func TestAdResumeByRateStartupTimeout(t *testing.T) {
 		}
 	})
 
-	t.Run("landscape_cycle_and_speed_panel_arm_timer", func(t *testing.T) {
-		s1, p1, _ := newPaused(t)
-		s1.cycleRate(p1)
-		if !p1.playRequested() || p1.failoverTimer == nil {
+	t.Run("landscape_cycle_preserves_pause", func(t *testing.T) {
+		_, p1, _ := newPaused(t)
+		p1.cycleRate()
+		if p1.playRequested() || p1.failoverTimer != nil {
 			t.Fatalf("cycleRate play=%t hasTimer=%t", p1.playRequested(), p1.failoverTimer != nil)
-		}
-
-		s2, p2, _ := newPaused(t)
-		p2.panel = panelSpeed
-		tt := ui.NewTester(func() { s2.panelBody(p2) }, 390, 400)
-		if err := tt.Click("1.5x"); err != nil {
-			t.Fatal(err)
-		}
-		if !p2.playRequested() || p2.failoverTimer == nil {
-			t.Fatalf("panelSpeed play=%t hasTimer=%t", p2.playRequested(), p2.failoverTimer != nil)
 		}
 	})
 
@@ -1415,10 +1428,9 @@ func TestAdResumeByRateStartupTimeout(t *testing.T) {
 				if kind == "ended" {
 					p.vp.Ended = true
 				}
-				s := &shell{win: &mygo.Window{}, player: p}
 				p.player = eng
-				t.Cleanup(func() { p.cancelStartupTimeout() })
-				s.applyPlaybackRate(p, 1.5)
+				t.Cleanup(func() { p.cancelPlaybackTimeout() })
+				p.applyPlaybackRate(1.5)
 				if p.failoverTimer != nil {
 					t.Fatalf("%s unexpectedly armed startup timeout", kind)
 				}
@@ -1891,7 +1903,7 @@ func TestPlayerLifecyclePendingSeekConsistency(t *testing.T) {
 				t.Fatalf("precondition failed: rec=%t orig=%.0f", p.canRecordPosition(), p.originalPosition())
 			}
 			t.Cleanup(func() {
-				p.cancelStartupTimeout()
+				p.cancelPlaybackTimeout()
 				if p.cancel != nil {
 					p.cancel()
 				}
@@ -1959,7 +1971,7 @@ func TestPlayerLifecyclePendingSeekConsistency(t *testing.T) {
 		if p.cancel != nil {
 			defer p.cancel()
 		}
-		p.cancelStartupTimeout()
+		p.cancelPlaybackTimeout()
 		if p.seekPos != 0 || p.epIdx != 1 {
 			t.Fatalf("after episode switch: seekPos=%.0f epIdx=%d", p.seekPos, p.epIdx)
 		}

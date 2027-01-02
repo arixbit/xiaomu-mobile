@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	mpv "github.com/arixbit/mygo-player"
@@ -163,6 +164,7 @@ type testVideoEngine struct {
 	buffering bool
 	seek      time.Duration
 	seeks     int
+	rate      float64
 	closed    bool
 	plays     int
 	pauses    int
@@ -295,7 +297,7 @@ func TestPlayerProgressAndControlsKeepVideoMounted(t *testing.T) {
 
 func (v *testVideoEngine) OnState(fn func(videoplayer.State)) { v.notify = fn }
 func (v *testVideoEngine) Seek(pos time.Duration)             { v.seek, v.seeks = pos, v.seeks+1 }
-func (v *testVideoEngine) SetRate(float64)                    {}
+func (v *testVideoEngine) SetRate(rate float64)               { v.rate = rate }
 func (v *testVideoEngine) SetVolume(float64)                  {}
 func (v *testVideoEngine) Play()                              { v.plays++ }
 func (v *testVideoEngine) Pause()                             { v.pauses++ }
@@ -555,6 +557,7 @@ func TestPlayerEngineResumeAndLateCallbacks(t *testing.T) {
 
 type fakeMPVController struct {
 	mu           sync.Mutex
+	restoreErr   error
 	ops          []string
 	seeks        []time.Duration
 	closes       int
@@ -612,6 +615,9 @@ func (f *fakeMPVController) SetVolume(v float64) error {
 
 func (f *fakeMPVController) SetSpeed(rate float64) error {
 	f.record("speed=" + strings.TrimSuffix(time.Duration(rate*float64(time.Second)).String(), "s"))
+	if rate == 1 {
+		return f.restoreErr
+	}
 	return nil
 }
 
@@ -657,13 +663,94 @@ func (f *fakeMPVController) snapshotOps() ([]string, []time.Duration, int) {
 	return append([]string(nil), f.ops...), append([]time.Duration(nil), f.seeks...), f.closes
 }
 
+func TestMPVCommandQueueAudioOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		output   string
+		channels int
+		want     string
+	}{
+		{"stereo", androidVODAudioOutput, 2, "speed=2,speed=1"},
+		{"surround", androidVODAudioOutput, 6, "setprop:ao=audiotrack,opensles,speed=2,speed=1"},
+		{"default output", "", 6, "speed=2,speed=1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctrl := &fakeMPVController{}
+				q := newMPVCommandQueue(ctrl, nil, tc.output)
+				defer q.Close()
+				notify := func(channels int) {
+					q.Rebuffer(mpv.Snapshot{Tracks: []mpv.Track{
+						{Type: mpv.TrackAudio, Channels: 6},
+						{Type: mpv.TrackAudio, Selected: true, Channels: channels},
+					}}, time.Now())
+					synctest.Wait()
+				}
+				notify(0)
+				notify(tc.channels)
+				for _, rate := range []float64{2, 1} {
+					q.SetRate(rate)
+					synctest.Wait()
+					notify(tc.channels)
+				}
+				ops, _, _ := ctrl.snapshotOps()
+				if got := strings.Join(ops, ","); got != tc.want {
+					t.Fatalf("operations = %s, want %s", got, tc.want)
+				}
+			})
+		})
+	}
+}
+
+func TestMPVCommandQueueRestoreNormalSpeed(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		fail     bool
+		reported float64
+		newRate  float64
+		want     string
+	}{
+		{"success ignores delayed snapshot", false, 2, 0, "speed=2,speed=1"},
+		{"failure retries once", true, 2, 0, "speed=2,speed=1,speed=1"},
+		{"already restored", true, 1, 0, "speed=2,speed=1"},
+		{"new selection wins", true, 2, 1.5, "speed=2,speed=1,speed=1.5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctrl := &fakeMPVController{}
+				if tc.fail {
+					ctrl.restoreErr = errors.New("speed rejected")
+				}
+				q := newMPVCommandQueue(ctrl, nil, "")
+				defer q.Close()
+				q.SetRate(2)
+				synctest.Wait()
+				q.SetRate(1)
+				synctest.Wait()
+				if tc.newRate != 0 {
+					q.SetRate(tc.newRate)
+					synctest.Wait()
+				}
+				for _, state := range []mpv.State{mpv.StateBuffering, mpv.StatePlaying, mpv.StatePlaying} {
+					q.Rebuffer(mpv.Snapshot{State: state, Speed: tc.reported}, time.Now())
+					synctest.Wait()
+				}
+				ops, _, _ := ctrl.snapshotOps()
+				if got := strings.Join(ops, ","); got != tc.want {
+					t.Fatalf("operations = %s, want %s", got, tc.want)
+				}
+			})
+		})
+	}
+}
+
 func TestMPVCommandQueueDoesNotBlockAndCoalescesSeeks(t *testing.T) {
 	ctrl := &fakeMPVController{
 		seekEntered: make(chan time.Duration, 4),
 		seekRelease: make(chan struct{}),
 	}
 	buf := rebufferPolicy{extended: true}
-	q := newMPVCommandQueue(ctrl, &buf)
+	q := newMPVCommandQueue(ctrl, &buf, "")
 	q.Seek(10 * time.Second)
 	if got := <-ctrl.seekEntered; got != 10*time.Second {
 		t.Fatalf("first seek = %v, want 10s", got)
@@ -710,12 +797,12 @@ func TestMPVCommandQueueDoesNotBlockAndCoalescesSeeks(t *testing.T) {
 		t.Fatalf("seeks = %v, want [10s 40s]", seeks)
 	}
 	joined := strings.Join(ops, ",")
-	for _, want := range []string{"setprop:cache-pause-wait=1", "volume=60", "pause", "speed=1.5", "play", "seek=40s", "close"} {
+	for _, want := range []string{"setprop:cache-pause-wait=1", "volume=60", "pause", "speed=1.5", "seek=40s", "close"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("ops %v missing %q", ops, want)
 		}
 	}
-	for _, unwanted := range []string{"volume=40", "seek=20s", "seek=30s", "stats"} {
+	for _, unwanted := range []string{"volume=40", "seek=20s", "seek=30s", "stats", "play"} {
 		if strings.Contains(joined, unwanted) {
 			t.Fatalf("ops %v unexpectedly contained %q", ops, unwanted)
 		}
@@ -727,7 +814,7 @@ func TestMPVCommandQueueCloseDropsPendingAndDoesNotBlock(t *testing.T) {
 		seekEntered: make(chan time.Duration, 2),
 		seekRelease: make(chan struct{}),
 	}
-	q := newMPVCommandQueue(ctrl, &rebufferPolicy{})
+	q := newMPVCommandQueue(ctrl, &rebufferPolicy{}, "")
 	q.Seek(10 * time.Second)
 	<-ctrl.seekEntered
 	done := make(chan struct{})
@@ -758,7 +845,7 @@ func TestMPVCommandQueueRebufferRunsOffUIThread(t *testing.T) {
 		statsEntered: make(chan struct{}, 2),
 		statsRelease: make(chan struct{}),
 	}
-	q := newMPVCommandQueue(ctrl, &rebufferPolicy{})
+	q := newMPVCommandQueue(ctrl, &rebufferPolicy{}, "")
 	snap := mpv.Snapshot{State: mpv.StatePlaying, Speed: 1, Position: 10 * time.Second, Duration: time.Minute, DownloadSpeed: 50000}
 	t0 := time.Unix(100, 0)
 	done := make(chan struct{})
@@ -797,4 +884,85 @@ func TestMPVCommandQueueRebufferRunsOffUIThread(t *testing.T) {
 	if !strings.Contains(strings.Join(ops, ","), "setprop:cache-pause-wait=2") {
 		t.Fatalf("expected cache-pause-wait=2 after two slow samples, got %v", ops)
 	}
+}
+
+func TestPlayerAdaptsToShortWindow(t *testing.T) {
+	s, v := playingPiPTest(false)
+	p := s.player
+	p.rate = 1.5
+	p.vp.Duration = 2 * time.Hour
+	p.vp.Playing = false
+	p.bufferAfter = time.Time{}
+	tt := ui.NewTester(s.view, 407, 900)
+	defer tt.Close()
+	tt.SetInsets(26, 0, 16, 0)
+	s.playbackResigned()
+	s.playbackSuspended()
+	tt.Resize(900, 407)
+	tt.SetInsets(26, 0, 16, 34)
+	s.playbackForeground()
+	tt.Frame()
+	for _, size := range [][2]float32{{900, 407}, {640, 360}, {490, 245}, {400, 220}, {360, 200}} {
+		w, h := size[0], size[1]
+		tt.Resize(w, h)
+		for _, label := range []string{"返回", "播放进度", "更多", "全屏"} {
+			r, ok := tt.Find(label)
+			if !ok || r.X < 34 || r.X+r.W > w || r.Y < 26 || r.Y+r.H > h-16 || label == "播放进度" && r.W < 60 {
+				t.Errorf("%gx%g %s unavailable: %+v", w, h, label, r)
+			}
+		}
+	}
+	tt.Resize(900, 407)
+	for _, label := range []string{"更多", "播放设置", "关闭面板", "全屏", "退出全屏"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("%s: %v", label, err)
+		}
+	}
+	if _, ok := tt.Find("返回"); !ok || p.fullscreen || !p.backgroundPaused || p.rate != 1.5 || v.plays != 0 {
+		t.Fatal("automatic layout changed playback or explicit fullscreen state")
+	}
+	if err := tt.Click("选集"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Resize(407, 900)
+	tt.SetInsets(26, 0, 16, 0)
+	if _, ok := tt.Find("设置"); !ok || p.player != v || v.closed || p.panel != panelNone {
+		t.Fatal("portrait playback was not restored")
+	}
+}
+
+type rejectingSeekController struct{ fakeMPVController }
+
+func (c *rejectingSeekController) Seek(time.Duration) error {
+	return errors.New("seek rejected")
+}
+
+func TestRejectedSeekOnlyAffectsLatestRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, _ := playingPiPTest(false)
+		p := s.player
+		tt := ui.NewTester(func() { s.viewCtx.Store(ui.Current()) }, 390, 844)
+		defer tt.Close()
+		v := &mpvVideo{cmds: newMPVCommandQueue(&rejectingSeekController{}, nil, "")}
+		s.attachEngine(p, v, true)
+		defer s.teardownEngine(p)
+		p.started = true
+		s.watchPlayback(p)
+		p.seekPlayback(v, 20*time.Second)
+		synctest.Wait()
+		p.seekPlayback(v, 30*time.Second)
+		tt.Frame()
+		synctest.Wait()
+		tt.Frame()
+		if !p.stall.offerRetry || p.stall.target != 30*time.Second || p.canRecordPosition() {
+			t.Fatal("latest seek failure lost its retry target")
+		}
+		p.seekPlayback(v, 40*time.Second)
+		synctest.Wait()
+		s.togglePlay(p)
+		tt.Frame()
+		if p.stall.offerRetry || p.playRequested() || p.seekPos != p.vp.Position.Seconds() {
+			t.Fatal("late seek failure overrode pause")
+		}
+	})
 }

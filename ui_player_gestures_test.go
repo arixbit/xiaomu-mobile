@@ -11,15 +11,16 @@ import (
 )
 
 type picturePlaybackLog struct {
-	seeks      []time.Duration
-	rates      []float64
-	pauses     int
-	levelModes []pictureGestureMode
-	levels     []float64
+	seeks         []time.Duration
+	rates         []float64
+	pauses, plays int
+	levelModes    []pictureGestureMode
+	levels        []float64
 }
 
 func (l *picturePlaybackLog) Seek(pos time.Duration) { l.seeks = append(l.seeks, pos) }
 func (l *picturePlaybackLog) SetRate(rate float64)   { l.rates = append(l.rates, rate) }
+func (l *picturePlaybackLog) Play()                  { l.plays++ }
 func (l *picturePlaybackLog) Pause()                 { l.pauses++ }
 
 func TestPictureDoubleTap(t *testing.T) {
@@ -276,7 +277,7 @@ func (l *fastPicturePlaybackLog) SetRate(rate float64) {
 }
 
 func TestPictureRewindUsesFastSeekAndCommitsExact(t *testing.T) {
-	p := &playerState{rate: 1.25, vp: videoplayer.State{
+	p := &playerState{rate: 1.25, bufferAfter: time.Now(), vp: videoplayer.State{
 		Ready: true, Playing: true, Position: 10 * time.Second, Duration: time.Minute,
 	}}
 	log := &fastPicturePlaybackLog{picturePlaybackLog: &picturePlaybackLog{}}
@@ -293,6 +294,9 @@ func TestPictureRewindUsesFastSeekAndCommitsExact(t *testing.T) {
 		t.Fatalf("rewind ticks should use SeekFast only: fast=%v exact=%v", log.fastSeeks, log.seeks)
 	}
 	tt.FingerUp(ui.Point{X: 80, Y: 120})
+	if log.plays != 1 {
+		t.Fatal("rewind did not explicitly resume")
+	}
 	if len(log.seeks) != 1 || log.seeks[0] != log.fastSeeks[len(log.fastSeeks)-1] {
 		t.Fatalf("release should commit exact seek to %v, got %v", log.fastSeeks[len(log.fastSeeks)-1], log.seeks)
 	}
