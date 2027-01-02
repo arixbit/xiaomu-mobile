@@ -226,6 +226,8 @@ func (s *shell) restoreOriginal(p *playerState, replay *float64, message string)
 	p.seeked = false
 	p.resumeTarget = 0
 	p.vp = videoplayer.State{}
+	p.engineSeeking = false
+	p.nonClockUnconfirmed = false
 	p.openErr = ""
 	p.bufferSpeed = bufferDownloadSample{}
 	p.pictureInput = pictureGesture{}
@@ -299,9 +301,9 @@ func (p *playerState) hasConfirmedPosition() bool {
 		if p.ads.clock.hasConfirmed {
 			return true
 		}
-		return p.vp.Ready && !p.ads.clock.seekPending(p.ads.clock.now())
+		return p.vp.Ready && !p.engineSeeking && !p.ads.clock.seekPending(p.ads.clock.now())
 	}
-	return p.vp.Ready
+	return p.vp.Ready && !p.nonClockUnconfirmed
 }
 
 func (p *playerState) confirmedPosition() time.Duration {
@@ -495,6 +497,10 @@ func (c *episodeClock) confirm(raw, pos time.Duration, now time.Time) {
 }
 
 func (c *episodeClock) observe(prev, st videoplayer.State, now time.Time, rate float64) clockObservation {
+	return c.observeState(prev, st, now, rate, false, false)
+}
+
+func (c *episodeClock) observeState(prev, st videoplayer.State, now time.Time, rate float64, engineSeeking, engineBuffering bool) clockObservation {
 	if !st.Ready || st.Error != "" || st.Ended || st.Duration <= 0 {
 		c.offset = 0
 		c.lastRaw = 0
@@ -542,6 +548,11 @@ func (c *episodeClock) observe(prev, st videoplayer.State, now time.Time, rate f
 			}
 		}
 		targetDisplay := min(st.Duration, c.seekTarget)
+		if engineSeeking || engineBuffering {
+			c.holding = true
+			c.extendSeek(now)
+			return clockObservation{display: targetDisplay, confirmed: c.confirmed, hasConfirmed: c.hasConfirmed, seeking: true}
+		}
 		raw := st.Position
 		if c.seekTarget < 15*time.Second {
 			if !c.isStaleSeekPos(raw) && (raw <= 5*time.Second || (raw-c.seekTarget).Abs() <= max(2*time.Second, min(5*time.Second, c.seekTarget)) || raw < 15*time.Second) {
@@ -591,6 +602,9 @@ func (c *episodeClock) observe(prev, st videoplayer.State, now time.Time, rate f
 	}
 	if !c.seekUntil.IsZero() {
 		c.clearSeek()
+	}
+	if engineSeeking {
+		return clockObservation{display: st.Position, confirmed: c.confirmed, hasConfirmed: c.hasConfirmed, seeking: true}
 	}
 
 	raw := st.Position

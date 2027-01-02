@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	mpv "github.com/arixbit/mygo-player"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/videoplayer"
 	"github.com/egoist/mygo/ui"
@@ -2286,4 +2287,203 @@ func TestEpisodeClockDeterministicFuzzInvariants(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestMPVSeekingDoesNotConfirmBeforeLanding(t *testing.T) {
+	newPlayer := func(t *testing.T, eligible bool, startPos float64) (*shell, *store.Store, *playerState, *testVideoEngine, playback.HistoryRef, func() float64) {
+		t.Helper()
+		s, st := testShellWithStore(t)
+		s.win = &mygo.Window{}
+		eng := &testVideoEngine{}
+		ref := playback.HistoryRef{Entry: testSiteEntry("fixture", "fixture"), VideoID: "mpv-seek-" + t.Name(), Line: "cur", Episode: "ep1"}
+		p := &playerState{
+			opened:       &playback.Opened{SmartAdsEligible: eligible},
+			openedReady:  true,
+			recorder:     s.playback.NewRecorder(ref),
+			releaseAwake: func() {},
+			startPos:     startPos,
+		}
+		s.player = p
+		s.attachEngine(p, eng, true)
+		t.Cleanup(func() {
+			if p.player != nil {
+				s.teardownEngine(p)
+			}
+		})
+		stored := func() float64 {
+			return s.playback.SiteEpisodePosition(0, ref.Entry.Site.Key, ref.VideoID, ref.Line, ref.Episode)
+		}
+		return s, st, p, eng, ref, stored
+	}
+
+	t.Run("playing_slow_hls_seek_early_exit", func(t *testing.T) {
+		s, _, p, eng, _, stored := newPlayer(t, true, 0)
+		eng.notifyMPV(mpv.Snapshot{State: mpv.StatePlaying, Position: 21 * time.Second, Duration: 400 * time.Second})
+		p.seekPlayback(eng, 327*time.Second)
+		eng.notifyMPV(mpv.Snapshot{State: mpv.StatePlaying, Position: 327 * time.Second, Duration: 400 * time.Second, Seeking: true})
+
+		if p.seekPos != 327 || p.confirmedPosition() != 21*time.Second || p.canRecordPosition() {
+			t.Fatalf("slow seeking leaked target: slider=%.0f confirmed=%v recordable=%t", p.seekPos, p.confirmedPosition(), p.canRecordPosition())
+		}
+		s.closePlayer()
+		if got := stored(); got != 21 {
+			t.Fatalf("stored=%.0f, want last confirmed 21", got)
+		}
+	})
+
+	t.Run("slow_seek_over_15s_extends_and_lands", func(t *testing.T) {
+		s, _, p, eng, _, stored := newPlayer(t, true, 0)
+		now := time.Unix(1000, 0)
+		p.ads.clock.nowFn = func() time.Time { return now }
+
+		eng.notifyMPV(mpv.Snapshot{State: mpv.StatePlaying, Position: 21 * time.Second, Duration: 400 * time.Second})
+		p.seekPlayback(eng, 327*time.Second)
+		eng.notifyMPV(mpv.Snapshot{State: mpv.StatePlaying, Position: 327 * time.Second, Duration: 400 * time.Second, Seeking: true})
+
+		now = now.Add(9 * time.Second)
+		eng.notifyMPV(mpv.Snapshot{State: mpv.StatePlaying, Position: 327 * time.Second, Duration: 400 * time.Second, Seeking: true})
+		now = now.Add(9 * time.Second)
+		eng.notifyMPV(mpv.Snapshot{State: mpv.StatePlaying, Position: 327 * time.Second, Duration: 400 * time.Second, Seeking: true})
+		if p.confirmedPosition() != 21*time.Second || p.canRecordPosition() || !p.ads.clock.seekPending(now) {
+			t.Fatalf("seek guard expired while mpv still Seeking: confirmed=%v rec=%t pending=%t", p.confirmedPosition(), p.canRecordPosition(), p.ads.clock.seekPending(now))
+		}
+
+		eng.notifyMPV(mpv.Snapshot{State: mpv.StatePlaying, Position: 327 * time.Second, Duration: 400 * time.Second, Seeking: false})
+		if !p.canRecordPosition() || p.confirmedPosition() != 327*time.Second || p.seekPos != 327 {
+			t.Fatalf("seek did not land cleanly: rec=%t confirmed=%v slider=%.0f", p.canRecordPosition(), p.confirmedPosition(), p.seekPos)
+		}
+		s.teardownEngine(p)
+		if got := stored(); got != 327 {
+			t.Fatalf("stored=%.0f, want 327", got)
+		}
+	})
+
+	t.Run("paused_slow_hls_seek_early_exit", func(t *testing.T) {
+		s, _, p, eng, _, stored := newPlayer(t, true, 0)
+		eng.notifyMPV(mpv.Snapshot{State: mpv.StatePaused, Paused: true, Position: 21 * time.Second, Duration: 400 * time.Second})
+		p.seekPlayback(eng, 327*time.Second)
+		eng.notifyMPV(mpv.Snapshot{State: mpv.StatePaused, Paused: true, Position: 327 * time.Second, Duration: 400 * time.Second, Seeking: true})
+		if p.seekPos != 327 || p.confirmedPosition() != 21*time.Second || p.canRecordPosition() {
+			t.Fatalf("paused slow seek leaked: slider=%.0f confirmed=%v rec=%t", p.seekPos, p.confirmedPosition(), p.canRecordPosition())
+		}
+		s.closePlayer()
+		if got := stored(); got != 21 {
+			t.Fatalf("stored=%.0f, want 21", got)
+		}
+	})
+
+	t.Run("paused_slow_hls_seek_same_position_landing", func(t *testing.T) {
+		s, _, p, eng, _, stored := newPlayer(t, true, 0)
+		eng.notifyMPV(mpv.Snapshot{State: mpv.StatePaused, Paused: true, Position: 21 * time.Second, Duration: 400 * time.Second})
+		p.seekPlayback(eng, 327*time.Second)
+		eng.notifyMPV(mpv.Snapshot{State: mpv.StatePaused, Paused: true, Position: 327 * time.Second, Duration: 400 * time.Second, Seeking: true})
+		eng.notifyMPV(mpv.Snapshot{State: mpv.StatePaused, Paused: true, Position: 327 * time.Second, Duration: 400 * time.Second, Seeking: false})
+		if !p.canRecordPosition() || p.confirmedPosition() != 327*time.Second || p.engineSeeking {
+			t.Fatalf("paused seek landing was dropped: rec=%t confirmed=%v engineSeeking=%t", p.canRecordPosition(), p.confirmedPosition(), p.engineSeeking)
+		}
+		s.teardownEngine(p)
+		if got := stored(); got != 327 {
+			t.Fatalf("stored=%.0f, want 327", got)
+		}
+	})
+
+	t.Run("post_seek_buffering_holds_until_playing", func(t *testing.T) {
+		s, _, p, eng, _, stored := newPlayer(t, true, 0)
+		eng.notifyMPV(mpv.Snapshot{State: mpv.StatePlaying, Position: 21 * time.Second, Duration: 400 * time.Second})
+		p.seekPlayback(eng, 327*time.Second)
+		eng.notifyMPV(mpv.Snapshot{State: mpv.StateBuffering, Buffering: true, Position: 327 * time.Second, Duration: 400 * time.Second})
+		if p.confirmedPosition() != 21*time.Second || p.canRecordPosition() || p.seekPos != 327 {
+			t.Fatalf("post-seek buffering leaked: confirmed=%v rec=%t slider=%.0f", p.confirmedPosition(), p.canRecordPosition(), p.seekPos)
+		}
+		eng.notifyMPV(mpv.Snapshot{State: mpv.StatePlaying, Buffering: false, Position: 327 * time.Second, Duration: 400 * time.Second})
+		if !p.canRecordPosition() || p.confirmedPosition() != 327*time.Second {
+			t.Fatalf("did not land after buffering cleared: rec=%t confirmed=%v", p.canRecordPosition(), p.confirmedPosition())
+		}
+		s.teardownEngine(p)
+		if got := stored(); got != 327 {
+			t.Fatalf("stored=%.0f, want 327", got)
+		}
+	})
+
+	t.Run("mid_playback_rebuffer_keeps_relative_clock_offset", func(t *testing.T) {
+		s, _, p, eng, _, stored := newPlayer(t, true, 0)
+		eng.notifyMPV(mpv.Snapshot{State: mpv.StatePlaying, Position: 355 * time.Second, Duration: 1200 * time.Second})
+		for sec := 0; sec <= 10; sec++ {
+			eng.notifyMPV(mpv.Snapshot{State: mpv.StatePlaying, Position: time.Duration(sec) * time.Second, Duration: 1200 * time.Second})
+		}
+		if p.confirmedPosition() != 365*time.Second || p.ads.clock.offset != 355*time.Second {
+			t.Fatalf("precondition failed: confirmed=%v offset=%v", p.confirmedPosition(), p.ads.clock.offset)
+		}
+		eng.notifyMPV(mpv.Snapshot{State: mpv.StateBuffering, Buffering: true, Seeking: false, Position: 10 * time.Second, Duration: 1200 * time.Second})
+		if p.ads.clock.offset != 355*time.Second || p.confirmedPosition() != 365*time.Second || p.engineSeeking {
+			t.Fatalf("mid-playback rebuffer wiped offset: offset=%v confirmed=%v engineSeeking=%t", p.ads.clock.offset, p.confirmedPosition(), p.engineSeeking)
+		}
+		eng.notifyMPV(mpv.Snapshot{State: mpv.StatePlaying, Position: 11 * time.Second, Duration: 1200 * time.Second})
+		if p.confirmedPosition() != 366*time.Second || p.seekPos != 366 {
+			t.Fatalf("post-rebuffer relative position mismatch: confirmed=%v slider=%.0f", p.confirmedPosition(), p.seekPos)
+		}
+		s.teardownEngine(p)
+		if got := stored(); got != 366 {
+			t.Fatalf("stored=%.0f, want 366", got)
+		}
+	})
+
+	t.Run("initial_resume_seek_while_seeking_does_not_persist", func(t *testing.T) {
+		s, st, p, eng, _, stored := newPlayer(t, true, 120)
+		eng.notifyMPV(mpv.Snapshot{State: mpv.StatePlaying, Position: 0, Duration: 400 * time.Second})
+		if eng.seek != 120*time.Second || p.resumeTarget != 120 {
+			t.Fatalf("expected resume seek to 120s, got seek=%v resumeTarget=%.0f", eng.seek, p.resumeTarget)
+		}
+		eng.notifyMPV(mpv.Snapshot{State: mpv.StatePlaying, Position: 120 * time.Second, Duration: 400 * time.Second, Seeking: true})
+		if p.resumeTarget != 120 || p.canRecordPosition() {
+			t.Fatalf("initial resume seek confirmed early: resumeTarget=%.0f rec=%t", p.resumeTarget, p.canRecordPosition())
+		}
+		s.teardownEngine(p)
+		rows, err := st.ListHistory(store.HistoryKindSite, 0)
+		if err != nil || len(rows) != 0 {
+			t.Fatalf("expected no row on exit during initial resume seek, got rows=%v err=%v", rows, err)
+		}
+		if got := stored(); got != 0 {
+			t.Fatalf("stored=%.0f, want 0", got)
+		}
+
+		s2, _, p2, eng2, _, stored2 := newPlayer(t, true, 120)
+		eng2.notifyMPV(mpv.Snapshot{State: mpv.StatePlaying, Position: 0, Duration: 400 * time.Second})
+		eng2.notifyMPV(mpv.Snapshot{State: mpv.StatePlaying, Position: 120 * time.Second, Duration: 400 * time.Second, Seeking: true})
+		eng2.notifyMPV(mpv.Snapshot{State: mpv.StatePlaying, Position: 120 * time.Second, Duration: 400 * time.Second, Seeking: false})
+		if p2.resumeTarget != 0 || !p2.canRecordPosition() || p2.confirmedPosition() != 120*time.Second {
+			t.Fatalf("initial resume seek did not land: resumeTarget=%.0f rec=%t confirmed=%v", p2.resumeTarget, p2.canRecordPosition(), p2.confirmedPosition())
+		}
+		s2.teardownEngine(p2)
+		if got := stored2(); got != 120 {
+			t.Fatalf("stored=%.0f, want 120", got)
+		}
+	})
+
+	t.Run("non_episode_clock_slow_seek_early_exit_and_landing", func(t *testing.T) {
+		s, _, p, eng, _, stored := newPlayer(t, false, 0)
+		eng.notifyMPV(mpv.Snapshot{State: mpv.StatePlaying, Position: 21 * time.Second, Duration: 400 * time.Second})
+		p.seekPlayback(eng, 327*time.Second)
+		eng.notifyMPV(mpv.Snapshot{State: mpv.StatePlaying, Position: 327 * time.Second, Duration: 400 * time.Second, Seeking: true})
+		if p.seekPos != 327 || p.confirmedPosition() != 21*time.Second || p.canRecordPosition() {
+			t.Fatalf("non-clock slow seek leaked: slider=%.0f confirmed=%v rec=%t", p.seekPos, p.confirmedPosition(), p.canRecordPosition())
+		}
+		s.closePlayer()
+		if got := stored(); got != 21 {
+			t.Fatalf("stored=%.0f, want 21", got)
+		}
+
+		s2, _, p2, eng2, _, stored2 := newPlayer(t, false, 0)
+		eng2.notifyMPV(mpv.Snapshot{State: mpv.StatePlaying, Position: 21 * time.Second, Duration: 400 * time.Second})
+		p2.seekPlayback(eng2, 327*time.Second)
+		eng2.notifyMPV(mpv.Snapshot{State: mpv.StatePlaying, Position: 327 * time.Second, Duration: 400 * time.Second, Seeking: true})
+		eng2.notifyMPV(mpv.Snapshot{State: mpv.StatePlaying, Position: 327 * time.Second, Duration: 400 * time.Second, Seeking: false})
+		if !p2.canRecordPosition() || p2.confirmedPosition() != 327*time.Second || p2.seekPos != 327 {
+			t.Fatalf("non-clock seek did not land: rec=%t confirmed=%v slider=%.0f", p2.canRecordPosition(), p2.confirmedPosition(), p2.seekPos)
+		}
+		s2.teardownEngine(p2)
+		if got := stored2(); got != 327 {
+			t.Fatalf("stored=%.0f, want 327", got)
+		}
+	})
 }

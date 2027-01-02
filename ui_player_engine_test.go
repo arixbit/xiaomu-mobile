@@ -69,6 +69,32 @@ func TestMPVPlaybackState(t *testing.T) {
 	}
 }
 
+func TestMPVSeekFlags(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		snap      mpv.Snapshot
+		seeking   bool
+		buffering bool
+		ready     bool
+	}{
+		{"playing", mpv.Snapshot{State: mpv.StatePlaying}, false, false, true},
+		{"playing_seeking", mpv.Snapshot{State: mpv.StatePlaying, Seeking: true}, true, false, true},
+		{"paused_seeking", mpv.Snapshot{State: mpv.StatePaused, Paused: true, Seeking: true}, true, false, true},
+		{"buffering_state", mpv.Snapshot{State: mpv.StateBuffering}, false, true, true},
+		{"buffering_flag", mpv.Snapshot{State: mpv.StatePlaying, Buffering: true}, false, true, true},
+		{"seeking_and_buffering", mpv.Snapshot{State: mpv.StateBuffering, Seeking: true, Buffering: true}, true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gotSeek, gotBuf := mpvSeekFlags(tc.snap)
+			st := mpvState(tc.snap)
+			if gotSeek != tc.seeking || gotBuf != tc.buffering || st.Ready != tc.ready {
+				t.Fatalf("flags=(%t,%t) ready=%t, want (%t,%t) ready=%t",
+					gotSeek, gotBuf, st.Ready, tc.seeking, tc.buffering, tc.ready)
+			}
+		})
+	}
+}
+
 type testMPVSurface struct {
 	paused bool
 	writes [][2]string
@@ -131,13 +157,22 @@ func TestMPVResumeFrame(t *testing.T) {
 
 type testVideoEngine struct {
 	videoEngine
-	views  int
-	notify func(videoplayer.State)
-	seek   time.Duration
-	seeks  int
-	closed bool
-	plays  int
-	pauses int
+	views     int
+	notify    func(videoplayer.State)
+	seeking   bool
+	buffering bool
+	seek      time.Duration
+	seeks     int
+	closed    bool
+	plays     int
+	pauses    int
+}
+
+func (v *testVideoEngine) engineSeekState() (bool, bool) { return v.seeking, v.buffering }
+
+func (v *testVideoEngine) notifyMPV(s mpv.Snapshot) {
+	v.seeking, v.buffering = mpvSeekFlags(s)
+	v.notify(mpvState(s))
 }
 
 func (v *testVideoEngine) view() ui.Element {

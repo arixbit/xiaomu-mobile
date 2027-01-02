@@ -106,24 +106,26 @@ type playerState struct {
 	needsSourceDetail bool // selected source has no loaded detail yet
 
 	// Engine wiring.
-	opened       *playback.Opened
-	player       videoEngine
-	vp           videoplayer.State
-	bufferAfter  time.Time // zero when playback is not requested
-	bufferSpeed  bufferDownloadSample
-	opening      bool
-	openErr      string
-	recorder     *playback.Recorder
-	startPos     float64
-	seeked       bool
-	rate         float64
-	seekPos      float64
-	seekValue    *ui.Signal[float64]
-	seekDragging bool
-	dmLayer      ui.Element
-	episodeCtx   context.Context
-	cancel       context.CancelFunc
-	releaseAwake func()
+	opened              *playback.Opened
+	player              videoEngine
+	vp                  videoplayer.State
+	engineSeeking       bool
+	nonClockUnconfirmed bool
+	bufferAfter         time.Time // zero when playback is not requested
+	bufferSpeed         bufferDownloadSample
+	opening             bool
+	openErr             string
+	recorder            *playback.Recorder
+	startPos            float64
+	seeked              bool
+	rate                float64
+	seekPos             float64
+	seekValue           *ui.Signal[float64]
+	seekDragging        bool
+	dmLayer             ui.Element
+	episodeCtx          context.Context
+	cancel              context.CancelFunc
+	releaseAwake        func()
 
 	needsQuarkLogin bool
 
@@ -349,6 +351,8 @@ func (s *shell) openEpisode(p *playerState, keepStartPosition bool) {
 	p.seeked = false
 	p.resumeTarget = 0
 	p.vp = videoplayer.State{}
+	p.engineSeeking = false
+	p.nonClockUnconfirmed = false
 	if !keepStartPosition {
 		p.seekPos = 0
 		if p.seekValue != nil && !p.seekDragging {
@@ -510,6 +514,8 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 	p.engineGeneration++
 	engineGeneration := p.engineGeneration
 	p.ads.clock = episodeClock{}
+	p.engineSeeking = false
+	p.nonClockUnconfirmed = false
 	p.player = player
 	if autoplay {
 		p.bufferAfter = time.Now().Add(playerStartBufferDelay)
@@ -595,9 +601,17 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 		hadConfirmed := useClock && p.ads.clock.hasConfirmed
 		wasSeeking := useClock && p.ads.clock.seekPending(now)
 		wasHolding := p.ads.clock.holding
+		engSeeking, engBuffering := engineSeekState(player)
+		wasEngineSeeking := p.engineSeeking
 		var obs clockObservation
+		var displayPos float64
 		if useClock {
-			obs = p.ads.clock.observe(p.vp, st, now, p.effectivePlaybackRate())
+			obs = p.ads.clock.observeState(p.vp, st, now, p.effectivePlaybackRate(), engSeeking, engBuffering)
+			if !st.Ready || st.Error != "" || st.Ended {
+				p.engineSeeking = false
+			} else {
+				p.engineSeeking = engSeeking || (obs.seeking && engBuffering)
+			}
 			// Never copy an unconfirmed seek target into st.Position / p.vp.Position.
 			if obs.seeking {
 				if obs.hasConfirmed {
@@ -606,8 +620,28 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 			} else if st.Ready && st.Error == "" && !st.Ended && st.Duration > 0 {
 				st.Position = obs.display
 			}
+			displayPos = obs.display.Seconds()
+		} else {
+			rawPos := st.Position
+			if !st.Ready || st.Error != "" || st.Ended {
+				p.engineSeeking = false
+				p.nonClockUnconfirmed = false
+				displayPos = st.Position.Seconds()
+			} else if engSeeking {
+				if !p.vp.Ready {
+					p.nonClockUnconfirmed = true
+				}
+				st.Position = p.vp.Position
+				p.engineSeeking = true
+				displayPos = rawPos.Seconds()
+			} else {
+				p.engineSeeking = false
+				p.nonClockUnconfirmed = false
+				displayPos = st.Position.Seconds()
+			}
 		}
-		if p.vp == st && wasHolding == p.ads.clock.holding && wasSeeking == obs.seeking && (!obs.seeking || p.seekPos == obs.display.Seconds()) {
+		if p.vp == st && wasHolding == p.ads.clock.holding && wasSeeking == obs.seeking &&
+			wasEngineSeeking == p.engineSeeking && (!(obs.seeking || p.engineSeeking) || p.seekPos == displayPos) {
 			return
 		}
 		// A play request made while Android was preparing could not start it.
@@ -630,16 +664,12 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 		p.updateScreenAwake(p.playRequested() && !s.playbackInactive && !s.pip.resigned, mygo.Power.KeepAwake)
 		s.syncPiP(p)
 		var clockJumped bool
-		if useClock && obs.seeking {
-			p.anchorPos = obs.display
+		if (useClock && obs.seeking) || p.engineSeeking {
+			p.anchorPos = time.Duration(displayPos * float64(time.Second))
 			p.anchorAt = now
 			p.clockRateAdjust = 1
 		} else {
 			clockJumped = p.syncPlaybackClock(prev, st, now)
-		}
-		displayPos := st.Position.Seconds()
-		if useClock {
-			displayPos = obs.display.Seconds()
 		}
 		p.seekPos = displayPos
 		if p.seekValue != nil && !p.seekDragging {
@@ -652,7 +682,7 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 				p.ads.clock.hasConfirmed = false
 			}
 			p.resumeTarget = target.Seconds()
-		} else if p.resumeTarget > 0 && !(useClock && obs.seeking) && ((useClock && obs.landed) || st.Position.Seconds() >= p.resumeTarget-min(2, p.resumeTarget/2)) {
+		} else if p.resumeTarget > 0 && !(useClock && obs.seeking) && !p.engineSeeking && ((useClock && obs.landed) || st.Position.Seconds() >= p.resumeTarget-min(2, p.resumeTarget/2)) {
 			p.resumeTarget = 0
 		}
 		skipped := p.noteAdSkip(now)
@@ -816,7 +846,7 @@ func (s *shell) applyPlayerSourceKeeping(p *playerState, ctx context.Context, de
 }
 
 func (p *playerState) canRecordPosition() bool {
-	if p.backgroundPaused || !p.vp.Ready || !p.hasConfirmedPosition() {
+	if p.backgroundPaused || !p.vp.Ready || !p.hasConfirmedPosition() || p.engineSeeking {
 		return false
 	}
 	if p.usesEpisodeClock() && p.ads.clock.seekPending(p.ads.clock.now()) {
@@ -1302,6 +1332,8 @@ func (s *shell) recoverInterruptedPlayback(p *playerState) {
 	p.recoveryRequested = false
 	p.openErr = ""
 	p.vp = videoplayer.State{}
+	p.engineSeeking = false
+	p.nonClockUnconfirmed = false
 	p.seeked = false
 	p.resumeTarget = 0
 	if p.player != nil {
