@@ -15,7 +15,7 @@ concurrency:
 
 env:
   # 与 go.mod 里 github.com/egoist/mygo 的版本保持一致（docs/cli.md: CLI 与库同版本）
-  MYGO_VERSION: v1.0.0-beta.14
+  MYGO_VERSION: v1.0.0-beta.20
 
 jobs:
   # 与 ci.yml 的 go-check 同款：先过检查，再出包。

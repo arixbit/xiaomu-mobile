@@ -114,7 +114,7 @@ https://ai.arixbit.me/xiaomu/altstore.json
 移动版用 Go 和 [MyGo](https://github.com/egoist/mygo) 构建界面与安装包。iOS 和 Android 优先使用 [mygo-player](https://github.com/arixbit/mygo-player)（libmpv），初始化或打开媒体失败时回退到系统播放器。两种播放器的媒体请求都经本机代理转发。JS 规则由 Goja 执行，Android 的 JAR 蜘蛛通过 Kotlin 桥在隔离服务中运行，仅支持通过宿主 `com.github.catvod.net.OkHttp` 受控访问公网 HTTP 或 HTTPS，使用独立网络栈的插件或加固包可能不兼容。私网、回环和本机地址仍然拒绝。
 
 ```sh
-go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.14
+go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.20
 mygo doctor
 sh scripts/mygo-android.sh dev -platform android
 sh scripts/mygo-android.sh build -platform android
