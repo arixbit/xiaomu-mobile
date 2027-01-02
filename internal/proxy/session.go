@@ -19,6 +19,7 @@ import (
 // SessionConfig configures an isolated loopback stream endpoint (/s/<id>/<filename>)
 // with its own headers and optional URL refresh callback.
 type SessionConfig struct {
+	SmartAds bool
 	// Lifetime confines spider playback (including HTTP results) to the
 	// episode and to targets supplied by its own playlists.
 	Lifetime      context.Context
@@ -69,6 +70,10 @@ func isCredentialHeader(name string) bool {
 }
 
 type proxySession struct {
+	discovery     chan struct{}
+	removed       chan struct{}
+	ads           adSession
+	direct        bool // root has already returned non-playlist media
 	parser        bool
 	stop          func() bool
 	spider        Spider
@@ -89,12 +94,20 @@ type proxySession struct {
 // RegisterSession mounts a dedicated local route that keeps its own headers and
 // preserves the filename extension.
 func (p *Proxy) RegisterSession(cfg SessionConfig) (id, localURL string) {
+	enabled := cfg.SmartAds && cfg.Lifetime == nil && cfg.Spider == nil && cfg.Refresh == nil
+	return p.registerSession(cfg, adSession{enabled: enabled})
+}
+
+func (p *Proxy) registerSession(cfg SessionConfig, ads adSession) (id, localURL string) {
 	var raw [16]byte
 	_, _ = rand.Read(raw[:])
 	id = hex.EncodeToString(raw[:])
 
 	name := sanitizeFilename(cfg.Filename, cfg.URL)
 	s := &proxySession{
+		discovery:   make(chan struct{}, 1),
+		removed:     make(chan struct{}),
+		ads:         ads,
 		targetURL:   strings.TrimSpace(cfg.URL),
 		parser:      cfg.ParserHeaders,
 		headers:     clone(cfg.Headers),
@@ -145,6 +158,7 @@ func (s *proxySession) close() {
 	if s == nil {
 		return
 	}
+	close(s.removed)
 	if s.stop != nil {
 		s.stop()
 	}
@@ -226,7 +240,11 @@ func (p *Proxy) serveSession(w http.ResponseWriter, r *http.Request) {
 	}
 
 	target, headers := sess.snapshot()
-	isSub := tail == "sub"
+	isSub := tail == "sub" && (tail != sess.filename || r.URL.Query().Has("url"))
+	if sess.ads.enabled && !isSub && tail != sess.filename {
+		http.NotFound(w, r)
+		return
+	}
 	wrapSub := func(raw string) string {
 		return p.base + "/s/" + id + "/sub?url=" + url.QueryEscape(raw)
 	}
@@ -252,7 +270,11 @@ func (p *Proxy) serveSession(w http.ResponseWriter, r *http.Request) {
 			if !httpx.PublicHTTPS(raw) && !(callback && strings.HasPrefix(raw, SpiderPrefix)) {
 				return base + "invalid"
 			}
-			return sess.childRoute(base, raw)
+			local := sess.childRoute(base, raw)
+			if isPreviewRequest(r) && local != base+"invalid" {
+				return previewURL(local)
+			}
+			return local
 		}
 		if callback && sess.spider != nil {
 			sess.serveSpider(w, r, target, wrapSub)
@@ -282,15 +304,43 @@ func (p *Proxy) serveSession(w http.ResponseWriter, r *http.Request) {
 	} else {
 		r = r.WithContext(context.WithValue(r.Context(), downloadCounterKey{}, &sess.downloaded))
 	}
-	cacheKey := "s:" + id + "|" + target
-	if p.serveCachedPlaylist(w, r.Method, cacheKey) {
-		return
+	prefix := "s:" + id + "|"
+	if isSub {
+		prefix += "sub|"
+	} else {
+		prefix += "root|"
 	}
-
 	// Only the root inherits the session filename. Its HLS children can
 	// be nested playlists or byte ranges within a shared media file.
 	rootPlaylist := !isSub && playlist("", sess.filename)
-	resp, err := p.doSessionRequest(r, target, headers, rootPlaylist, reqLimit)
+	read := &playlistRequest{key: prefix + target, scoped: sess.life != nil}
+	if isPreview {
+		if sess.ads.enabled {
+			read.key = ""
+		}
+		originalWrap := wrapSub
+		if sess.life == nil {
+			wrapSub = func(raw string) string { return previewURL(originalWrap(raw)) }
+		}
+	} else {
+		defer read.release()
+		if isSub && sess.ads.enabled {
+			read.variantTag = r.URL.Query().Get("variant")
+		}
+		read.probe = !isSub && !rootPlaylist && !playlist("", u.Path) && r.Header.Get("Range") != ""
+		if !read.begin(r.Context(), w, sess, target, isSub, r.Method == http.MethodHead, wrapSub) {
+			return
+		}
+	}
+	if p.serveCachedPlaylist(w, r, read.key) {
+		return
+	}
+
+	if isPreview {
+		read.key = ""
+	}
+	// A master identifies its sole variant even when it has no suffix.
+	resp, err := p.doSessionRequest(r, target, headers, rootPlaylist || read.child, reqLimit)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return
@@ -313,10 +363,12 @@ func (p *Proxy) serveSession(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			headers = newHdr
-			cacheKey = "s:" + id + "|" + newURL
+			if !isPreview {
+				read.key = prefix + newURL
+			}
 		}
 	}
-	p.writeMediaResponse(w, r, resp, u, cacheKey, headers, true, wrapSub, reqLimit)
+	p.writeMediaResponse(w, r, resp, u, read, headers, true, wrapSub, reqLimit)
 }
 
 func (p *Proxy) doSessionRequest(r *http.Request, target string, bh boundHeaders, rootPlaylist bool, timeoutLimit time.Duration) (*http.Response, error) {

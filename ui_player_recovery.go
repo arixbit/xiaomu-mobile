@@ -52,15 +52,22 @@ func (w *playbackStall) recovered(pos time.Duration) bool {
 	return !w.retried && !w.offerRetry || pos-w.target >= time.Second
 }
 
-func (s *shell) playbackProgress(p *playerState, st videoplayer.State, now time.Time) {
+func (s *shell) playbackProgress(p *playerState, st videoplayer.State, now time.Time, clockSeeking, clockLanded bool) {
 	if st.Ended || st.Error != "" {
 		p.cancelPlaybackTimeout()
 		return
 	}
-	if !st.Ready || p.pictureInput.mode == pictureRewind {
+	if !st.Ready || p.pictureInput.mode == pictureRewind || p.engineSeeking {
 		return
 	}
 	if w := &p.stall; w.seeking {
+		if clockSeeking {
+			return
+		}
+		if clockLanded {
+			w.seeking = false
+			return
+		}
 		// A paused engine can land too. Only allow overshoot consistent
 		// with playback since the seek, never an unrelated cached range.
 		d := st.Position - w.target
@@ -72,6 +79,9 @@ func (s *shell) playbackProgress(p *playerState, st videoplayer.State, now time.
 			st.Playing && d > 0 && (d <= limit || unwatched) && (w.seekFrom <= w.target || st.Position < w.seekFrom) {
 			w.seeking = false
 		}
+		return
+	}
+	if clockSeeking {
 		return
 	}
 	// A second drag previews independently, but cancel must reveal the
@@ -154,8 +164,15 @@ func (s *shell) stallResolved(p *playerState, snap mpv.Snapshot, now time.Time) 
 		return true
 	}
 	w := &p.stall
-	if !w.seeking && snap.State == mpv.StatePlaying && snap.Position > w.target && w.recovered(snap.Position) {
-		p.trackPosition(now, snap.Position, false)
+	pos := snap.Position
+	if p.usesEpisodeClock() && p.ads.clock.offset > 0 && pos < w.target {
+		pos = p.ads.clock.offset + pos
+		if snap.Duration > 0 && pos > snap.Duration {
+			pos = snap.Duration
+		}
+	}
+	if !w.seeking && snap.State == mpv.StatePlaying && pos > w.target && w.recovered(pos) {
+		p.trackPosition(now, pos, false)
 		return true
 	}
 	return false
@@ -249,7 +266,7 @@ func (s *shell) retryStalledPlayback(p *playerState) {
 	if s.player != p || p.closing || !p.stall.offerRetry || !p.playRequested() || s.playbackInactive || s.pip.resigned {
 		return
 	}
-	p.startPos = p.stall.target.Seconds()
+	p.startPos = p.ads.plan.ToOriginal(p.stall.target).Seconds()
 	p.failoverUsed = false
 	p.failoverUndo = nil
 	s.teardownEngine(p)

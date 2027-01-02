@@ -103,6 +103,9 @@ func (p *playerState) syncPlaybackClock(prev, st videoplayer.State, now time.Tim
 // it advances from the last player report, so danmaku moves every
 // frame instead of jumping when the next report arrives.
 func (p *playerState) estimatedMediaPosition(now time.Time) time.Duration {
+	if !p.vp.Playing && p.usesEpisodeClock() && p.ads.clock.seekPending(p.ads.clock.now()) {
+		return p.ads.clock.seekTarget
+	}
 	if !p.vp.Playing || p.anchorAt.IsZero() {
 		return p.vp.Position
 	}

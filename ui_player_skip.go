@@ -22,6 +22,7 @@ const (
 	skipUndoNone = iota
 	skipUndoIntro
 	skipUndoOutro
+	skipUndoAd
 )
 
 const (
@@ -147,7 +148,7 @@ func (s *shell) setIntroSeconds(p *playerState, sec float64) {
 		s.showSkipConfirm(p, "已取消片头跳过")
 		return
 	}
-	dur := p.vp.Duration.Seconds()
+	dur := p.originalDuration()
 	if dur > 0 {
 		maxAllowed := dur - 10
 		if p.skipMarker.OutroSec > 0 {
@@ -191,7 +192,7 @@ func (s *shell) setOutroSeconds(p *playerState, sec float64) {
 		s.showSkipConfirm(p, "已取消片尾跳过")
 		return
 	}
-	dur := p.vp.Duration.Seconds()
+	dur := p.originalDuration()
 	if dur > 0 {
 		maxAllowed := dur - 10
 		if p.skipMarker.IntroSec > 0 {
@@ -313,8 +314,8 @@ func (s *shell) markIntroEnd(p *playerState) {
 		}
 		return
 	}
-	pos := p.vp.Position.Seconds()
-	dur := p.vp.Duration.Seconds()
+	pos := p.originalPosition()
+	dur := p.originalDuration()
 	if pos < 1 {
 		s.showSkipConfirm(p, "播放超过 1 秒后再标记片头")
 		return
@@ -347,8 +348,8 @@ func (s *shell) markOutroStart(p *playerState) {
 		}
 		return
 	}
-	pos := p.vp.Position.Seconds()
-	dur := p.vp.Duration.Seconds()
+	pos := p.originalPosition()
+	dur := p.originalDuration()
 	outroSec := dur - pos
 	if pos < 10 {
 		s.showSkipConfirm(p, "播放位置太靠前，无法设为片尾")
@@ -412,11 +413,11 @@ func (s *shell) clearSkipMarker(p *playerState) {
 // noteManualSeek prevents automatic intro/outro skipping from fighting an
 // explicit user seek into the intro or outro region.
 func (p *playerState) noteManualSeek(target time.Duration) {
-	sec := target.Seconds()
+	sec := p.ads.plan.ToOriginal(target).Seconds()
 	if p.skipMarker.IntroSec > 0 && sec < p.skipMarker.IntroSec {
 		p.skipIntroDone = true
 	}
-	if p.skipMarker.OutroSec > 0 && p.vp.Duration > 0 && sec >= p.vp.Duration.Seconds()-p.skipMarker.OutroSec {
+	if p.skipMarker.OutroSec > 0 && p.vp.Duration > 0 && sec >= p.originalDuration()-p.skipMarker.OutroSec {
 		p.skipOutroDone = true
 	}
 }
@@ -426,21 +427,25 @@ func (p *playerState) noteManualSeek(target time.Duration) {
 // triggered a seek or episode change.
 func (s *shell) maybeApplyAutoSkip(p *playerState, st videoplayer.State, now time.Time) bool {
 	if p == nil || p.live || p.closing || s.playbackInactive || p.backgroundPaused ||
-		!st.Ready || st.Ended || st.Error != "" || p.seekDragging || p.stall.seeking || p.resumeTarget > 0 || p.needsResumeSeek() {
+		!st.Ready || st.Ended || st.Error != "" || p.seekDragging || p.stall.seeking || p.resumeTarget > 0 || p.needsResumeSeek() || p.engineSeeking ||
+		(p.usesEpisodeClock() && p.ads.clock.seekPending(now)) {
 		return false
 	}
 	if !p.skipActive() {
 		return false
 	}
-	pos := st.Position.Seconds()
+	pos := p.ads.plan.ToOriginal(st.Position).Seconds()
 	dur := st.Duration.Seconds()
+	if len(p.ads.plan.Cuts) > 0 {
+		dur = p.originalDuration()
+	}
 
 	// 1. Intro auto-skip: only on fresh episode starts (startPos < 5s) when
 	// playback is still inside the marked intro region.
 	if !p.skipIntroDone && p.skipMarker.IntroSec > 0 && p.player != nil {
 		if p.startPos < 5 && (dur <= 0 || p.skipMarker.IntroSec < dur-10) && pos < p.skipMarker.IntroSec-0.5 {
 			p.skipIntroDone = true
-			target := time.Duration(p.skipMarker.IntroSec * float64(time.Second))
+			target := p.ads.plan.ToPlayback(time.Duration(p.skipMarker.IntroSec * float64(time.Second)))
 			p.seekPlayback(p.player, target)
 			p.skipNotice = &skipNoticeState{
 				message:     fmt.Sprintf("已跳过片头 %s", formatClock(target)),
@@ -492,10 +497,12 @@ func (s *shell) undoLastSkip(p *playerState) {
 	n := p.skipNotice
 	p.skipNotice = nil
 	switch n.undoKind {
+	case skipUndoAd:
+		s.restoreOriginal(p, &n.prevPos, "已切到原版")
 	case skipUndoIntro:
 		p.skipIntroDone = true
 		if p.player != nil {
-			p.seekPlayback(p.player, time.Duration(n.prevPos*float64(time.Second)))
+			p.seekPlayback(p.player, p.ads.plan.ToPlayback(time.Duration(n.prevPos*float64(time.Second))))
 		}
 	case skipUndoOutro:
 		line, ok := p.currentLine()
@@ -669,6 +676,7 @@ func (s *shell) portraitSettingsPane(p *playerState) {
 	multiEp := len(line.Episodes) > 1
 	ui.Column().Style(style.Width(style.Fill), style.Padding(4, 16, 16, 16), style.Gap(10)).Children(func() {
 		s.playbackSpeedGrid(p, 6)
+		s.adControls(p)
 		if !multiEp {
 			return
 		}
@@ -686,6 +694,7 @@ func (s *shell) landscapeSettingsBody(p *playerState) {
 	multiEp := len(line.Episodes) > 1
 	ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(0, 0, 8, 0)).Children(func() {
 		s.playbackSpeedGrid(p, 3)
+		s.adControls(p)
 		if !multiEp {
 			return
 		}
@@ -696,7 +705,10 @@ func (s *shell) landscapeSettingsBody(p *playerState) {
 
 func (s *shell) skipControlsBody(p *playerState, compact bool) {
 	if !compact {
-		dur := p.vp.Duration.Seconds()
+		dur := p.originalDuration()
+		origPos := func(sec float64) time.Duration {
+			return p.ads.plan.ToOriginal(time.Duration(sec * float64(time.Second)))
+		}
 		introFrac := min(0.45, progressFraction(p.skipMarker.IntroSec, dur))
 		outroFrac := min(0.45, progressFraction(p.skipMarker.OutroSec, dur))
 		value := p.seekSignal()
@@ -719,7 +731,7 @@ func (s *shell) skipControlsBody(p *playerState, compact bool) {
 			}
 			if dur > 0 {
 				const markerWidth float32 = 3
-				x := r.W*float32(progressFraction(value.Peek(), dur)) - markerWidth/2
+				x := r.W*float32(progressFraction(origPos(value.Peek()).Seconds(), dur)) - markerWidth/2
 				x = max(0, min(x, r.W-markerWidth))
 				paint.Fill(ui.Rect{X: r.X + x, Y: r.Y, W: markerWidth, H: r.H}, style.RGB(255, 255, 255), markerWidth/2)
 			}
@@ -737,7 +749,7 @@ func (s *shell) skipControlsBody(p *playerState, compact bool) {
 			ui.Box().Style(style.Grow(1), style.Basis(0))
 			if dur > 0 {
 				ui.Text(func() string {
-					return formatClock(time.Duration(value.Get()*float64(time.Second))) + " / " + formatClock(p.vp.Duration)
+					return formatClock(origPos(value.Get())) + " / " + formatClock(time.Duration(dur*float64(time.Second)))
 				}).Style(style.FontSize(11.5), style.TextColor(colFaint))
 				ui.Box().Style(style.Grow(1), style.Basis(0))
 			}

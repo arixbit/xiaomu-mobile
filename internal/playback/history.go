@@ -60,13 +60,20 @@ type Recorder struct {
 	thumbnail []byte
 }
 
+// NewRecorder waits for the first confirmed position before updating history.
+// A pending HLS timeline or a failed resume must not overwrite the old row.
+func (s *Service) NewRecorder(ref HistoryRef) *Recorder {
+	return &Recorder{svc: s, ref: ref, now: time.Now}
+}
+
 // RecordStart writes the history row for a playback that just
 // started, at the given start position (the resume point, 0 for a
 // fresh start), and returns the Recorder for progress updates.
 // Playing a title also un-hides it from continue-watching, matching
 // the desktop's reveal-on-play.
 func (s *Service) RecordStart(ref HistoryRef, position float64) *Recorder {
-	r := &Recorder{svc: s, ref: ref, now: time.Now, pos: position}
+	r := s.NewRecorder(ref)
+	r.pos = position
 	if ref.ServerID == "" {
 		r.save(position, 0)
 	}

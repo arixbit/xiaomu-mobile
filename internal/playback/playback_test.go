@@ -422,3 +422,55 @@ func TestOpenedCloseUnmounts(t *testing.T) {
 		t.Fatalf("status after Close = %d, want 404", status)
 	}
 }
+
+func TestEpisodeAdPolicyAndOriginal(t *testing.T) {
+	ms := newMediaServer(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-CUE-OUT:10\n#EXTINF:10,\ninsert/spot01.ts\n#EXT-X-CUE-IN\n")
+		for i := 1; i <= 20; i++ {
+			fmt.Fprintf(w, "#EXTINF:10,\nshow/ep%03d.ts\n", i)
+		}
+		fmt.Fprint(w, "#EXT-X-ENDLIST\n")
+	})
+	svc := New(nil, "auto")
+	defer svc.Close()
+	play := catalog.Playback{Streams: []catalog.Stream{{URL: ms.URL + "/file.m3u8"}}}
+	svc.playSite = func(context.Context, int64, string, library.Entry, string, catalog.Episode, string) (catalog.Playback, error) {
+		return play, nil
+	}
+	for _, kind := range []config.Kind{config.KindJSON, config.KindPanShare, config.KindAList, config.KindPanWeb, config.KindCSP, config.KindFongMi, config.KindUnknown} {
+		for _, disable := range []bool{true, false} {
+			req := EpisodeRequest{Entry: library.Entry{Site: config.Site{Kind: kind}}, DisableSmartAds: disable}
+			o, err := svc.OpenEpisode(t.Context(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, body := get(t, o.URL, nil)
+			plan, ready := o.AdPlan()
+			want := kind == config.KindJSON && !disable
+			if !ready || (len(plan.Cuts) > 0) != want || strings.Contains(body, "spot01") == want {
+				t.Fatalf("kind %v disable %v plan %+v", kind, disable, plan)
+			}
+			if want {
+				orig := o.Original()
+				o.Close()
+				if orig == nil || orig.URL == o.URL || orig.Original() != nil {
+					t.Fatal("original session can loop")
+				}
+				_, _, body = get(t, orig.URL, nil)
+				if !strings.Contains(body, "spot01") {
+					t.Fatal("missing original")
+				}
+				orig.Close()
+			}
+			o.Close()
+		}
+	}
+	o, err := svc.Open(t.Context(), play, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer o.Close()
+	if _, _, body := get(t, o.URL, nil); !strings.Contains(body, "spot01") {
+		t.Fatal("generic Open filtered")
+	}
+}

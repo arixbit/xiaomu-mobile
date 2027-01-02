@@ -121,6 +121,9 @@ func (s *shell) handleStartupTimeout(p *playerState, generation, token uint64) {
 	if v, ok := p.player.(mpvSnapshotter); ok && s.acceptNativePause(p, v.Snapshot()) {
 		return
 	}
+	if s.restoreOriginal(p, nil, "去广起播超时，已恢复原版") {
+		return
+	}
 	s.handlePlaybackFailure(p, "起播超时", true, nil)
 }
 
@@ -351,12 +354,7 @@ func (s *shell) handlePlaybackFailure(p *playerState, reason string, isTimeout b
 }
 
 func (s *shell) startFailover(p *playerState, target failoverTarget, reason string, prepared *catalog.Detail) {
-	keepPos := p.vp.Position.Seconds()
-	if p.stall.seeking {
-		keepPos = p.stall.target.Seconds()
-	} else if !p.canRecordPosition() {
-		keepPos = p.startPos
-	}
+	keepPos := p.sourcePosition()
 	lineName, epName := "", ""
 	if line, ok := p.currentLine(); ok {
 		lineName = line.Name
@@ -395,6 +393,7 @@ func (s *shell) startFailover(p *playerState, target failoverTarget, reason stri
 		s.teardownEngine(p)
 		p.srcIdx, p.detail, p.needsSourceDetail = target.srcIdx, *prepared, false
 		p.lineIdx, p.epIdx, p.startPos = li, ei, keepPos
+		p.contentStart = true
 		p.epRevealed, p.epRangeSet = -1, false
 		s.reloadPlayerSkipMarker(p)
 		s.openEpisode(p, true)
@@ -412,6 +411,7 @@ func (s *shell) selectPlayerLineKeepPosition(p *playerState, idx int, keepPos fl
 	if ep, ok := p.currentEpisode(); ok {
 		keep = ep.Name
 	}
+	s.teardownEngine(p)
 	p.lineIdx = idx
 	p.epIdx = 0
 	if line, ok := p.currentLine(); ok {
@@ -421,7 +421,7 @@ func (s *shell) selectPlayerLineKeepPosition(p *playerState, idx int, keepPos fl
 	}
 	p.epRevealed = -1
 	p.startPos = keepPos
-	s.teardownEngine(p)
+	p.contentStart = true
 	s.openCurrentEpisode(p)
 }
 
@@ -460,11 +460,12 @@ func (s *shell) revertFailover(p *playerState) {
 		}
 	}
 	if undo.srcIdx == p.srcIdx && !p.needsSourceDetail {
+		s.teardownEngine(p)
 		p.lineIdx = undo.lineIdx
 		p.epIdx = undo.epIdx
 		p.startPos = undo.startPos
+		p.contentStart = true
 		p.epRevealed = -1
-		s.teardownEngine(p)
 		s.openCurrentEpisode(p)
 		return
 	}
@@ -477,12 +478,21 @@ func (s *shell) revertFailover(p *playerState) {
 // stageActionToast renders an unobtrusive floating notice on the video stage
 // for automatic failover or intro/outro skip with an optional one-tap undo button.
 func (s *shell) stageActionToast(p *playerState, fullscreen bool, now time.Time) {
+	// Expiring a notice must not remount the slider under a held finger.
+	clock := ui.NewSignal(now)
+	ui.Dynamic(func() {
+		s.renderActionToast(p, fullscreen, clock)
+	})
+}
+
+func (s *shell) renderActionToast(p *playerState, fullscreen bool, clock *ui.Signal[time.Time]) {
+	now := clock.Get()
 	var text, actionLabel string
 	var onAction, onDismiss func()
 	var expiresAt time.Time
 
 	switch {
-	case p.failoverUndo != nil && (p.opening || now.Before(p.failoverUndo.expiresAt)):
+	case p.ads.tailTimer == nil && p.failoverUndo != nil && (p.opening || now.Before(p.failoverUndo.expiresAt)):
 		text = p.failoverUndo.message()
 		actionLabel = "切回原源"
 		expiresAt = p.failoverUndo.expiresAt
@@ -492,8 +502,18 @@ func (s *shell) stageActionToast(p *playerState, fullscreen bool, now time.Time)
 		text = p.skipNotice.message
 		actionLabel = p.skipNotice.actionLabel
 		expiresAt = p.skipNotice.expiresAt
-		onAction = func() { s.undoLastSkip(p) }
-		onDismiss = func() { p.skipNotice = nil }
+		notice := p.skipNotice
+		onAction = func() {
+			if s.player == p && p.skipNotice == notice {
+				s.undoLastSkip(p)
+			}
+		}
+		onDismiss = func() {
+			if s.player == p && p.skipNotice == notice {
+				p.skipNotice = nil
+				s.finishTailReplay(p, p.engineGeneration)
+			}
+		}
 	default:
 		if p.failoverUndo != nil && !p.opening && !now.Before(p.failoverUndo.expiresAt) {
 			p.failoverUndo = nil
@@ -516,7 +536,7 @@ func (s *shell) stageActionToast(p *playerState, fullscreen bool, now time.Time)
 	if !expiresAt.IsZero() && expiresAt.After(now) && !(p.failoverUndo != nil && p.opening) {
 		ui.OnCleanup(c.After(expiresAt.Sub(now), func() {
 			if s.player == p {
-				s.refresh()
+				clock.Set(c.Now())
 			}
 		}))
 	}

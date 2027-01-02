@@ -260,6 +260,29 @@ func (d *detailState) isResumeEpisode() bool {
 		(d.resume.Line == "" || d.lineIdx == lineIndexByName(d.detail, d.resume.Line))
 }
 
+// refreshDetailResume reloads the current detail source's saved watch
+// history after the player closes so reopening from the same detail page
+// uses the latest episode and position instead of stale load-time state.
+func (s *shell) refreshDetailResume(d *detailState) {
+	if d == nil || d.loading || s.svc == nil || d.srcIdx < 0 || d.srcIdx >= len(d.sources) {
+		return
+	}
+	src := d.sources[d.srcIdx]
+	resume, hasResume, err := s.svc.HistoryFor(src.configID, src.entry.Site.Key, src.videoID)
+	if err != nil {
+		return
+	}
+	prevResume, prevHas := d.resume, d.hasResume
+	d.resume, d.hasResume = resume, hasResume
+	if hasResume && (!prevHas || resume.Line != prevResume.Line || resume.Episode != prevResume.Episode) {
+		lineIdx, epIdx := resumeSelection(d.detail, resume, true)
+		if lineIdx != d.lineIdx || epIdx != d.epIdx {
+			d.lineIdx, d.epIdx = lineIdx, epIdx
+			d.epRangeSet = false
+		}
+	}
+}
+
 func (s *shell) closeDetail() {
 	s.closeShareDialog()
 	if d := s.detail; d != nil {

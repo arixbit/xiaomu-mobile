@@ -260,11 +260,28 @@ func (q *mpvCommandQueue) Rebuffer(snap mpv.Snapshot, at time.Time) {
 func (q *mpvCommandQueue) SurfaceRedraw() { q.enqueue(mpvCmd{kind: mpvCmdSurfaceRedraw}) }
 func (q *mpvCommandQueue) Close()         { q.enqueue(mpvCmd{kind: mpvCmdClose}) }
 
+type engineSeekStateReporter interface {
+	engineSeekState() (seeking, buffering bool)
+}
+
+func engineSeekState(player videoEngine) (seeking, buffering bool) {
+	if r, ok := player.(engineSeekStateReporter); ok {
+		return r.engineSeekState()
+	}
+	return false, false
+}
+
+func mpvSeekFlags(s mpv.Snapshot) (seeking, buffering bool) {
+	return s.Seeking, s.Buffering || s.State == mpv.StateBuffering
+}
+
 type mpvVideo struct {
 	*mpv.Player
 	cmds        *mpvCommandQueue
 	destroyed   atomic.Bool
 	onState     func(videoplayer.State) // UI thread only
+	seeking     bool                    // UI thread only
+	buffering   bool                    // UI thread only
 	seekID      uint64
 	onSeekError func(uint64, time.Duration)
 	cached      *ui.Signal[[]mpv.CacheRange]
@@ -323,6 +340,7 @@ func openMPV(win *mygo.Window, url string, opts mpv.OpenOptions, live bool) (*mp
 							v.cmds.Rebuffer(snap, time.Now())
 						}
 					}
+					v.seeking, v.buffering = mpvSeekFlags(snap)
 					v.onState(mpvState(snap))
 				}
 			})
@@ -400,6 +418,10 @@ func watchAndroidSurface(video ui.Element, player interface {
 
 func (v *mpvVideo) OnState(fn func(videoplayer.State)) { v.onState = fn }
 
+func (v *mpvVideo) engineSeekState() (seeking, buffering bool) {
+	return v.seeking, v.buffering
+}
+
 func (v *mpvVideo) Play() {
 	if v.cmds != nil {
 		v.cmds.Play()
@@ -461,6 +483,7 @@ func (v *mpvVideo) SetRate(rate float64) {
 func (v *mpvVideo) Destroy() {
 	v.onState = nil
 	v.onSeekError = nil
+	v.seeking, v.buffering = false, false
 	v.destroyed.Store(true)
 	if v.cmds != nil {
 		v.cmds.Close()

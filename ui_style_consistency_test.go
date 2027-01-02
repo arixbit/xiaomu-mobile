@@ -237,9 +237,9 @@ func TestExpandedTouchTargetsAndNoOverlap(t *testing.T) {
 		for _, label := range []string{"播放", "退出全屏"} {
 			var found ui.Rect
 			ok := false
-			for _, n := range tt.Access().Nodes {
-				if n.Label == label && n.Bounds.Y > 200 {
-					found = ui.Rect{X: float32(n.Bounds.X), Y: float32(n.Bounds.Y), W: float32(n.Bounds.W), H: float32(n.Bounds.H)}
+			for _, n := range tt.AccessAll() {
+				if n.Name == label && n.Bounds.Y > 200 {
+					found = n.Bounds
 					ok = true
 					break
 				}

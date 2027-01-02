@@ -24,7 +24,7 @@ chmod -R u+w "$work/source"
     # and CI on the original incremental .mygo/android path.
     if [ "${XIAOMU_LOCAL_TEST:-}" = 1 ]; then
         patch -fs -F0 cmd/mygo/android.go <<'PATCH'
-@@ -852,2 +852,2 @@
+@@ -909,2 +909,2 @@
 -	dir := c.path(filepath.Join(".mygo", "android"))
 -	if err := t.project(dir, c.Android.Gradle); err != nil {
 +	dir := filepath.Join(opts.work, "gradle")

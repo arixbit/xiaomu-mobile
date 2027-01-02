@@ -28,7 +28,7 @@ chmod -R u+w "$work/source"
 (
     cd "$work/source"
     patch -f internal/mobile/ios/Sources/MyGoHost/App.swift <<'PATCH'
-@@ -303,5 +303,6 @@
+@@ -315,5 +315,6 @@
      override func loadView() {
          view = UIView()
 -        view.backgroundColor = .systemBackground

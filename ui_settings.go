@@ -112,6 +112,7 @@ type settingsState struct {
 	autoFailover      bool
 	startupTimeoutSec int
 	skipIntroOutro    bool
+	smartAds          bool
 
 	aboutOpen bool
 	notice    string
@@ -162,6 +163,7 @@ func (s *shell) loadSettings() {
 		liveSources, _ := s.svc.LiveSources()
 		protect, autoNext := false, true
 		autoFailover, skipIntroOutro := true, true
+		smartAds := s.svc.SmartAdsEnabled()
 		startupTimeoutSec := app.DefaultStartupTimeoutSec
 		size := danmakuDefaultSize
 		density, quality := "", ""
@@ -196,6 +198,7 @@ func (s *shell) loadSettings() {
 			s.settings.autoFailover = autoFailover
 			s.settings.startupTimeoutSec = startupTimeoutSec
 			s.settings.skipIntroOutro = skipIntroOutro
+			s.settings.smartAds = smartAds
 		})
 	})
 }
@@ -1997,6 +2000,12 @@ func (s *shell) playbackSheet() {
 					}))
 				}
 			})
+		})
+		s.switchOptRow("智能去广", &s.settings.smartAds, func(on bool) {
+			if err := s.svc.SetSetting(app.SettingSmartAds, on); err != nil {
+				s.settings.smartAds = !on
+				s.settings.notice = "智能去广设置保存失败"
+			}
 		})
 		s.switchOptRow("自动跳过片头片尾", &s.settings.skipIntroOutro, func(on bool) {
 			s.saveSetting(app.SettingSkipIntroOutro, on)

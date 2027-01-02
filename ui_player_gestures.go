@@ -255,12 +255,14 @@ func (p *playerState) finishPictureGesture(now time.Time, engine picturePlayback
 	switch p.pictureInput.mode {
 	case pictureScrub:
 		if commit {
+			p.noteManualSeek(p.pictureInput.target)
 			p.seekPlayback(engine, p.pictureInput.target)
 		}
 	case pictureFastForward, pictureRewind:
 		p.reanchorPlayback(now)
 		if !p.vp.Ended && p.vp.Error == "" {
 			if p.pictureInput.mode == pictureRewind {
+				p.noteManualSeek(p.pictureInput.target)
 				if _, ok := engine.(fastSeeker); ok && p.pictureInput.target != p.pictureInput.from {
 					p.seekPlayback(engine, p.pictureInput.target)
 				}
@@ -275,6 +277,7 @@ func (p *playerState) finishPictureGesture(now time.Time, engine picturePlayback
 		}
 	}
 	p.pictureInput = pictureGesture{}
+	p.resumeTailAdvance()
 }
 
 func (p *playerState) playbackTarget(pos time.Duration) time.Duration {
@@ -290,8 +293,18 @@ func (p *playerState) seekPlayback(engine picturePlayback, pos time.Duration) {
 
 func (p *playerState) seekPlaybackWith(engine picturePlayback, pos time.Duration, fast bool) {
 	pos = p.playbackTarget(pos)
+	if p.usesEpisodeClock() {
+		if p.hasConfirmedPosition() {
+			p.ads.clock.seekAt(p.confirmedPosition(), true, pos)
+		} else if p.vp.Ready && !p.vp.Ended && p.vp.Error == "" {
+			p.ads.clock.seekAt(p.vp.Position, true, pos)
+		} else {
+			p.ads.clock.seek(pos)
+		}
+	}
+	p.cancelTailAdvance()
 	if p.backgroundPaused {
-		p.startPos = pos.Seconds()
+		p.startPos = p.ads.plan.ToOriginal(pos).Seconds()
 	}
 	now := time.Now()
 	if p.bufferAfter.After(now) {
