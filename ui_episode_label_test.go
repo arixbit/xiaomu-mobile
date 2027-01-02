@@ -9,6 +9,8 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/playback"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/videoplayer"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -320,4 +322,137 @@ func assertWideEpisodeRow(t *testing.T, tt *ui.Tester, dates []string, five floa
 	if stride := second.X - first.X; stride <= five+episodeGap+1 {
 		t.Fatalf("collapsed dates should be wider than the five-slot stride, stride %v five %v", stride, five)
 	}
+}
+
+func TestFinishClosePlayerRefreshesDetailResume(t *testing.T) {
+	newFixture := func(t *testing.T) (*shell, *store.Store, *detailState, detailSource) {
+		t.Helper()
+		s, st := testShellWithStore(t)
+		s.win = &mygo.Window{}
+		src := detailSource{entry: testSiteEntry("fixture", "fixture"), videoID: "v1"}
+		detail := catalog.Detail{
+			Name: "示例影片",
+			Sources: []catalog.Source{{
+				Name:     "本地线路",
+				Episodes: []catalog.Episode{{Name: "第1集", ID: "e1"}, {Name: "第2集", ID: "e2"}},
+			}},
+		}
+		d := &detailState{
+			sources: []detailSource{src},
+			srcIdx:  0,
+			detail:  detail,
+		}
+		s.detail = d
+		t.Cleanup(func() {
+			if s.player != nil {
+				s.finishClosePlayer(s.player, nil)
+			}
+		})
+		return s, st, d, src
+	}
+
+	t.Run("same_episode_updated_position", func(t *testing.T) {
+		s, st, d, src := newFixture(t)
+		if err := st.SaveHistory(store.History{
+			Kind: store.HistoryKindSite, ConfigID: src.configID, SiteKey: src.entry.Site.Key,
+			VideoID: src.videoID, Name: d.detail.Name, Line: "本地线路", Episode: "第1集",
+			Position: 370, Duration: 420,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		d.resume = store.History{
+			Kind: store.HistoryKindSite, ConfigID: src.configID, SiteKey: src.entry.Site.Key,
+			VideoID: src.videoID, Name: d.detail.Name, Line: "本地线路", Episode: "第1集",
+			Position: 370, Duration: 420,
+		}
+		d.hasResume = true
+
+		ref := playback.HistoryRef{
+			ConfigID: src.configID, Entry: src.entry, VideoID: src.videoID,
+			Name: d.detail.Name, Line: "本地线路", Episode: "第1集",
+		}
+		p := &playerState{
+			recorder:     s.playback.NewRecorder(ref),
+			vp:           videoplayer.State{Ready: true, Position: 25 * time.Second, Duration: 420 * time.Second},
+			releaseAwake: func() {},
+		}
+		s.player = p
+		s.finishClosePlayer(p, nil)
+
+		if !d.hasResume || d.resume.Position != 25 || d.lineIdx != 0 || d.epIdx != 0 {
+			t.Fatalf("detail resume not refreshed: has=%t pos=%.0f line=%d ep=%d", d.hasResume, d.resume.Position, d.lineIdx, d.epIdx)
+		}
+		s.openPlayerFromDetail(d)
+		if s.player == nil || s.player.startPos != 25 {
+			t.Fatalf("reopened startPos=%v, want 25", s.player)
+		}
+	})
+
+	t.Run("fresh_title_first_playback", func(t *testing.T) {
+		s, _, d, src := newFixture(t)
+		ref := playback.HistoryRef{
+			ConfigID: src.configID, Entry: src.entry, VideoID: src.videoID,
+			Name: d.detail.Name, Line: "本地线路", Episode: "第1集",
+		}
+		p := &playerState{
+			recorder:     s.playback.NewRecorder(ref),
+			vp:           videoplayer.State{Ready: true, Position: 80 * time.Second, Duration: 420 * time.Second},
+			releaseAwake: func() {},
+		}
+		s.player = p
+		s.finishClosePlayer(p, nil)
+
+		if !d.hasResume || d.resume.Position != 80 || !d.isResumeEpisode() {
+			t.Fatalf("fresh title resume mismatch: has=%t pos=%.0f isResume=%t", d.hasResume, d.resume.Position, d.isResumeEpisode())
+		}
+		ep, _ := d.currentEpisode()
+		if got := playButtonLabel(ep.Name, d.epIdx, d.isResumeEpisode()); got != "继续播放 第1集" {
+			t.Fatalf("playButtonLabel = %q, want 继续播放 第1集", got)
+		}
+	})
+
+	t.Run("switched_episode_updates_selection_and_range", func(t *testing.T) {
+		s, _, d, src := newFixture(t)
+		d.epRangeSet = true
+		ref := playback.HistoryRef{
+			ConfigID: src.configID, Entry: src.entry, VideoID: src.videoID,
+			Name: d.detail.Name, Line: "本地线路", Episode: "第2集",
+		}
+		p := &playerState{
+			recorder:     s.playback.NewRecorder(ref),
+			vp:           videoplayer.State{Ready: true, Position: 45 * time.Second, Duration: 420 * time.Second},
+			releaseAwake: func() {},
+		}
+		s.player = p
+		s.finishClosePlayer(p, nil)
+
+		if !d.hasResume || d.resume.Episode != "第2集" || d.resume.Position != 45 || d.epIdx != 1 || d.epRangeSet {
+			t.Fatalf("switched episode not reflected: has=%t epName=%q pos=%.0f epIdx=%d rangeSet=%t",
+				d.hasResume, d.resume.Episode, d.resume.Position, d.epIdx, d.epRangeSet)
+		}
+		s.openPlayerFromDetail(d)
+		if s.player == nil || s.player.epIdx != 1 || s.player.startPos != 45 {
+			t.Fatalf("reopened episode mismatch: %+v", s.player)
+		}
+	})
+
+	t.Run("unconfirmed_exit_preserves_selected_episode", func(t *testing.T) {
+		s, _, d, src := newFixture(t)
+		d.epIdx = 1
+		ref := playback.HistoryRef{
+			ConfigID: src.configID, Entry: src.entry, VideoID: src.videoID,
+			Name: d.detail.Name, Line: "本地线路", Episode: "第2集",
+		}
+		p := &playerState{
+			recorder:     s.playback.NewRecorder(ref),
+			vp:           videoplayer.State{Ready: false},
+			releaseAwake: func() {},
+		}
+		s.player = p
+		s.finishClosePlayer(p, nil)
+
+		if d.hasResume || d.epIdx != 1 {
+			t.Fatalf("unconfirmed exit altered detail state: has=%t epIdx=%d", d.hasResume, d.epIdx)
+		}
+	})
 }

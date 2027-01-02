@@ -959,6 +959,7 @@ func (s *shell) finishClosePlayer(p *playerState, thumbnail []byte) {
 	}
 	s.player = nil
 	s.pip.active = false
+	s.refreshDetailResume(s.detail)
 	s.loadContinueWatching()
 }
 
